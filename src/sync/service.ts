@@ -134,6 +134,8 @@ export interface SyncLeftOutView {
 export interface SyncApplySummaryView {
   readonly leftOut: readonly SyncLeftOutView[]
   readonly installCommand: string | null
+  /** `.env*` files the push left out; they never sync, so the user is told once. */
+  readonly secretEnvironmentFiles?: number
 }
 
 export interface SyncApplyView extends SyncPlanView {
@@ -554,7 +556,16 @@ function applySummaryFor(
   return {
     leftOut: leftOutFor(inputs, mode),
     installCommand: mode === 'push' ? installCommandFor(view) : null,
+    ...(mode === 'push' ? secretEnvironmentField(inputs.localManifest) : {}),
   }
+}
+
+/** How many `.env*` files a scan left out as secret material; absent when none. */
+function secretEnvironmentField(manifest: SourceManifest): { secretEnvironmentFiles?: number } {
+  const count = manifest.entries.filter(
+    (entry) => entry.exclusionReason === 'secret-environment',
+  ).length
+  return count === 0 ? {} : { secretEnvironmentFiles: count }
 }
 
 /** Left-out built-in dependency/build folders from a manifest scan. */
@@ -602,6 +613,7 @@ async function hostedPushSummary(
     return {
       leftOut: leftOutFromManifest(manifest),
       installCommand: installCommandForUploaded(view.uploadedFiles),
+      ...secretEnvironmentField(manifest),
     }
   } catch {
     // The push already applied; a summary scan failure must not turn it into an error.
@@ -632,6 +644,15 @@ function renderApplySummary(
     summary.leftOut.some((entry) => leftOutLabel(entry) === 'dependencies')
   ) {
     lines.push('Dependencies are not uploaded; install them on the box.')
+  }
+  const secrets = summary.secretEnvironmentFiles ?? 0
+  if (secrets > 0) {
+    // Built-in secret exclusions cannot be overridden, so say what to do instead.
+    lines.push(
+      `Left out ${secrets} .env ${secrets === 1 ? 'file' : 'files'}: secret files are never ` +
+        'uploaded. Put plain settings in [env] in opencloudbox.toml and secrets in ' +
+        '[sandbox] secretReferenceIds.',
+    )
   }
   if (summary.installCommand !== null) lines.push(`Next: ${summary.installCommand}`)
   return lines
