@@ -485,6 +485,8 @@ describe('execution command runner', () => {
           await startGate
           async function* events() {
             await eventsEnd
+            // The stream ends without an event.
+            yield* []
           }
           return {
             execution: {
@@ -553,6 +555,8 @@ describe('execution command runner', () => {
         execute: async (context: OperationContext): Promise<ExecHandle> => {
           async function* events() {
             await eventsEnd
+            // The stream ends without an event.
+            yield* []
           }
           started = true
           return {
