@@ -293,4 +293,83 @@ describe('hosted execution streaming', () => {
       toExecResult({ kind: 'cancelled' }, { completedAt: EVENT_AT, startedAt: STARTED_AT }),
     ).toMatchObject({ cancelled: true, exitCode: 130, timedOut: false })
   })
+
+  it('drains output written between the last empty page and the terminal state read', async () => {
+    // Race seen on staging: page 1 is empty (command not done), the command
+    // then finishes and the server commits output + state together, the CLI
+    // reads state=completed. The tail must still be drained.
+    let eventsCalls = 0
+    const onEvent: string[] = []
+    const { api } = await seededApi((input) => {
+      const url = String(input)
+      if (url.includes('/events')) {
+        eventsCalls += 1
+        if (eventsCalls === 1) return Promise.resolve(jsonResponse({ data: [], nextCursor: null }))
+        return Promise.resolve(
+          jsonResponse({
+            data: [
+              { at: EVENT_AT, kind: 'started', message: '', sequence: 0, stream: null },
+              { at: EVENT_AT, kind: 'stdout', message: 'hi', sequence: 1, stream: 'stdout' },
+              { at: EVENT_AT, kind: 'completed', message: '', sequence: 2, stream: null },
+            ],
+            nextCursor: null,
+          }),
+        )
+      }
+      if (url.includes('/result')) {
+        return Promise.resolve(
+          jsonResponse({
+            kind: 'command',
+            exitCode: 0,
+            outputBytes: 2,
+            outputLimitBytes: 1048576,
+            stderr: '',
+            stdout: 'hi',
+            truncated: false,
+            encoding: { stdout: 'utf-8', stderr: 'utf-8' },
+          }),
+        )
+      }
+      return Promise.resolve(jsonResponse(executionFixture('completed')))
+    })
+    const collected = await collectExecutionEvents(api, 'exec_hosted_1', {
+      onEvent: (event) => onEvent.push(`${event.kind}:${event.message}`),
+      sleep: () => Promise.resolve(),
+    })
+    expect(eventsCalls).toBe(2)
+    // Output comes from the stream exactly once; the result is not replayed.
+    expect(onEvent).toEqual(['started:', 'stdout:hi', 'completed:'])
+    expect(collected.result).toMatchObject({ kind: 'command', exitCode: 0 })
+  })
+
+  it('falls back to the result output when the stream delivered none', async () => {
+    const onEvent: string[] = []
+    const { api } = await seededApi((input) => {
+      const url = String(input)
+      if (url.includes('/events')) {
+        return Promise.resolve(jsonResponse({ data: [], nextCursor: null }))
+      }
+      if (url.includes('/result')) {
+        return Promise.resolve(
+          jsonResponse({
+            kind: 'command',
+            exitCode: 0,
+            outputBytes: 7,
+            outputLimitBytes: 1048576,
+            stderr: 'err',
+            stdout: 'out',
+            truncated: false,
+            encoding: { stdout: 'utf-8', stderr: 'utf-8' },
+          }),
+        )
+      }
+      return Promise.resolve(jsonResponse(executionFixture('completed')))
+    })
+    const collected = await collectExecutionEvents(api, 'exec_hosted_1', {
+      onEvent: (event) => onEvent.push(`${event.kind}:${event.message}`),
+      sleep: () => Promise.resolve(),
+    })
+    expect(onEvent).toEqual(['stdout:out', 'stderr:err'])
+    expect(collected.events.map((event) => event.sequence)).toEqual([0, 1])
+  })
 })

@@ -9,7 +9,7 @@ source transport, and OAuth 2.1 PKCE CLI authentication. Hosted lifecycle comman
 
 Requires Node.js 24.20.0 and the pinned pnpm from [Toolchain](#toolchain).
 `package.json` pins that Node version in `devEngines`, so `pnpm install
---frozen-lockfile` refuses any other one.
+--frozen-lockfile` warns on any other one; the tested version is the pinned one.
 
 The npm package and the first GitHub release are not published yet, so the only
 working install path is from source. Build the release files and install them

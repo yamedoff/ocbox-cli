@@ -17,6 +17,11 @@ keep their established flags and units; the differences are listed under "Where
 the CLI command is not a literal one-to-one". Every command below supports
 `--json` and `--jsonl` with the same stable envelope as the rest of the CLI.
 
+`ocbox preview create`, `ocbox usage list` and `ocbox wallet get` are hidden from
+help and refuse locally with `CAPABILITY_UNSUPPORTED` ("not available on the hosted
+service yet"): the hosted service does not serve previews on today's boxes or the
+billing routes. They return when the service does.
+
 Every mutating MCP tool requires `idempotencyKey` in the arguments (or an
 `Idempotency-Key` HTTP header). The matching CLI command has
 `--idempotency-key`; when it is omitted the CLI generates a fresh UUID.

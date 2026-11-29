@@ -440,18 +440,162 @@ describe('execution command runner', () => {
   it('first interrupt requests cancellation and returns the typed cancelled outcome', async () => {
     const output = io()
     const interrupts = new TestInterrupts()
+    const execution = new FakeProviderExecution({ sessionIdForSandbox: () => ids.session })
+    let started = false
+    const execute = execution.execute.bind(execution)
+    execution.execute = async (...args: Parameters<typeof execute>) => {
+      const handle = await execute(...args)
+      started = true
+      return handle
+    }
     const running = runExecutionCommand(
       ['--json', '--', process.execPath, '-e', 'setInterval(() => {}, 1000)'],
-      () => target(),
+      () => target(execution),
       output,
       { interrupts },
     )
-    while (interrupts.listener === undefined) {
+    while (!started) {
       await new Promise<void>((resolve) => setImmediate(resolve))
     }
     interrupts.fire()
     expect(await running).toBe(130)
     expect(JSON.parse(output.stdout.text())).toMatchObject({ outcome: 'cancelled' })
+  })
+
+  it('holds a Ctrl-C during the start request and cancels once the run exists', async () => {
+    const output = io()
+    const interrupts = new TestInterrupts()
+    let releaseStart!: () => void
+    const startGate = new Promise<void>((resolve) => {
+      releaseStart = resolve
+    })
+    let rejectEvents!: (error: unknown) => void
+    const eventsEnd = new Promise<never>((_, reject) => {
+      rejectEvents = reject
+    })
+    let executeCalled = false
+    const cancel = vi.fn(async () => {
+      rejectEvents(new Error('aborted locally'))
+      return {} as Operation
+    })
+    const provider = {
+      exec: {
+        execute: async (context: OperationContext): Promise<ExecHandle> => {
+          executeCalled = true
+          await startGate
+          async function* events() {
+            await eventsEnd
+            // The stream ends without an event.
+            yield* []
+          }
+          return {
+            execution: {
+              id: ids.execution,
+              operationId: context.operationId,
+              sandboxId: ids.sandbox,
+              command: { mode: 'argv', argv: ['tool'] },
+              status: 'running',
+              result: null,
+              createdAt: session.createdAt,
+              startedAt: session.createdAt,
+              completedAt: null,
+            },
+            events: events(),
+            result: new Promise(() => {}),
+          }
+        },
+        cancel,
+      },
+    } as unknown as SandboxProvider
+    const running = runExecutionCommand(
+      ['--json', '--', 'tool'],
+      () => ({ ...target(), provider }),
+      output,
+      { interrupts },
+    )
+    while (!executeCalled) {
+      await new Promise<void>((resolve) => setImmediate(resolve))
+    }
+    // The handler exists while the start request is still in flight.
+    expect(interrupts.listener).toBeDefined()
+    interrupts.fire()
+    releaseStart()
+    expect(await running).toBe(130)
+    expect(cancel).toHaveBeenCalledOnce()
+  })
+
+  it('cancels before starting when Ctrl-C lands before the start request is sent', async () => {
+    const output = io()
+    const interrupts = new TestInterrupts()
+    const execute = vi.fn()
+    const provider = { exec: { execute, cancel: vi.fn() } } as unknown as SandboxProvider
+    const result = await runExecutionCommandResult(
+      ['--json', '--', 'tool'],
+      () => {
+        interrupts.fire()
+        return { ...target(), provider }
+      },
+      output,
+      { interrupts },
+    )
+    expect(result).toMatchObject({ started: false, exitCode: 130 })
+    expect(execute).not.toHaveBeenCalled()
+  })
+
+  it('says so and does not exit 130 when the remote cancel fails', async () => {
+    const output = io()
+    const interrupts = new TestInterrupts()
+    let rejectEvents!: (error: unknown) => void
+    const eventsEnd = new Promise<never>((_, reject) => {
+      rejectEvents = reject
+    })
+    let started = false
+    const provider = {
+      exec: {
+        execute: async (context: OperationContext): Promise<ExecHandle> => {
+          async function* events() {
+            await eventsEnd
+            // The stream ends without an event.
+            yield* []
+          }
+          started = true
+          return {
+            execution: {
+              id: ids.execution,
+              operationId: context.operationId,
+              sandboxId: ids.sandbox,
+              command: { mode: 'argv', argv: ['tool'] },
+              status: 'running',
+              result: null,
+              createdAt: session.createdAt,
+              startedAt: session.createdAt,
+              completedAt: null,
+            },
+            events: events(),
+            result: new Promise(() => {}),
+          }
+        },
+        cancel: async () => {
+          // The local wait is aborted, but the API refuses the cancel.
+          rejectEvents(new Error('aborted locally'))
+          throw new OcboxError({
+            code: 'PROVIDER_UNAVAILABLE',
+            message: 'The hosted service is unavailable',
+            requestId: ids.request,
+          })
+        },
+      },
+    } as unknown as SandboxProvider
+    const running = runExecutionCommand(['--', 'tool'], () => ({ ...target(), provider }), output, {
+      interrupts,
+    })
+    while (!started) {
+      await new Promise<void>((resolve) => setImmediate(resolve))
+    }
+    interrupts.fire()
+    expect(await running).toBe(125)
+    expect(output.stderr.text()).toContain('could not be cancelled on the box')
+    expect(output.stderr.text()).not.toContain('Execution cancelled')
   })
 
   it('second interrupt returns 130 without waiting for a stuck cancellation call', async () => {
@@ -493,9 +637,10 @@ describe('execution command runner', () => {
       output,
       { interrupts },
     )
-    while (interrupts.listener === undefined) {
+    while (execute.mock.calls.length === 0) {
       await new Promise<void>((resolve) => setImmediate(resolve))
     }
+    await new Promise<void>((resolve) => setImmediate(resolve))
     interrupts.fire()
     interrupts.fire()
     expect(await running).toBe(130)

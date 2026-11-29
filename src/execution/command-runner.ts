@@ -183,59 +183,26 @@ export async function runExecutionCommandResult(
    * final JSONL/JSON envelope and from keeping the underlying pump alive.
    */
   let terminalStreamAccepted = false
-  try {
-    arguments_ = parseExecArguments(input)
-    mode = arguments_.outputMode
-    for (const warning of arguments_.deprecationWarnings) {
-      await writeExecutionDiagnostic(io.stderr, warning)
-    }
-    const target = await resolveTarget(arguments_)
-    const service = new ExecutionService(options)
-    run = await service.start(
-      target,
-      arguments_,
-      gatedSink(
-        createExecutionEventSink(mode, io.stdout, io.stderr, {
-          onExecutionId: (id) => {
-            executionId = id
-          },
-          resolveExecutionId: async () => {
-            await acceptedIdReady
-            return acceptedExecutionId
-          },
-        }),
-        () => {
-          if (terminalStreamAccepted) {
-            throw new ExecutionInfrastructureError('event_stream', new ExecutionStreamEndedError())
-          }
-          return true
-        },
-      ),
-    )
-    try {
-      acceptedExecutionId = await options.resolveExecutionId?.(target)
-    } catch {
-      acceptedExecutionId = undefined
-    }
-    releaseAcceptedId()
-  } catch (error) {
-    releaseAcceptedId()
-    const completion = beforeStartFailure(error)
-    await writeExecutionCompletion(mode, completion, io.stdout, io.stderr, { executionId })
-    return {
-      started: false,
-      outcome: completion.outcome,
-      exitCode: exitCodeForExecution(completion.outcome),
-    }
-  }
-
+  /**
+   * The Ctrl-C handler is installed before the start request. Without it a
+   * Ctrl-C while the start was in flight killed the CLI with no cancel, and the
+   * command could start on the box after the user had given up on it. An
+   * interrupt that arrives before the run exists is held and replayed once it
+   * does; one that arrives before the start is sent stops the start.
+   */
+  let liveRun: ExecutionRun | undefined
+  let pendingInterrupts = 0
   let forceExit: ((completion: ExecutionCompletion) => void) | undefined
   const repeatedInterrupt = new Promise<ExecutionCompletion>((resolve) => {
     forceExit = resolve
   })
   let terminal = false
   const onInterrupt = (): void => {
-    void run.interrupt().then((action) => {
+    if (liveRun === undefined) {
+      pendingInterrupts += 1
+      return
+    }
+    void liveRun.interrupt().then((action) => {
       if (action === 'force_exit' && !terminal) {
         const outcome: ExecutionOutcome = { kind: 'cancelled', result: null }
         forceExit?.({ outcome, output: null })
@@ -244,10 +211,82 @@ export async function runExecutionCommandResult(
   }
   const dispose = options.interrupts?.subscribe(onInterrupt) ?? (() => {})
   try {
+    return await runSubscribed()
+  } finally {
+    dispose()
+  }
+
+  async function runSubscribed(): Promise<ExecutionCommandResult> {
+    try {
+      arguments_ = parseExecArguments(input)
+      mode = arguments_.outputMode
+      for (const warning of arguments_.deprecationWarnings) {
+        await writeExecutionDiagnostic(io.stderr, warning)
+      }
+      const target = await resolveTarget(arguments_)
+      if (pendingInterrupts > 0) {
+        // Interrupted before anything was sent: nothing runs on the box.
+        releaseAcceptedId()
+        const completion: ExecutionCompletion = {
+          outcome: { kind: 'cancelled', result: null },
+          output: null,
+        }
+        await writeExecutionCompletion(mode, completion, io.stdout, io.stderr, { executionId })
+        return {
+          started: false,
+          outcome: completion.outcome,
+          exitCode: exitCodeForExecution(completion.outcome),
+        }
+      }
+      const service = new ExecutionService(options)
+      run = await service.start(
+        target,
+        arguments_,
+        gatedSink(
+          createExecutionEventSink(mode, io.stdout, io.stderr, {
+            onExecutionId: (id) => {
+              executionId = id
+            },
+            resolveExecutionId: async () => {
+              await acceptedIdReady
+              return acceptedExecutionId
+            },
+          }),
+          () => {
+            if (terminalStreamAccepted) {
+              throw new ExecutionInfrastructureError(
+                'event_stream',
+                new ExecutionStreamEndedError(),
+              )
+            }
+            return true
+          },
+        ),
+      )
+      try {
+        acceptedExecutionId = await options.resolveExecutionId?.(target)
+      } catch {
+        acceptedExecutionId = undefined
+      }
+      releaseAcceptedId()
+    } catch (error) {
+      releaseAcceptedId()
+      const completion = beforeStartFailure(error)
+      await writeExecutionCompletion(mode, completion, io.stdout, io.stderr, { executionId })
+      return {
+        started: false,
+        outcome: completion.outcome,
+        exitCode: exitCodeForExecution(completion.outcome),
+      }
+    }
+
+    liveRun = run
+    // Replay interrupts that arrived while the start request was in flight.
+    for (let index = 0; index < Math.min(pendingInterrupts, 2); index += 1) onInterrupt()
     const settled = await Promise.race([run.completion, repeatedInterrupt])
     const detail =
       settled.outcome.kind === 'infrastructure_error'
-        ? safeOutcomeDetail(settled.outcome.error)
+        ? (settled.outcome.detail ?? safeOutcomeDetail(settled.outcome.error))
         : undefined
     const completion =
       detail === undefined || settled.outcome.kind !== 'infrastructure_error'
@@ -261,8 +300,6 @@ export async function runExecutionCommandResult(
       outcome: completion.outcome,
       exitCode: exitCodeForExecution(completion.outcome),
     }
-  } finally {
-    dispose()
   }
 }
 

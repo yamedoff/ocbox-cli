@@ -30,6 +30,14 @@ import {
 
 export const DEFAULT_SOURCE_APPLY_POLL_MILLISECONDS = 1_000
 
+/**
+ * Steady cadence for lifecycle waits while the server answers cleanly. Pure
+ * exponential backoff from 250 ms meant a box that was ready after 2 s was
+ * only seen after the 4 s sleep; failures and Retry-After hints still back
+ * off through the retry policy.
+ */
+export const DEFAULT_HEALTHY_POLL_MILLISECONDS = 250
+
 export interface WaitOperationOptions {
   /** Let the caller map terminal failures for its command. */
   readonly returnTerminalFailure?: boolean | undefined

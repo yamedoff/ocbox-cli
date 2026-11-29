@@ -17,9 +17,11 @@ import {
   apiUrlFromArgv,
   assertCliVersionSupported,
   checkCliVersionGate,
+  checkCliVersionGateCached,
   isCliOutdatedError,
   outdatedVersionMessage,
   resetVersionGate,
+  VERSION_GATE_CACHE_MILLISECONDS,
 } from '../../src/version/gate.js'
 import { isInformationalInvocation, runStartupVersionGate } from '../../src/version/startup.js'
 import {
@@ -94,6 +96,50 @@ describe('version comparison', () => {
 })
 
 describe('API minimum version gate', () => {
+  it('reuses a fresh cached meta answer and re-asks when stale, for another API or version', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ocbox-gate-cache-'))
+    roots.push(root)
+    const cacheFile = join(root, 'cache', 'version-gate.json')
+    let clock = 1_000_000
+    const fetch = vi.fn(async () => jsonResponse({ minCliVersion: '0.2.0' }))
+    const options = {
+      apiUrl: 'https://api.example.test',
+      cacheFile,
+      currentVersion: '0.1.0',
+      fetch,
+      now: () => clock,
+    }
+
+    expect((await checkCliVersionGateCached(options)).status).toBe('outdated')
+    expect(fetch).toHaveBeenCalledTimes(1)
+    resetVersionGate()
+    clock += VERSION_GATE_CACHE_MILLISECONDS - 1
+    // The cached answer still arms the API refusal without a request.
+    expect((await checkCliVersionGateCached(options)).status).toBe('outdated')
+    expect(() => assertCliVersionSupported()).toThrow(/run: ocbox update/)
+    expect(fetch).toHaveBeenCalledTimes(1)
+
+    await checkCliVersionGateCached({ ...options, currentVersion: '0.2.0' })
+    expect(fetch).toHaveBeenCalledTimes(2)
+    await checkCliVersionGateCached({ ...options, apiUrl: 'https://other.example.test' })
+    expect(fetch).toHaveBeenCalledTimes(3)
+    clock += VERSION_GATE_CACHE_MILLISECONDS
+    await checkCliVersionGateCached({ ...options, apiUrl: 'https://other.example.test' })
+    expect(fetch).toHaveBeenCalledTimes(4)
+  })
+
+  it('never caches a failed meta answer and ignores a corrupt cache file', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ocbox-gate-cache-'))
+    roots.push(root)
+    const cacheFile = join(root, 'version-gate.json')
+    await writeFile(cacheFile, '{not json')
+    const failing = vi.fn(async () => jsonResponse({}, 503))
+    const options = { apiUrl: 'https://api.example.test', cacheFile, currentVersion: '0.1.0' }
+    expect((await checkCliVersionGateCached({ ...options, fetch: failing })).status).toBe('unknown')
+    expect((await checkCliVersionGateCached({ ...options, fetch: failing })).status).toBe('unknown')
+    expect(failing).toHaveBeenCalledTimes(2)
+  })
+
   it('reports an outdated CLI with the exact update command', async () => {
     const result = await checkCliVersionGate({
       apiUrl: 'https://api.example.test',

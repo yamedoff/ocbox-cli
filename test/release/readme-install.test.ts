@@ -108,7 +108,9 @@ describe('README install path', () => {
     if (nodeVersion === undefined) {
       throw new Error('package.json has no devEngines.runtime.version')
     }
-    expect(pkg.devEngines?.runtime?.onFail).toBe('error')
+    // The pin warns instead of refusing (OCB-K5): another Node 24 still installs and runs.
+    expect(pkg.devEngines?.runtime?.onFail).toBe('warn')
+    expect(install).toContain('warns on any other one')
 
     expect(install).toContain(`Node.js ${nodeVersion}`)
     expect(install).not.toMatch(/Requires Node\.js\s*[≥>]/)

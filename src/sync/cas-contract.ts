@@ -57,7 +57,9 @@ export const CasCheckResultSchema = z.strictObject({
 })
 export const CasFastApplyResultSchema = z.strictObject({
   version: z.literal(3),
-  state: z.enum(['awaiting_blobs', 'applied']),
+  // `changed`: the box's files moved since the last sync; nothing was applied and the
+  // server names the edited paths (at most a sample, with the full count).
+  state: z.enum(['awaiting_blobs', 'applied', 'changed']),
   fingerprint: hash,
   missing: z.array(CasBlobSchema.extend({ url: z.string().max(16_384) })).max(CAS_LIMITS.maxBlobs),
   writtenFiles: size,
@@ -65,6 +67,8 @@ export const CasFastApplyResultSchema = z.strictObject({
   removedFiles: size,
   fetchedBlobs: size,
   fetchedBytes: size,
+  editedPaths: z.array(z.string().max(4096)).max(1000).optional(),
+  editedCount: size.optional(),
   replayed: z.boolean(),
 })
 export const CasResultSchema = z.strictObject({

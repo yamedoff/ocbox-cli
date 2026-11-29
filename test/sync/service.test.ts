@@ -268,6 +268,21 @@ describe('sync service', () => {
     expect(await readFile(join(remote, 'app.js'), 'utf8')).toBe('app')
   })
 
+  it('counts left-out .env files once and says how to provide them', async () => {
+    const { context: sync, local, remote } = await pair()
+    await writeFile(join(local, '.env'), 'TOKEN=x')
+    await writeFile(join(local, '.env.local'), 'TOKEN=y')
+    await writeFile(join(local, 'app.js'), 'app')
+
+    const result = await runSyncApply(sync, 'push', applyOptions())
+
+    expect(result.summary?.secretEnvironmentFiles).toBe(2)
+    const rendered = renderSyncApplied(result)
+    expect(rendered).toContain('Left out 2 .env files: secret files are never uploaded.')
+    expect(rendered.match(/\.env files/g)).toHaveLength(1)
+    await expect(readFile(join(remote, '.env'))).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
   it('carries the push summary as JSON result fields', async () => {
     const { context: sync, local } = await pair()
     await mkdir(join(local, 'node_modules'))

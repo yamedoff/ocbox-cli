@@ -22,11 +22,13 @@ import type {
 import {
   type ExecutionId,
   ExecutionIdSchema,
+  type ProjectId,
   ProjectIdSchema,
   ProviderSandboxIdSchema,
   type RequestId,
   RequestIdSchema,
   SandboxIdSchema,
+  type SessionId,
   SessionIdSchema,
 } from '../../domain/ids.js'
 import { ProviderLifecycleObservationSchema } from '../../domain/lifecycle.js'
@@ -76,6 +78,7 @@ import { assertOwnedSession, resolvePrimaryBinding } from './mapping.js'
 import type { HostedSessionCache } from './session-cache.js'
 import { createCasTransport } from './cas.js'
 import {
+  DEFAULT_HEALTHY_POLL_MILLISECONDS,
   MemoryOperationCheckpointStore,
   type OperationCheckpointDurability,
   type OperationCheckpointStore,
@@ -546,7 +549,11 @@ export class OcboxSandboxProvider implements SandboxProvider {
     if (checkpointDurability === 'durable' && options.checkpointStore === undefined) {
       throw new TypeError('A durable operation checkpoint policy requires a checkpoint store')
     }
-    this.#waitOptions = options.waitOptions ?? {}
+    this.#waitOptions = {
+      ...options.waitOptions,
+      healthyPollMilliseconds:
+        options.waitOptions?.healthyPollMilliseconds ?? DEFAULT_HEALTHY_POLL_MILLISECONDS,
+    }
     this.#requestedSpec = options.requestedSpec
     this.#mappingScope = options.mappingScope
     this.#api = options.api
@@ -697,6 +704,60 @@ export class OcboxSandboxProvider implements SandboxProvider {
    */
   readHostedSession(hostedSessionId: string): Promise<HostedSession> {
     return this.#getOwnedSession(hostedSessionId)
+  }
+
+  /**
+   * Links a hosted box this CLI has no local record of (started through MCP,
+   * the web, or another machine) to a new local Session. The box is read from
+   * the API first, so only a box owned by the configured hosted project is
+   * adopted; a box already mapped for this login returns its existing local
+   * Session instead of a second link.
+   */
+  async adoptHostedSession(input: {
+    readonly requestId: RequestId
+    readonly hostedSessionId: string
+    readonly localProjectId: ProjectId
+    readonly localSessionId: SessionId
+    readonly specification: SandboxSpec
+  }): Promise<
+    | { readonly kind: 'existing'; readonly localSessionId: string }
+    | { readonly kind: 'adopted'; readonly sandbox: Sandbox }
+  > {
+    const existing = [...(await this.#records()).values()].find(
+      (record) =>
+        !record.deleted && !record.stale && record.hostedSessionId === input.hostedSessionId,
+    )
+    if (existing !== undefined) {
+      return { kind: 'existing', localSessionId: existing.localSessionId }
+    }
+    const session = await this.#getOwnedSession(input.hostedSessionId)
+    const primary = resolvePrimaryBinding(session)
+    if (primary === null || primary.state === 'destroyed') {
+      throw new OcboxError({
+        code: 'INVALID_STATE',
+        message: `Box ${input.hostedSessionId} has no machine to use (it may be destroyed); run \`ocbox start --new\` for a new box`,
+        providerCode: 'MISSING_PRIMARY_BINDING',
+        requestId: input.requestId,
+      })
+    }
+    const now = this.#now()
+    const record: SandboxRecord = {
+      deleted: false,
+      stale: false,
+      createdAt: now,
+      hostedSandboxId: primary.sandboxId,
+      hostedSessionId: session.id,
+      localId: SandboxIdSchema.parse(this.#createId()),
+      localProjectId: input.localProjectId,
+      localSessionId: input.localSessionId,
+      spec: input.specification,
+      updatedAt: now,
+    }
+    await this.#saveRecord(record)
+    return {
+      kind: 'adopted',
+      sandbox: this.#sandboxOf(record, primary.state, now, input.specification, session),
+    }
   }
 
   /** Test seam: seed a sandbox mapping without a network round-trip. */
@@ -1116,9 +1177,11 @@ export class OcboxSandboxProvider implements SandboxProvider {
         })
       }
       let retryAfterSeconds: number | null = null
+      let healthy = false
       try {
         const session = await this.#getOwnedSession(hostedSessionId)
         if (await complete(session)) return session
+        healthy = true
       } catch (error) {
         if (!(error instanceof OcboxError)) throw error
         if (allowDeleted && error.code === 'SANDBOX_NOT_FOUND') return null
@@ -1128,14 +1191,17 @@ export class OcboxSandboxProvider implements SandboxProvider {
         retryAfterSeconds = typeof hint === 'number' ? hint : null
       }
       attempt += 1
+      const healthyPoll = this.#waitOptions.healthyPollMilliseconds
       await (this.#waitOptions.sleep ?? sleepWithSignal)(
         Math.min(
-          resolvePollDelayMilliseconds({
-            attempt,
-            retryAfterSeconds,
-            policy: this.#waitOptions.policy,
-            random: this.#waitOptions.random,
-          }),
+          healthy && healthyPoll !== undefined
+            ? healthyPoll
+            : resolvePollDelayMilliseconds({
+                attempt,
+                retryAfterSeconds,
+                policy: this.#waitOptions.policy,
+                random: this.#waitOptions.random,
+              }),
           deadline.remainingMilliseconds(),
         ),
       )

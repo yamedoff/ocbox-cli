@@ -521,6 +521,7 @@ export async function runCasPush(
             .reduce((total, file) => total + file.size, 0),
           uploadedBlobs: result.uploadedBlobs,
           uploadedBytes: result.uploadedBytes,
+          ...(result.boxFingerprint === undefined ? {} : { boxFingerprint: result.boxFingerprint }),
           protocolVersion: 2,
         }
       } catch (error) {

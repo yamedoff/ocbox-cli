@@ -7,6 +7,17 @@ import { listSizes } from '../metadata/sizes.js'
 import { assertLifetimeWithinSize } from '../providers/ocbox/requested-spec.js'
 import { hasSyncedSource } from '../sync/status.js'
 
+/** Flags that shape a new box; they mean nothing for a box that already exists. */
+const CREATE_ONLY_FLAGS = [
+  'size',
+  'cpu',
+  'memory',
+  'image',
+  'region',
+  'runtime',
+  'lifetime',
+] as const
+
 export default class Start extends OcboxCommand {
   static override description = 'Create, resume, start, or reconcile the selected Session'
   static override flags = {
@@ -50,7 +61,8 @@ export default class Start extends OcboxCommand {
             }
           }
           const service = await createLifecycleService(flags, interrupt.signal)
-          const view = await service.start(flags.new)
+          const createOnly = CREATE_ONLY_FLAGS.filter((name) => flags[name] !== undefined)
+          const view = await service.start(flags.new, createOnly)
           if (
             !(await hasSyncedSource(
               resolveStateDirectory(flags),

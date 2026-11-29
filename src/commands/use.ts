@@ -4,7 +4,13 @@ import { createLifecycleService } from '../cli/runtime.js'
 import { sessionViewLine } from '../cli/views.js'
 
 export default class Use extends OcboxCommand {
-  static override args = { session: Args.string({ required: true, description: 'Session ID' }) }
+  static override args = {
+    session: Args.string({
+      required: true,
+      description:
+        'Session ID from `ocbox ls`, or a hosted box id (ses_…) to adopt a box started elsewhere',
+    }),
+  }
   static override description = 'Select a Session for subsequent commands'
   static override flags = runtimeFlags
 

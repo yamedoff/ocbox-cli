@@ -128,4 +128,18 @@ describe('destroyed Session selection', () => {
       state.activeSessionId === null ? undefined : state.sessions[state.activeSessionId]
     expect(selected?.state).toBe('active')
   })
+
+  it('refuses box-shape flags for an existing box instead of ignoring them', async () => {
+    const { runtime, store, sessionId } = await startedProject()
+    stderrSpy.mockClear()
+    await Start.run([...runtime, '--size', 'cpu-large', '--cpu', '4'], { root: process.cwd() })
+    expect(process.exitCode).toBe(1)
+    const text = output(stderrSpy)
+    expect(text).toContain('--size, --cpu apply only when a box is created')
+    expect(text).toContain('Add --new')
+    // Nothing was created or replaced.
+    const state = await store.load()
+    expect(state.activeSessionId).toBe(sessionId)
+    expect(Object.keys(state.sessions)).toHaveLength(1)
+  })
 })

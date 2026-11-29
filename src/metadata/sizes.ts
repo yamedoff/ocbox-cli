@@ -51,6 +51,14 @@ function duration(seconds: number): string {
   return `${seconds}s`
 }
 
+/** Dollars per hour from the API's micro-dollars: cents, or more digits when a price needs them. */
+export function hourlyPrice(microUsdPerHour: number): string {
+  if (microUsdPerHour === 0) return 'free'
+  const dollars = microUsdPerHour / 1_000_000
+  const text = Number.isInteger(microUsdPerHour / 10_000) ? dollars.toFixed(2) : String(dollars)
+  return `$${text}/h`
+}
+
 /** One line per size: id, what it has, the longest life, the hourly price. */
 export function sizeLine(size: BoxSize): string {
   const parts: string[] = []
@@ -62,5 +70,6 @@ export function sizeLine(size: BoxSize): string {
   if (size.memoryBytes !== undefined) parts.push(`${amount(size.memoryBytes)} memory`)
   if (size.diskBytes !== undefined) parts.push(`${amount(size.diskBytes)} disk`)
   if (size.maxLifetimeSeconds !== undefined) parts.push(`max ${duration(size.maxLifetimeSeconds)}`)
+  if (size.price !== undefined) parts.push(hourlyPrice(size.price.microUsdPerHour))
   return parts.length === 0 ? size.id : `${size.id}  ${parts.join(', ')}`
 }

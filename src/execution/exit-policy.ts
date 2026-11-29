@@ -5,6 +5,7 @@ export type ExecutionInfrastructureStage =
   | 'provider_start'
   | 'event_stream'
   | 'provider_result'
+  | 'cancel'
 
 /** Safe typed error for provider, transport, or stream failures around an execution. */
 export class ExecutionInfrastructureError extends Error {
