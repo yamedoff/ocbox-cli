@@ -10,6 +10,7 @@ import {
 } from '../../src/auth/runtime.js'
 import { DEFAULT_PROJECT_CONFIG } from '../../src/cli/runtime.js'
 import Sizes from '../../src/commands/sizes.js'
+import { hourlyPrice } from '../../src/metadata/sizes.js'
 import { UtcTimestampSchema } from '../../src/domain/timestamps.js'
 import { DEFAULT_API_URL } from '../../src/providers/ocbox/defaults.js'
 
@@ -132,11 +133,17 @@ describe('sizes command', () => {
     expect(calls).toEqual(['/v1/sizes'])
     expect(output(stdoutSpy)).toBe(
       [
-        'cpu-small  no GPU, 2 CPU, 4 GiB memory, 20 GiB disk, max 2h',
-        'gpu-small  1 x gpu-a, 8 CPU, 64 GiB memory, 100 GiB disk, max 1h',
+        'cpu-small  no GPU, 2 CPU, 4 GiB memory, 20 GiB disk, max 2h, free',
+        'gpu-small  1 x gpu-a, 8 CPU, 64 GiB memory, 100 GiB disk, max 1h, $1.50/h',
         '',
       ].join('\n'),
     )
+  })
+
+  it('prints prices in dollars per hour without losing sub-cent precision', () => {
+    expect(hourlyPrice(2_500_000)).toBe('$2.50/h')
+    expect(hourlyPrice(12_345)).toBe('$0.012345/h')
+    expect(hourlyPrice(0)).toBe('free')
   })
 
   it('tolerates fields it does not know and fields the API has not sent yet', async () => {
