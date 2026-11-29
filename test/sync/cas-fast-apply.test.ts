@@ -5,7 +5,7 @@ import { fastApplyCasSnapshot } from '../../src/sync/cas-transfer.js'
 const LOCAL = 'a'.repeat(64)
 const BOX = 'b'.repeat(64)
 
-function receipt(state: 'applied' | 'awaiting_blobs', fingerprint: string) {
+function receipt(state: 'applied' | 'awaiting_blobs' | 'changed', fingerprint: string) {
   return {
     version: 3 as const,
     state,
@@ -20,7 +20,7 @@ function receipt(state: 'applied' | 'awaiting_blobs', fingerprint: string) {
   }
 }
 
-function transport(reply: ReturnType<typeof receipt>): CasFastTransport {
+function transport(reply: Record<string, unknown>): CasFastTransport {
   return {
     fastApply: async (_request: CasFastApplyRequest) => reply,
   } as unknown as CasFastTransport
@@ -44,6 +44,16 @@ describe('CAS fast apply receipt', () => {
       transport(receipt('applied', LOCAL)),
     )
     expect(result).toEqual({ uploadedBlobs: 0, uploadedBytes: 0 })
+  })
+
+  it('turns a box whose files moved into a conflict naming the edited paths', async () => {
+    // The server answers `changed` when the box was edited since the last sync. It used to be
+    // read as an invalid receipt (SYNC_INTEGRITY) with no path named.
+    const reply = { ...receipt('changed', BOX), editedPaths: ['src/a.ts', 'b.txt'], editedCount: 2 }
+    await expect(fastApplyCasSnapshot(input, '/unused', transport(reply))).rejects.toMatchObject({
+      code: 'SYNC_CONFLICT',
+      message: expect.stringContaining('2 edited: src/a.ts, b.txt'),
+    })
   })
 
   it('still refuses a receipt for another plan while blobs are awaited', async () => {

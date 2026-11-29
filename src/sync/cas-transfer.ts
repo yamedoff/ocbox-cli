@@ -233,6 +233,16 @@ export async function fastApplyCasSnapshot(
     if (!parsed.success)
       throw casError('SYNC_INTEGRITY', 'Source sync returned an invalid fast-apply receipt')
     const reply = parsed.data
+    // The box's own files moved since the last sync: nothing was applied. A conflict naming the
+    // edited paths, not an integrity failure (it used to read "invalid fast-apply receipt").
+    if (reply.state === 'changed') {
+      const count = reply.editedCount ?? reply.editedPaths?.length ?? 0
+      const sample = (reply.editedPaths ?? []).slice(0, 5).join(', ')
+      throw casError(
+        'SYNC_CONFLICT',
+        `The box workspace changed since the last sync (${count} edited${sample ? `: ${sample}` : ''}); run ocbox sync diff, then ocbox sync pull to take the box changes`,
+      )
+    }
     if (reply.state === 'applied') {
       options.onProgress?.({ phase: 'complete', uploadedBlobs: uploaded.size, uploadedBytes })
       // The applied fingerprint is the box's own: the applier computes it from
