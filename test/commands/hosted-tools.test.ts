@@ -765,201 +765,24 @@ describe('operation cancel command', () => {
   })
 })
 
-describe('preview create command', () => {
-  it('creates a preview with the session port and TTL in the MCP units', async () => {
-    let body: unknown
-    const calls: { method?: string; path: string; key: string | null }[] = []
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (input: unknown, init?: RequestInit) => {
-        const url = new URL(String(input))
-        calls.push({
-          ...(init?.method === undefined ? {} : { method: init.method }),
-          path: url.pathname,
-          key: new Headers(init?.headers).get('idempotency-key'),
-        })
-        body = init?.body === undefined ? undefined : JSON.parse(String(init.body))
-        return jsonResponse(
-          {
-            id: 'prv_1',
-            createdAt: now(),
-            updatedAt: now(),
-            sessionId: 'ses_1',
-            state: 'active',
-            url: 'https://preview.example/prv_1',
-            port: 8080,
-            expiresAt: now(),
-          },
-          202,
-        )
-      }),
-    )
+describe('hosted features the service does not serve yet', () => {
+  it.each([
+    ['preview create', PreviewCreate, ['--session', 'ses_1', '--port', '8080'], 'Previews'],
+    ['usage list', UsageList, [], 'Billing usage'],
+    ['wallet get', WalletGet, [], 'The billing wallet'],
+  ] as const)(
+    '%s is hidden and refuses without a request',
+    async (_label, command, args, feature) => {
+      const fetchSpy = vi.fn()
+      vi.stubGlobal('fetch', fetchSpy)
+      expect(command.hidden).toBe(true)
 
-    await PreviewCreate.run(
-      [
-        ...runArguments(),
-        '--session',
-        'ses_1',
-        '--port',
-        '8080',
-        '--ttl-seconds',
-        '600',
-        '--idempotency-key',
-        'preview-create-1',
-        '--json',
-      ],
-      { root: process.cwd() },
-    )
+      await command.run([...runArguments(), ...args], { root: process.cwd() })
 
-    expect(process.exitCode ?? 0).toBe(0)
-    expect(calls).toEqual([
-      { method: 'POST', path: '/v1/sessions/ses_1/previews', key: 'preview-create-1' },
-    ])
-    expect(body).toEqual({ port: 8080, ttlSeconds: 600 })
-    const printed = JSON.parse(output(stdoutSpy))
-    expect(printed.data.preview).toMatchObject({ id: 'prv_1', port: 8080 })
-  })
-})
-
-describe('usage list command', () => {
-  function usageEvent(overrides: Record<string, unknown> = {}): Record<string, unknown> {
-    return {
-      eventId: 'evt_1',
-      ownerId: 'usr_1',
-      billingMode: 'managed',
-      billable: true,
-      quantity: '60',
-      unit: 'second',
-      source: 'execution',
-      windowStart: now(),
-      windowEnd: now(),
-      ingestedAt: now(),
-      providerReportId: null,
-      sessionId: 'ses_1',
-      ...overrides,
-    }
-  }
-
-  it('pages until the filtered session has events and keeps the flags', async () => {
-    const calls: { path: string; query: Record<string, string> }[] = []
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (input: unknown) => {
-        const url = new URL(String(input))
-        calls.push({ path: url.pathname, query: Object.fromEntries(url.searchParams) })
-        if (url.pathname === '/v1/sessions/ses_1') return jsonResponse(session())
-        const cursor = url.searchParams.get('cursor')
-        if (cursor === 'page-1') {
-          return jsonResponse({
-            data: [usageEvent({ eventId: 'evt_2', sessionId: 'ses_2' })],
-            nextCursor: 'page-2',
-          })
-        }
-        return jsonResponse({ data: [usageEvent({ eventId: 'evt_3' })], nextCursor: 'next-page' })
-      }),
-    )
-
-    await UsageList.run(
-      [...runArguments(), '--session-id', 'ses_1', '--cursor', 'page-1', '--limit', '10'],
-      { root: process.cwd() },
-    )
-
-    expect(process.exitCode ?? 0).toBe(0)
-    expect(calls).toEqual([
-      { path: '/v1/sessions/ses_1', query: {} },
-      { path: '/v1/billing/usage', query: { cursor: 'page-1', limit: '10' } },
-      { path: '/v1/billing/usage', query: { cursor: 'page-2', limit: '10' } },
-    ])
-    expect(output(stdoutSpy)).toContain('evt_3')
-    expect(output(stdoutSpy)).toContain(
-      'More: ocbox usage list --session-id ses_1 --limit 10 --cursor next-page',
-    )
-  })
-
-  it('reports an unknown Session instead of an empty page', async () => {
-    const paths: string[] = []
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (input: unknown) => {
-        paths.push(new URL(String(input)).pathname)
-        return jsonResponse(
-          {
-            error: {
-              code: 'SESSION_NOT_FOUND',
-              message: 'The Session was not found',
-              reasonCode: 'api_session_not_found',
-              nextStep: 'List the project Sessions and use an existing Session ID.',
-            },
-            requestId: 'request-1',
-          },
-          404,
-        )
-      }),
-    )
-
-    await UsageList.run([...runArguments(), '--session-id', 'ses_missing'], {
-      root: process.cwd(),
-    })
-
-    expect(process.exitCode).toBe(1)
-    expect(paths).toEqual(['/v1/sessions/ses_missing'])
-    expect(output(stderrSpy)).toContain('Reason api_session_not_found.')
-  })
-
-  it('prints the cursor and flags when no page matches within the bound', async () => {
-    let usagePages = 0
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (input: unknown) => {
-        const url = new URL(String(input))
-        if (url.pathname === '/v1/sessions/ses_1') return jsonResponse(session())
-        usagePages += 1
-        return jsonResponse({
-          data: [usageEvent({ sessionId: 'ses_2' })],
-          nextCursor: `cursor-${usagePages}`,
-        })
-      }),
-    )
-
-    await UsageList.run([...runArguments(), '--session-id', 'ses_1', '--limit', '10'], {
-      root: process.cwd(),
-    })
-
-    expect(process.exitCode ?? 0).toBe(0)
-    expect(usagePages).toBe(20)
-    expect(output(stdoutSpy)).toBe(
-      'No usage events\nMore: ocbox usage list --session-id ses_1 --limit 10 --cursor cursor-20\n',
-    )
-  })
-})
-
-describe('wallet get command', () => {
-  it('reads the derived wallet balances', async () => {
-    const calls: string[] = []
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (input: unknown) => {
-        calls.push(new URL(String(input)).pathname)
-        return jsonResponse({
-          ownerId: 'usr_1',
-          availableMicrocredits: '1200000',
-          reservedMicrocredits: '0',
-          consumedMicrocredits: '300000',
-          expiredMicrocredits: '0',
-          grantedMicrocredits: '1500000',
-          adjustmentsMicrocredits: '-1000',
-        })
-      }),
-    )
-
-    await WalletGet.run([...runArguments(), '--json'], { root: process.cwd() })
-
-    expect(process.exitCode ?? 0).toBe(0)
-    expect(calls).toEqual(['/v1/billing/wallet'])
-    const printed = JSON.parse(output(stdoutSpy))
-    expect(printed.data.wallet).toMatchObject({
-      availableMicrocredits: '1200000',
-      consumedMicrocredits: '300000',
-    })
-  })
+      expect(process.exitCode).toBe(1)
+      expect(fetchSpy).not.toHaveBeenCalled()
+      expect(output(stderrSpy)).toContain(`${feature}`)
+      expect(output(stderrSpy)).toContain('is not available on the hosted service yet')
+    },
+  )
 })
