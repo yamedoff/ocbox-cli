@@ -58,11 +58,13 @@ allowedHosts = []
 directInbound = "blocked"
 previews = "authenticated_only"
 
+# A hosted box stops after 15 minutes with no command running; the service
+# sets that. Without a maximum runtime a box lives as long as its size allows
+# (\`ocbox sizes\`). Set one to ask for a shorter lifetime; it is sent when the
+# box is created, \`--lifetime\` overrides it, and it must not exceed the size
+# maximum.
 [lifecycle]
-idleTimeoutMilliseconds = 900000
-maximumRuntimeMilliseconds = 7200000
-autoStopAfterMilliseconds = 1800000
-autoDestroyAfterMilliseconds = 10800000
+# maximumRuntimeMilliseconds = 3600000
 
 [source]
 kind = "none"

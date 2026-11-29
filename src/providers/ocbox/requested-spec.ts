@@ -22,6 +22,7 @@ export function requestedSpecFromConfig(source: string): HostedRequestedSpec {
     provider?: { region?: unknown; runtimeClass?: unknown }
     sandbox?: { image?: unknown; resources?: { cpuMillicores?: unknown; memoryBytes?: unknown } }
   }
+  const maximumRuntime = config.lifecycle.maximumRuntimeMilliseconds
   return {
     ...(raw.sandbox?.resources?.cpuMillicores === undefined
       ? {}
@@ -32,6 +33,12 @@ export function requestedSpecFromConfig(source: string): HostedRequestedSpec {
     ...(raw.sandbox?.image === undefined ? {} : { image: config.sandbox.image.reference }),
     ...(raw.provider?.region === undefined ? {} : { region: config.provider.region }),
     ...(raw.provider?.runtimeClass === undefined ? {} : { runtime: config.provider.runtimeClass }),
+    // The [lifecycle] block used to be parsed and dropped. The hosted API
+    // takes one lifecycle input, the lifetime in whole seconds; idle stop and
+    // auto-destroy are set by the service and have no request field.
+    ...(maximumRuntime === undefined || maximumRuntime === null
+      ? {}
+      : { lifetimeSeconds: Math.ceil(maximumRuntime / 1000) }),
   }
 }
 

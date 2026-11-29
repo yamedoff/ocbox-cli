@@ -1057,6 +1057,12 @@ describe('hosted create request and admission', () => {
       .replace('image = { kind = "template", reference = "fake-node-24" }\n', '')
       .replace(/\[sandbox.resources\]\n[\s\S]*?\n\n/, '')
     expect(requestedSpecFromConfig(minimal)).toEqual({})
+    // The configured maximum runtime is the box lifetime, in whole seconds.
+    expect(
+      requestedSpecFromConfig(
+        minimal.replace('[lifecycle]\n', '[lifecycle]\nmaximumRuntimeMilliseconds = 1500\n'),
+      ),
+    ).toEqual({ lifetimeSeconds: 2 })
     expect(
       requestedSpecFromConfig(minimal.replace('[provider]', '[provider]\nregion = "eu-west"')),
     ).toEqual({ region: 'eu-west' })
