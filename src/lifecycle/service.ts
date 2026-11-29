@@ -92,10 +92,33 @@ export class LifecycleService {
     this.#signal = options.signal
   }
 
-  async start(createNew = false): Promise<SessionView> {
+  /**
+   * `createOnlyFlags` names the box-shape flags the caller passed (`--size`,
+   * `--cpu`, …). They only shape a new box, so starting an existing one with
+   * them is refused instead of silently ignoring what the user asked for.
+   */
+  async start(createNew = false, createOnlyFlags: readonly string[] = []): Promise<SessionView> {
     const state = await this.#store.load()
     const selected =
       state.activeSessionId === null ? undefined : state.sessions[state.activeSessionId]
+    if (
+      !createNew &&
+      selected !== undefined &&
+      selected.state !== 'destroyed' &&
+      createOnlyFlags.length > 0
+    ) {
+      const named = createOnlyFlags.map((flag) => `--${flag}`).join(', ')
+      throw new OcboxError({
+        code: 'INVALID_SPEC',
+        message:
+          `${named} ${createOnlyFlags.length === 1 ? 'applies' : 'apply'} only when a box is ` +
+          `created, and the selected box ${selected.id} already exists. Add --new to create a ` +
+          `new box with ${createOnlyFlags.length === 1 ? 'it' : 'them'}, or leave ` +
+          `${createOnlyFlags.length === 1 ? 'it' : 'them'} out to start this box.`,
+        requestId: RequestIdSchema.parse(this.#createId()),
+        details: { sessionId: selected.id },
+      })
+    }
     if (createNew || selected === undefined) return this.#createSession(createNew)
     if (selected.state === 'destroyed') {
       const view = await this.#createSession(true)
