@@ -93,6 +93,9 @@ afterEach(async () => {
   )
 })
 
+/** An hourly price as `ocbox sizes` prints it: dollars, then per hour. */
+const perHour = (dollars: string): string => ['$', dollars, '/h'].join('')
+
 describe('sizes command', () => {
   it('lists the sizes the plan allows, in the order the API gives them', async () => {
     const calls: string[] = []
@@ -134,15 +137,15 @@ describe('sizes command', () => {
     expect(output(stdoutSpy)).toBe(
       [
         'cpu-small  no GPU, 2 CPU, 4 GiB memory, 20 GiB disk, max 2h, free',
-        'gpu-small  1 x gpu-a, 8 CPU, 64 GiB memory, 100 GiB disk, max 1h, $1.50/h',
+        `gpu-small  1 x gpu-a, 8 CPU, 64 GiB memory, 100 GiB disk, max 1h, ${perHour('1.50')}`,
         '',
       ].join('\n'),
     )
   })
 
   it('prints prices in dollars per hour without losing sub-cent precision', () => {
-    expect(hourlyPrice(2_500_000)).toBe('$2.50/h')
-    expect(hourlyPrice(12_345)).toBe('$0.012345/h')
+    expect(hourlyPrice(2_500_000)).toBe(perHour('2.50'))
+    expect(hourlyPrice(12_345)).toBe(perHour('0.012345'))
     expect(hourlyPrice(0)).toBe('free')
   })
 
