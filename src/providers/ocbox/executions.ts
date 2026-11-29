@@ -345,6 +345,47 @@ export async function collectExecutionEvents(
     }
   }
 
+  /**
+   * Builds the collected execution once the terminal state is known. When the
+   * event stream delivered no output at all but the command result carries
+   * stdout or stderr, that output is replayed as events: the result buffers
+   * are the server's own copy of the same bytes, so a command never exits 0
+   * with its output silently dropped. Partial streams are left alone because
+   * the result cannot say which bytes were already shown.
+   */
+  const finish = async (cancelled: boolean): Promise<CollectedExecution> => {
+    if (cancelled) {
+      return { events: seen, executionId, result: { kind: 'cancelled' } as unknown as HostedResult }
+    }
+    const result = await readResult()
+    const streamedOutput = seen.some((event) => event.kind === 'stdout' || event.kind === 'stderr')
+    if (!streamedOutput && result.kind === 'command') {
+      const at = seen[seen.length - 1]?.at ?? new Date(now()).toISOString()
+      for (const kind of ['stdout', 'stderr'] as const) {
+        const text = result[kind]
+        for (let offset = 0; offset < text.length; ) {
+          // Event messages are capped at 8 KiB of UTF-16 units; never split a
+          // surrogate pair across two events.
+          let end = Math.min(offset + 8_192, text.length)
+          const last = text.charCodeAt(end - 1)
+          if (end < text.length && last >= 0xd800 && last <= 0xdbff) end -= 1
+          lastSequence += 1
+          const event: HostedExecutionEvent = {
+            at,
+            kind,
+            message: text.slice(offset, end),
+            sequence: lastSequence,
+            stream: kind,
+          }
+          offset = end
+          seen.push(event as unknown as HostedEvent)
+          options.onEvent?.(event)
+        }
+      }
+    }
+    return { events: seen, executionId, result }
+  }
+
   const pollFallback = async (): Promise<CollectedExecution> => {
     for (;;) {
       throwIfCancelled(options.signal)
@@ -362,14 +403,7 @@ export async function collectExecutionEvents(
         current.state === 'failed'
       ) {
         await drainRemainingEvents()
-        return {
-          events: seen,
-          executionId,
-          result:
-            sawCancelled || current.state === 'cancelled'
-              ? ({ kind: 'cancelled' } as unknown as HostedResult)
-              : await readResult(),
-        }
+        return await finish(sawCancelled || current.state === 'cancelled')
       }
       await pause(pollMs)
     }
@@ -421,15 +455,7 @@ export async function collectExecutionEvents(
       continue
     }
     const { sawTerminal } = ingestPage(page)
-    if (sawTerminal) {
-      return {
-        events: seen,
-        executionId,
-        result: sawCancelled
-          ? ({ kind: 'cancelled' } as unknown as HostedResult)
-          : await readResult(),
-      }
-    }
+    if (sawTerminal) return await finish(sawCancelled)
     if (page.nextCursor === null) {
       const current = await readExecution()
       if (
@@ -437,14 +463,12 @@ export async function collectExecutionEvents(
           current.state as 'completed' | 'cancelled' | 'failed' | 'pending' | 'running',
         )
       ) {
-        return {
-          events: seen,
-          executionId,
-          result:
-            current.state === 'cancelled'
-              ? ({ kind: 'cancelled' } as unknown as HostedResult)
-              : await readResult(),
-        }
+        // The server commits the last output and the terminal state in one
+        // transaction, so output written after this page was read is already
+        // visible. Drain it before reading the result, or a fast command whose
+        // output landed between the page and the state read prints nothing.
+        await drainRemainingEvents()
+        return await finish(sawCancelled || current.state === 'cancelled')
       }
       if (deadline.exceeded()) {
         throw new OcboxError({
