@@ -199,7 +199,7 @@ export async function fastApplyCasSnapshot(
   cache: string,
   transport: CasFastTransport,
   options: CasTransferOptions = {},
-): Promise<{ uploadedBlobs: number; uploadedBytes: number }> {
+): Promise<{ uploadedBlobs: number; uploadedBytes: number; boxFingerprint?: string }> {
   const fetcher = options.fetcher ?? fetch,
     pause = options.pause ?? ((ms) => sleepWithSignal(ms, options.signal)),
     now = options.now ?? Date.now
@@ -233,12 +233,23 @@ export async function fastApplyCasSnapshot(
     if (!parsed.success)
       throw casError('SYNC_INTEGRITY', 'Source sync returned an invalid fast-apply receipt')
     const reply = parsed.data
-    if (reply.fingerprint !== input.fingerprint)
-      throw casError('SYNC_INTEGRITY', 'Source sync receipt did not match its tree')
     if (reply.state === 'applied') {
       options.onProgress?.({ phase: 'complete', uploadedBlobs: uploaded.size, uploadedBytes })
-      return { uploadedBlobs: uploaded.size, uploadedBytes }
+      // The applied fingerprint is the box's own: the applier computes it from
+      // the box's previous manifest plus this delta, never from the CLI's
+      // claim. When the box holds paths the CLI does not send (files left in
+      // place because they are excluded locally, or written on the box by an
+      // earlier push the local tree no longer has), the two differ even though
+      // every file the CLI sent was applied and hash-checked by the box. That
+      // is a box with extra files, not a broken transfer.
+      return reply.fingerprint === input.fingerprint
+        ? { uploadedBlobs: uploaded.size, uploadedBytes }
+        : { uploadedBlobs: uploaded.size, uploadedBytes, boxFingerprint: reply.fingerprint }
     }
+    // While blobs are still awaited the receipt names the plan being built,
+    // which must be the one this push asked for.
+    if (reply.fingerprint !== input.fingerprint)
+      throw casError('SYNC_INTEGRITY', 'Source sync receipt did not match its tree')
     const seen = new Set<string>()
     for (const blob of reply.missing) {
       const known = declared.get(blob.hash)

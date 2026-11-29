@@ -149,6 +149,11 @@ export interface SyncApplyView extends SyncPlanView {
   readonly pulledBytes?: number
   readonly deletedFiles?: readonly string[]
   readonly protocolVersion?: 2
+  /**
+   * Set when a push applied but the box reports a different tree fingerprint
+   * than the local tree: the box holds files this push did not send.
+   */
+  readonly boxFingerprint?: string
   readonly archiveBytes?: number
   readonly manifestId?: string
   /** Present on push/pull applies; `diff` has no apply summary. */
@@ -1080,7 +1085,15 @@ export function renderSyncPlan(view: SyncPlanView): string {
 }
 
 export function renderSyncApplied(view: SyncApplyView): string {
-  const summary = renderApplySummary(view.summary, view.mode === 'push')
+  const summary = [
+    ...renderApplySummary(view.summary, view.mode === 'push'),
+    ...(view.boxFingerprint === undefined
+      ? []
+      : [
+          'Note: the box also has files this push did not send (made on the box or left out ' +
+            'locally); they were kept. Run `ocbox sync diff` to see them.',
+        ]),
+  ]
   if (view.protocolVersion === 2) {
     if (view.mode === 'pull') {
       const changed = [...view.additions, ...view.modifications]
