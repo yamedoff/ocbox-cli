@@ -108,6 +108,28 @@ describe('hosted asynchronous lifecycle', () => {
     },
   )
 
+  it('polls a slow-to-boot box at a steady cadence instead of doubling', async () => {
+    let sessionPolls = 0
+    const { api } = await seededApi(async (input, init) => {
+      const url = String(input)
+      if (init?.method === 'POST')
+        return jsonResponse(
+          hostedOperationFixture({ state: 'pending', session: provisioningSession() }),
+          202,
+        )
+      if (url.includes('/operations/'))
+        return jsonResponse(hostedOperationFixture({ state: 'succeeded' }))
+      if (url.includes('/sessions/'))
+        return jsonResponse(++sessionPolls <= 5 ? provisioningSession() : hostedSessionFixture())
+      return jsonResponse({ id: HOSTED_PROJECT })
+    })
+    const { provider, wait } = providerFor(api, fakeWait(10_000))
+    await provider.create(operationContext() as never, createRequest as never)
+    // Doubling would have slept 250, 500, 1000, 2000, 4000: a box ready at
+    // ~2 s was seen at ~7.75 s.
+    expect(wait.sleeps).toEqual([250, 250, 250, 250, 250])
+  })
+
   it('persists the mapping before the first operation poll, including failed admission', async () => {
     const directory = await mkdtemp(`${tmpdir()}/ocbox-provisioning-`)
     directories.push(directory)

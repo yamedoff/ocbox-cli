@@ -111,7 +111,8 @@ describe('credential stores', () => {
 
   it('fails closed and removes temporary material when permission verification fails', async () => {
     const directory = await temporaryDirectory()
-    const acl = new SequenceAclProtector([true, false])
+    // Directory passes; the temporary file fails on the first try and the retry.
+    const acl = new SequenceAclProtector([true, false, false])
     const store = new ProtectedFileCredentialStore(directory, {
       platform: 'win32',
       windowsAclProtector: acl,
@@ -119,6 +120,43 @@ describe('credential stores', () => {
 
     await expect(store.set(KEY, CREDENTIAL)).rejects.toBeInstanceOf(CredentialProtectionError)
     expect(await readdir(directory)).toEqual([])
+  })
+
+  it('retries a failed ACL answer once before refusing', async () => {
+    const directory = await temporaryDirectory()
+    const acl = new SequenceAclProtector([false])
+    const store = new ProtectedFileCredentialStore(directory, {
+      platform: 'win32',
+      windowsAclProtector: acl,
+    })
+    await store.set(KEY, CREDENTIAL)
+    expect(await store.get(KEY)).toEqual(CREDENTIAL)
+  })
+
+  it('verifies an unchanged credential path once per process, again after it changes', async () => {
+    const directory = await temporaryDirectory()
+    const acl = new SequenceAclProtector([])
+    const store = new ProtectedFileCredentialStore(directory, {
+      platform: 'win32',
+      windowsAclProtector: acl,
+    })
+    await store.set(KEY, CREDENTIAL)
+    await store.get(KEY)
+    const afterFirstRead = acl.calls.length
+    await store.get(KEY)
+    await store.get(KEY)
+    // Repeated reads of the same directory and file cost no helper call.
+    expect(acl.calls.length).toBe(afterFirstRead)
+    // Another store in the same process shares the verification.
+    await new ProtectedFileCredentialStore(directory, {
+      platform: 'win32',
+      windowsAclProtector: acl,
+    }).get(KEY)
+    expect(acl.calls.length).toBe(afterFirstRead)
+    // Rewriting replaces the file (new inode), so it is verified again.
+    await store.set(KEY, { ...CREDENTIAL, accessToken: 'rotated-access-value' })
+    expect(acl.calls.length).toBeGreaterThan(afterFirstRead)
+    expect(await store.get(KEY)).toMatchObject({ accessToken: 'rotated-access-value' })
   })
 
   it.runIf(process.platform !== 'win32')('enforces Unix 0700/0600 modes', async () => {

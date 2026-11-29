@@ -1,3 +1,5 @@
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { dirname } from 'node:path'
 import { newRequestId } from '../auth/errors.js'
 import { OcboxError } from '../errors/index.js'
 import { DEFAULT_API_URL } from '../providers/ocbox/defaults.js'
@@ -111,6 +113,98 @@ export async function checkCliVersionGate(
   const message = outdatedVersionMessage(currentVersion, minimumVersion)
   outdated = { minimumVersion, message }
   return { status: 'outdated', currentVersion, minimumVersion, message }
+}
+
+/** How long a successful meta answer is reused before the CLI asks again. */
+export const VERSION_GATE_CACHE_MILLISECONDS = 6 * 60 * 60 * 1000
+
+export interface CachedVersionGateOptions extends VersionGateOptions {
+  readonly cacheFile: string
+  readonly now?: (() => number) | undefined
+  readonly maxAgeMilliseconds?: number | undefined
+}
+
+interface VersionGateCacheEntry {
+  readonly apiBase: string
+  readonly cliVersion: string
+  readonly minCliVersion: string
+  readonly checkedAt: number
+}
+
+async function readGateCache(path: string): Promise<VersionGateCacheEntry | undefined> {
+  try {
+    const parsed: unknown = JSON.parse(await readFile(path, 'utf8'))
+    if (parsed === null || typeof parsed !== 'object') return undefined
+    const entry = parsed as Partial<VersionGateCacheEntry>
+    if (
+      typeof entry.apiBase !== 'string' ||
+      typeof entry.cliVersion !== 'string' ||
+      typeof entry.minCliVersion !== 'string' ||
+      parseVersion(entry.minCliVersion) === undefined ||
+      typeof entry.checkedAt !== 'number' ||
+      !Number.isFinite(entry.checkedAt)
+    )
+      return undefined
+    return entry as VersionGateCacheEntry
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * The version gate with a small on-disk cache. Asking `/v1/meta` before every
+ * command added a full round trip (up to the 500 ms timeout) to each
+ * invocation; the minimum version changes on releases, not per command, so a
+ * successful answer is reused for `VERSION_GATE_CACHE_MILLISECONDS`. The cache
+ * is keyed by API base and the running CLI version, so `ocbox update` or a
+ * different API re-asks at once. Failed answers are never cached; a broken
+ * cache file is treated as absent.
+ */
+export async function checkCliVersionGateCached(
+  options: CachedVersionGateOptions,
+): Promise<VersionGateResult> {
+  const currentVersion = options.currentVersion ?? cliVersion()
+  const base = apiBase(options.apiUrl ?? DEFAULT_API_URL)
+  const now = options.now ?? Date.now
+  const maxAge = options.maxAgeMilliseconds ?? VERSION_GATE_CACHE_MILLISECONDS
+  if (parseVersion(currentVersion) !== undefined) {
+    const cached = await readGateCache(options.cacheFile)
+    const age = cached === undefined ? Number.POSITIVE_INFINITY : now() - cached.checkedAt
+    if (
+      cached !== undefined &&
+      cached.apiBase === base &&
+      cached.cliVersion === currentVersion &&
+      age >= 0 &&
+      age < maxAge
+    ) {
+      const minimumVersion = cached.minCliVersion
+      if (!isVersionOlder(currentVersion, minimumVersion)) {
+        outdated = undefined
+        return { status: 'current', currentVersion, minimumVersion }
+      }
+      const message = outdatedVersionMessage(currentVersion, minimumVersion)
+      outdated = { minimumVersion, message }
+      return { status: 'outdated', currentVersion, minimumVersion, message }
+    }
+  }
+  const result = await checkCliVersionGate({ ...options, currentVersion })
+  if (result.minimumVersion !== undefined) {
+    const entry: VersionGateCacheEntry = {
+      apiBase: base,
+      checkedAt: now(),
+      cliVersion: currentVersion,
+      minCliVersion: result.minimumVersion,
+    }
+    try {
+      await mkdir(dirname(options.cacheFile), { recursive: true })
+      const temporary = `${options.cacheFile}.${process.pid}.tmp`
+      await writeFile(temporary, `${JSON.stringify(entry)}\n`)
+      await rename(temporary, options.cacheFile)
+    } catch {
+      /* A cache that cannot be written only costs the next command a request. */
+    }
+  }
+  return result
 }
 
 /**

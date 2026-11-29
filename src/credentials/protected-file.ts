@@ -43,6 +43,24 @@ function errorCode(error: unknown): string | undefined {
     : undefined
 }
 
+/**
+ * Windows ACL verifications already passed in this process, per protector, as
+ * path -> file identity. The PowerShell check costs a process round trip, and
+ * every command read the credential directory and file at least once; a path
+ * whose identity (inode, change and modify time, size) is unchanged since it
+ * was verified keeps its verified ACL, because an ACL rewrite updates the
+ * change time and a replaced file gets a new inode.
+ */
+const verifiedWindowsPaths = new WeakMap<WindowsAclProtector, Map<string, string>>()
+let sharedWindowsAcl: WindowsAclProtector | undefined
+
+function pathIdentity(
+  kind: 'directory' | 'file',
+  metadata: Awaited<ReturnType<typeof lstat>>,
+): string {
+  return `${kind}:${metadata.ino}:${metadata.ctimeMs}:${metadata.mtimeMs}:${metadata.size}`
+}
+
 function credentialFileName(key: HostedOAuthCredentialKey): string {
   const canonical = `${key.kind}\0${key.provider}\0${key.accountId}`
   return `${createHash('sha256').update(canonical).digest('hex')}.json`
@@ -63,7 +81,12 @@ export class ProtectedFileCredentialStore implements CredentialStore {
     if (!isAbsolute(directory)) throw new TypeError('Credential directory must be absolute')
     this.#directory = directory
     this.#platform = options.platform ?? (process.platform === 'win32' ? 'win32' : 'unix')
-    this.#windowsAcl = options.windowsAclProtector ?? new PowerShellWindowsAclProtector()
+    // One protector (so one PowerShell worker and one verification cache) per
+    // process unless a caller injects its own.
+    if (options.windowsAclProtector === undefined && sharedWindowsAcl === undefined) {
+      sharedWindowsAcl = new PowerShellWindowsAclProtector()
+    }
+    this.#windowsAcl = options.windowsAclProtector ?? (sharedWindowsAcl as WindowsAclProtector)
     this.#createNonce = options.createNonce ?? randomUUID
   }
 
@@ -135,10 +158,42 @@ export class ProtectedFileCredentialStore implements CredentialStore {
 
   async #ensureProtectedDirectory(): Promise<void> {
     await mkdir(this.#directory, { recursive: true, mode: 0o700 })
-    await this.#protectAndVerify(this.#directory, 'directory')
+    await this.#protectAndVerify(this.#directory, 'directory', true)
   }
 
-  async #protectAndVerify(path: string, kind: 'directory' | 'file'): Promise<void> {
+  /**
+   * Runs the Windows ACL helper, at most once per unchanged path when
+   * `cacheable`, and retries a failed answer once: the helper is a PowerShell
+   * child that can lose a request to a slow start or a recycled worker, and
+   * that transient must not surface as a permissions failure.
+   */
+  async #windowsProtect(
+    path: string,
+    kind: 'directory' | 'file',
+    metadata: Awaited<ReturnType<typeof lstat>>,
+    cacheable: boolean,
+  ): Promise<void> {
+    let verified = verifiedWindowsPaths.get(this.#windowsAcl)
+    if (verified === undefined) {
+      verified = new Map()
+      verifiedWindowsPaths.set(this.#windowsAcl, verified)
+    }
+    if (cacheable && verified.get(path) === pathIdentity(kind, metadata)) return
+    verified.delete(path)
+    const ok =
+      (await this.#windowsAcl.protectAndVerify(path, kind)) ||
+      (await this.#windowsAcl.protectAndVerify(path, kind))
+    if (!ok) throw new CredentialProtectionError()
+    // Protecting may itself rewrite the ACL and so the change time; remember
+    // the identity the path has after verification.
+    if (cacheable) verified.set(path, pathIdentity(kind, await lstat(path)))
+  }
+
+  async #protectAndVerify(
+    path: string,
+    kind: 'directory' | 'file',
+    cacheable = false,
+  ): Promise<void> {
     const metadata = await lstat(path)
     if (
       metadata.isSymbolicLink() ||
@@ -147,9 +202,7 @@ export class ProtectedFileCredentialStore implements CredentialStore {
       throw new CredentialProtectionError()
     }
     if (this.#platform === 'win32') {
-      if (!(await this.#windowsAcl.protectAndVerify(path, kind))) {
-        throw new CredentialProtectionError()
-      }
+      await this.#windowsProtect(path, kind, metadata, cacheable)
       return
     }
     await chmod(path, kind === 'directory' ? 0o700 : 0o600)
@@ -165,9 +218,7 @@ export class ProtectedFileCredentialStore implements CredentialStore {
       throw new CredentialProtectionError()
     }
     if (this.#platform === 'win32') {
-      if (!(await this.#windowsAcl.protectAndVerify(path, kind))) {
-        throw new CredentialProtectionError()
-      }
+      await this.#windowsProtect(path, kind, metadata, true)
       return
     }
     const expectedMode = kind === 'directory' ? 0o700 : 0o600

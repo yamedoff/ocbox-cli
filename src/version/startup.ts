@@ -1,4 +1,6 @@
-import { apiUrlFromArgv, checkCliVersionGate } from './gate.js'
+import { join } from 'node:path'
+import { resolveCurrentPlatformPaths } from '../platform/paths.js'
+import { apiUrlFromArgv, checkCliVersionGateCached } from './gate.js'
 
 const INFORMATIONAL_FLAGS = new Set(['--help', '-h', '--version', '-v'])
 
@@ -26,7 +28,10 @@ export async function runStartupVersionGate(argv: readonly string[]): Promise<vo
   // deployment and still gets the gate.
   if (process.env['OCBOX_DISABLE_VERSION_GATE'] === '1') return
   try {
-    const gate = await checkCliVersionGate({ apiUrl: apiUrlFromArgv(argv) })
+    const gate = await checkCliVersionGateCached({
+      apiUrl: apiUrlFromArgv(argv),
+      cacheFile: join(resolveCurrentPlatformPaths().cacheDirectory, 'version-gate.json'),
+    })
     if (gate.status === 'outdated' && gate.message !== undefined) {
       process.stderr.write(`${gate.message}\n`)
     }

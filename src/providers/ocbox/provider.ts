@@ -76,6 +76,7 @@ import { assertOwnedSession, resolvePrimaryBinding } from './mapping.js'
 import type { HostedSessionCache } from './session-cache.js'
 import { createCasTransport } from './cas.js'
 import {
+  DEFAULT_HEALTHY_POLL_MILLISECONDS,
   MemoryOperationCheckpointStore,
   type OperationCheckpointDurability,
   type OperationCheckpointStore,
@@ -546,7 +547,11 @@ export class OcboxSandboxProvider implements SandboxProvider {
     if (checkpointDurability === 'durable' && options.checkpointStore === undefined) {
       throw new TypeError('A durable operation checkpoint policy requires a checkpoint store')
     }
-    this.#waitOptions = options.waitOptions ?? {}
+    this.#waitOptions = {
+      ...options.waitOptions,
+      healthyPollMilliseconds:
+        options.waitOptions?.healthyPollMilliseconds ?? DEFAULT_HEALTHY_POLL_MILLISECONDS,
+    }
     this.#requestedSpec = options.requestedSpec
     this.#mappingScope = options.mappingScope
     this.#api = options.api
@@ -1116,9 +1121,11 @@ export class OcboxSandboxProvider implements SandboxProvider {
         })
       }
       let retryAfterSeconds: number | null = null
+      let healthy = false
       try {
         const session = await this.#getOwnedSession(hostedSessionId)
         if (await complete(session)) return session
+        healthy = true
       } catch (error) {
         if (!(error instanceof OcboxError)) throw error
         if (allowDeleted && error.code === 'SANDBOX_NOT_FOUND') return null
@@ -1128,14 +1135,17 @@ export class OcboxSandboxProvider implements SandboxProvider {
         retryAfterSeconds = typeof hint === 'number' ? hint : null
       }
       attempt += 1
+      const healthyPoll = this.#waitOptions.healthyPollMilliseconds
       await (this.#waitOptions.sleep ?? sleepWithSignal)(
         Math.min(
-          resolvePollDelayMilliseconds({
-            attempt,
-            retryAfterSeconds,
-            policy: this.#waitOptions.policy,
-            random: this.#waitOptions.random,
-          }),
+          healthy && healthyPoll !== undefined
+            ? healthyPoll
+            : resolvePollDelayMilliseconds({
+                attempt,
+                retryAfterSeconds,
+                policy: this.#waitOptions.policy,
+                random: this.#waitOptions.random,
+              }),
           deadline.remainingMilliseconds(),
         ),
       )
