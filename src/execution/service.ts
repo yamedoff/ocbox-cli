@@ -148,11 +148,20 @@ export class ExecutionService {
     let interrupts = 0
     let interrupted = false
     let cancellation: Promise<void> | undefined
+    let cancellationFailed = false
+    let cancellationFailure: unknown
 
     const requestRemoteCancellation = (): Promise<void> => {
       cancellation ??= target.provider.exec
         .cancel(this.#context('exec_cancel'), { executionId: handle.execution.id })
-        .then(() => undefined)
+        .then(
+          () => undefined,
+          (error: unknown) => {
+            cancellationFailed = true
+            cancellationFailure = error
+            throw error
+          },
+        )
       return cancellation
     }
 
@@ -181,6 +190,24 @@ export class ExecutionService {
           await requestRemoteCancellation()
         } catch {
           // Cleanup is best-effort; the original terminal classification remains authoritative.
+        }
+        if (interrupted && cancellationFailed) {
+          // Ctrl-C stopped the local wait, but the box never confirmed the
+          // cancel: the command may still be running. Reporting exit 130
+          // "cancelled" here would claim something that did not happen.
+          return {
+            outcome: {
+              kind: 'infrastructure_error',
+              error: new ExecutionInfrastructureError('cancel', cancellationFailure),
+              detail: {
+                code: 'EXECUTION_CANCEL_FAILED',
+                message:
+                  'Stopped waiting, but the command could not be cancelled on the box and may ' +
+                  'still be running; run `ocbox cancel` to try again.',
+              },
+            },
+            output: null,
+          }
         }
         return {
           outcome: interrupted
