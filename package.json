@@ -40,7 +40,7 @@
     "runtime": {
       "name": "node",
       "version": "24.20.0",
-      "onFail": "error"
+      "onFail": "warn"
     },
     "packageManager": {
       "name": "pnpm",
@@ -59,7 +59,7 @@
     "api:check": "node scripts/check-api-contract.mjs",
     "api:generate": "node scripts/generate-api-client.mjs",
     "bench:sync": "vitest bench bench/sync-manifest.bench.ts",
-    "build": "tsup && tsup --config tsup.helper.config.ts && node scripts/build-cli-manifest.mjs",
+    "build": "node scripts/build.mjs",
     "cli:smoke": "node dist/index.js --version && node dist/index.js --help && node dist/index.js sync --help && pnpm run helper:smoke",
     "dependencies:check": "pnpm audit --audit-level=high",
     "format": "biome format . --write",
