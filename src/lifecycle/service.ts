@@ -61,6 +61,9 @@ export interface LifecycleServiceOptions {
   readonly signal?: AbortSignal
 }
 
+/** Hosted box ids as the API prints them, e.g. `ses_0123…`. */
+const HOSTED_SESSION_ID_PATTERN = /^ses_[A-Za-z0-9_-]{1,120}$/
+
 function copyState(state: LifecycleProjectState): LifecycleProjectState {
   return structuredClone(state)
 }
@@ -240,13 +243,81 @@ export class LifecycleService {
 
   async use(sessionId: string): Promise<SessionView> {
     const parsed = SessionIdSchema.safeParse(sessionId)
-    if (!parsed.success) throw this.#invalidSessionId()
+    if (!parsed.success) {
+      // Not a local Session id: a hosted box id (`ses_…`) from `session list`,
+      // MCP or the web. Adopt it when the hosted provider is configured.
+      if (HOSTED_SESSION_ID_PATTERN.test(sessionId.trim())) return this.#adopt(sessionId.trim())
+      throw this.#invalidSessionId()
+    }
     const parsedId = parsed.data
     await this.#update((current) => {
       if (current.sessions[parsedId] === undefined) throw this.#notFound(parsedId)
       return { ...current, activeSessionId: parsedId }
     })
     return this.#view(parsedId)
+  }
+
+  /**
+   * Selects a hosted box by its server id. A box this login already maps is
+   * selected through its existing local Session; any other owned box is read
+   * from the API and linked to a new local Session, so `exec`, `sync` and the
+   * lifecycle commands work on it like on a box `ocbox start` created.
+   */
+  async #adopt(hostedSessionId: string): Promise<SessionView> {
+    const requestId = RequestIdSchema.parse(this.#createId())
+    const provider = this.#provider(requestId)
+    if (!(provider instanceof OcboxSandboxProvider)) throw this.#invalidSessionId()
+    const localSessionId = SessionIdSchema.parse(this.#createId())
+    const adopted = await this.#abortable(
+      provider.adoptHostedSession({
+        requestId,
+        hostedSessionId,
+        localProjectId: this.#projectId,
+        localSessionId,
+        specification: toSandboxSpec(this.#config),
+      }),
+      requestId,
+    )
+    if (adopted.kind === 'existing') {
+      const existing = SessionIdSchema.safeParse(adopted.localSessionId)
+      const state = await this.#store.load()
+      if (existing.success && state.sessions[existing.data] !== undefined)
+        return this.use(existing.data)
+      throw this.#notFound(localSessionId)
+    }
+    const { sandbox } = adopted
+    const observedAt = sandbox.lifecycle.observedAt
+    const normalized = sandbox.lifecycle.normalizedState
+    const sessionState =
+      normalized === 'running' ? 'active' : normalized === 'paused' ? 'paused' : 'stopped'
+    await this.#update((current) => {
+      const next = copyState(current)
+      next.sandboxes[sandbox.id] = sandbox
+      next.sessions[localSessionId] = SessionSchema.parse({
+        id: localSessionId,
+        projectId: this.#projectId,
+        state: sessionState,
+        bindings: [
+          {
+            id: BindingIdSchema.parse(this.#createId()),
+            sessionId: localSessionId,
+            sandboxId: sandbox.id,
+            role: 'primary',
+            ordinal: 0,
+            boundAt: observedAt,
+            releasedAt: null,
+          },
+        ],
+        currentOperationId: null,
+        providerVerifiedAt: observedAt,
+        sandboxDeletionVerifiedAt: null,
+        createdAt: observedAt,
+        updatedAt: observedAt,
+      })
+      next.activeSessionId = localSessionId
+      return next
+    })
+    return this.#view(localSessionId)
   }
 
   async status(sessionId?: string): Promise<SessionView> {

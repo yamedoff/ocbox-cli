@@ -22,11 +22,13 @@ import type {
 import {
   type ExecutionId,
   ExecutionIdSchema,
+  type ProjectId,
   ProjectIdSchema,
   ProviderSandboxIdSchema,
   type RequestId,
   RequestIdSchema,
   SandboxIdSchema,
+  type SessionId,
   SessionIdSchema,
 } from '../../domain/ids.js'
 import { ProviderLifecycleObservationSchema } from '../../domain/lifecycle.js'
@@ -702,6 +704,60 @@ export class OcboxSandboxProvider implements SandboxProvider {
    */
   readHostedSession(hostedSessionId: string): Promise<HostedSession> {
     return this.#getOwnedSession(hostedSessionId)
+  }
+
+  /**
+   * Links a hosted box this CLI has no local record of (started through MCP,
+   * the web, or another machine) to a new local Session. The box is read from
+   * the API first, so only a box owned by the configured hosted project is
+   * adopted; a box already mapped for this login returns its existing local
+   * Session instead of a second link.
+   */
+  async adoptHostedSession(input: {
+    readonly requestId: RequestId
+    readonly hostedSessionId: string
+    readonly localProjectId: ProjectId
+    readonly localSessionId: SessionId
+    readonly specification: SandboxSpec
+  }): Promise<
+    | { readonly kind: 'existing'; readonly localSessionId: string }
+    | { readonly kind: 'adopted'; readonly sandbox: Sandbox }
+  > {
+    const existing = [...(await this.#records()).values()].find(
+      (record) =>
+        !record.deleted && !record.stale && record.hostedSessionId === input.hostedSessionId,
+    )
+    if (existing !== undefined) {
+      return { kind: 'existing', localSessionId: existing.localSessionId }
+    }
+    const session = await this.#getOwnedSession(input.hostedSessionId)
+    const primary = resolvePrimaryBinding(session)
+    if (primary === null || primary.state === 'destroyed') {
+      throw new OcboxError({
+        code: 'INVALID_STATE',
+        message: `Box ${input.hostedSessionId} has no machine to use (it may be destroyed); run \`ocbox start --new\` for a new box`,
+        providerCode: 'MISSING_PRIMARY_BINDING',
+        requestId: input.requestId,
+      })
+    }
+    const now = this.#now()
+    const record: SandboxRecord = {
+      deleted: false,
+      stale: false,
+      createdAt: now,
+      hostedSandboxId: primary.sandboxId,
+      hostedSessionId: session.id,
+      localId: SandboxIdSchema.parse(this.#createId()),
+      localProjectId: input.localProjectId,
+      localSessionId: input.localSessionId,
+      spec: input.specification,
+      updatedAt: now,
+    }
+    await this.#saveRecord(record)
+    return {
+      kind: 'adopted',
+      sandbox: this.#sandboxOf(record, primary.state, now, input.specification, session),
+    }
   }
 
   /** Test seam: seed a sandbox mapping without a network round-trip. */
