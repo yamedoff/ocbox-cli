@@ -589,4 +589,99 @@ describe('hosted push conflict', () => {
     if (transport === undefined) throw new Error('expected a hosted transport')
     expect((await readResendList(casStatePaths(context, transport.scope).resendPath)).size).toBe(0)
   })
+
+  it('also names the paths only the box changed when another path changed on both sides', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ocbox-hosted-push-mixed-'))
+    roots.push(root)
+    const localRoot = join(root, 'local')
+    await mkdir(join(localRoot, 'src'), { recursive: true })
+    await writeFile(join(localRoot, 'src/f1.txt'), 'one')
+    await writeFile(join(localRoot, 'src/f2.txt'), 'two')
+    await writeFile(join(localRoot, 'src/f3.txt'), 'three')
+
+    const fastBodies: Record<string, unknown>[] = []
+    let checks = 0
+    const { origin } = await serve((request, response) => {
+      if (request.path.endsWith('/source/cas/check')) {
+        const changed = (request.body['changedPaths'] as string[] | undefined) ?? []
+        json(response, {
+          version: 3,
+          state: 'changed',
+          changedPaths: changed,
+          changedCount: changed.length,
+          // The box edited f3 and f2; the local tree edits f2 (and f1).
+          ...(checks++ === 0
+            ? { editedPaths: [], editedCount: 0 }
+            : { editedPaths: ['src/f3.txt', 'src/f2.txt'], editedCount: 2 }),
+          replayed: false,
+        })
+        return
+      }
+      if (request.path.endsWith('/source/cas/fast')) {
+        fastBodies.push(request.body)
+        json(response, {
+          version: 3,
+          state: 'applied',
+          fingerprint: request.body['fingerprint'],
+          missing: [],
+          writtenFiles: 0,
+          linkedFiles: 0,
+          removedFiles: 0,
+          fetchedBlobs: 0,
+          fetchedBytes: 0,
+          replayed: false,
+        })
+        return
+      }
+      if (request.path.endsWith('/source/cas/plan')) {
+        json(response, {
+          version: 2,
+          planId: `casdo_${'a'.repeat(30)}`,
+          state: 'uploading',
+          expiresAt: Date.now() + 60_000,
+          replayed: false,
+          missing: [],
+        })
+        return
+      }
+      if (request.path.endsWith('/source/cas/apply')) {
+        json(response, {
+          version: 2,
+          planId: `casdo_${'a'.repeat(30)}`,
+          state: 'succeeded',
+          expiresAt: Date.now() + 60_000,
+          replayed: false,
+          fetchedBlobs: 0,
+          fetchedBytes: 0,
+        })
+        return
+      }
+      return json(response, { error: { code: 'NOT_FOUND', message: 'not found' } }, 404)
+    })
+    const context = await contextFor(origin, localRoot)
+
+    await runSyncApply(context, 'push', options)
+    await writeFile(join(localRoot, 'src/f1.txt'), 'one, edited here')
+    await writeFile(join(localRoot, 'src/f2.txt'), 'two, edited here')
+
+    const sentBefore = fastBodies.length
+    const error = await runFailure(runSyncApply(context, 'push', options))
+    expect(fastBodies).toHaveLength(sentBefore)
+    expect(error.code).toBe('SYNC_CONFLICT')
+    // Both the both-changed path and the box-only path block the push, so both are named.
+    expect(error.details?.['paths']).toEqual(['src/f2.txt', 'src/f3.txt'])
+    expect(error.details?.['conflicts']).toEqual([
+      { path: 'src/f2.txt', kind: 'both-changed', sides: ['local', 'remote'] },
+      { path: 'src/f3.txt', kind: 'target-changed', sides: ['remote'] },
+    ])
+    expect(error.message).toContain('the box changed src/f3.txt')
+    expect(error.message).toContain('src/f2.txt changed both on the box and here')
+    expect(error.message).toContain('ocbox sync pull --overwrite-local')
+    expect(error.message).toContain('ocbox sync pull --keep-local')
+    const nextStep = String(error.details?.['nextStep'])
+    expect(nextStep).toContain("--exclude 'src/f2.txt'")
+    expect(nextStep).toContain("--exclude 'src/f3.txt'")
+    // The local-only edit is kept and pushed with the exclude command.
+    expect(error.message).toContain('src/f1.txt')
+  })
 })

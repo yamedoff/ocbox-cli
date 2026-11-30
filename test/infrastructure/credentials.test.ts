@@ -1,4 +1,4 @@
-import { lstat, readdir, rm, writeFile } from 'node:fs/promises'
+import { lstat, readdir, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -157,6 +157,96 @@ describe('credential stores', () => {
     await store.set(KEY, { ...CREDENTIAL, accessToken: 'rotated-access-value' })
     expect(acl.calls.length).toBeGreaterThan(afterFirstRead)
     expect(await store.get(KEY)).toMatchObject({ accessToken: 'rotated-access-value' })
+  })
+
+  describe('verification remembered across processes', () => {
+    // A fresh protector stands for a new process: it has no in-memory record, so only
+    // the verification file can spare it the helper call.
+    async function setup() {
+      const directory = await temporaryDirectory()
+      const ledgerDirectory = await temporaryDirectory()
+      const verificationFile = join(ledgerDirectory, 'cache', 'credential-acl-verified.json')
+      const open = (acl: WindowsAclProtector, file: string | null = verificationFile) =>
+        new ProtectedFileCredentialStore(directory, {
+          platform: 'win32',
+          windowsAclProtector: acl,
+          ...(file === null ? {} : { verificationFile: file }),
+        })
+      const first = new SequenceAclProtector([])
+      await open(first).set(KEY, CREDENTIAL)
+      expect(first.calls.length).toBeGreaterThan(0)
+      const [fileName] = (await readdir(directory)).filter((name) => name.endsWith('.json'))
+      return { directory, verificationFile, open, credentialPath: join(directory, fileName ?? '') }
+    }
+
+    it('skips the helper for a directory and file it already verified and nobody touched', async () => {
+      const { open } = await setup()
+      const next = new SequenceAclProtector([])
+      expect(await open(next).get(KEY)).toEqual(CREDENTIAL)
+      expect(await open(next).get(KEY)).toEqual(CREDENTIAL)
+      expect(next.calls).toEqual([])
+    })
+
+    it('verifies again after the credential is written, in whatever way', async () => {
+      const { open, credentialPath } = await setup()
+
+      // The store rewrites it (a token refresh): new file, new identity.
+      const rewriter = new SequenceAclProtector([])
+      await open(rewriter).set(KEY, { ...CREDENTIAL, accessToken: 'rotated-access-value' })
+      const afterRewrite = new SequenceAclProtector([])
+      expect(await open(afterRewrite).get(KEY)).toMatchObject({
+        accessToken: 'rotated-access-value',
+      })
+      // The rewrite verified the new file and the directory itself; the next process is spared.
+      expect(afterRewrite.calls).toEqual([])
+
+      // Another program changes the content: size and times change.
+      await writeFile(credentialPath, `${JSON.stringify({ tampered: true })}\n`)
+      const afterEdit = new SequenceAclProtector([])
+      await expect(open(afterEdit).get(KEY)).rejects.toThrow()
+      expect(afterEdit.calls.some((call) => call.kind === 'file')).toBe(true)
+
+      // Another program only touches the file (an ACL rewrite changes these times too).
+      const touched = await setup()
+      const later = new Date(Date.now() + 60_000)
+      await utimes(touched.credentialPath, later, later)
+      const afterTouch = new SequenceAclProtector([])
+      expect(await touched.open(afterTouch).get(KEY)).toEqual(CREDENTIAL)
+      expect(afterTouch.calls.some((call) => call.kind === 'file')).toBe(true)
+    })
+
+    it('stays a hard failure when the rights are wrong, whatever was remembered before', async () => {
+      const { open, credentialPath } = await setup()
+      // Remembered as good, then the file changes and the helper now says the rights are wrong.
+      await writeFile(credentialPath, `${JSON.stringify({ changed: true })}\n`)
+      const failing = new SequenceAclProtector([false, false])
+      await expect(open(failing).get(KEY)).rejects.toBeInstanceOf(CredentialProtectionError)
+
+      // The failed path is not remembered: the next process checks again instead of trusting it.
+      const retry = new SequenceAclProtector([false, false])
+      await expect(open(retry).get(KEY)).rejects.toBeInstanceOf(CredentialProtectionError)
+      expect(retry.calls.some((call) => call.kind === 'file')).toBe(true)
+    })
+
+    it('treats a missing or corrupt verification file as nothing remembered', async () => {
+      const { open, verificationFile } = await setup()
+      await writeFile(verificationFile, '{not json')
+      const corrupt = new SequenceAclProtector([])
+      expect(await open(corrupt).get(KEY)).toEqual(CREDENTIAL)
+      expect(corrupt.calls.length).toBeGreaterThan(0)
+
+      await rm(verificationFile, { force: true })
+      const missing = new SequenceAclProtector([])
+      expect(await open(missing).get(KEY)).toEqual(CREDENTIAL)
+      expect(missing.calls.length).toBeGreaterThan(0)
+    })
+
+    it('remembers nothing across processes unless a verification file is given', async () => {
+      const { open } = await setup()
+      const withoutFile = new SequenceAclProtector([])
+      expect(await open(withoutFile, null).get(KEY)).toEqual(CREDENTIAL)
+      expect(withoutFile.calls.length).toBeGreaterThan(0)
+    })
   })
 
   it.runIf(process.platform !== 'win32')('enforces Unix 0700/0600 modes', async () => {

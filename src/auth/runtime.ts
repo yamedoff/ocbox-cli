@@ -148,7 +148,11 @@ export function createCredentialStore(
   }
   return new HostedOAuthCredentialStore(
     new UnavailableOsCredentialAdapter(),
-    new ProtectedFileCredentialStore(paths.credentialDirectory),
+    new ProtectedFileCredentialStore(paths.credentialDirectory, {
+      // Remembers which credential paths passed the Windows ACL check, so the
+      // next command skips starting PowerShell while they are unchanged.
+      verificationFile: join(paths.cacheDirectory, 'credential-acl-verified.json'),
+    }),
   )
 }
 

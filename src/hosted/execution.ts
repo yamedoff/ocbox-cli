@@ -14,7 +14,8 @@ export const ExecutionSchema = z.strictObject({
   state: z.enum(['pending', 'running', 'completed', 'cancelled', 'failed']),
   command: z.string().min(1),
   exitCode: z.number().int().nullable(),
-  failureKind: z.enum(['command', 'infrastructure']).nullable(),
+  // `timeout` is a command its own timeout stopped (exit 124); the server documents it.
+  failureKind: z.enum(['command', 'timeout', 'infrastructure']).nullable(),
   failure: SafeErrorSchema.nullable(),
   hold: SafeErrorSchema.optional(),
   truncated: z.boolean(),
@@ -39,7 +40,16 @@ const infrastructureResult = z.strictObject({
   kind: z.literal('infrastructure'),
   error: SafeErrorSchema,
 })
-const cancelledResult = z.strictObject({ kind: z.literal('cancelled') })
+// A cancelled result may carry the output the command had produced before it was stopped.
+const cancelledResult = z.strictObject({
+  kind: z.literal('cancelled'),
+  stdout: z.string().optional(),
+  stderr: z.string().optional(),
+  truncated: z.boolean().optional(),
+  outputBytes: z.number().int().nonnegative().optional(),
+  outputLimitBytes: z.number().int().positive().optional(),
+  encoding: encoding.optional(),
+})
 export const ExecutionResultSchema = z.discriminatedUnion('kind', [
   commandResult,
   infrastructureResult,

@@ -1,6 +1,16 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { chmod, lstat, mkdir, open, readFile, rename, rm, unlink } from 'node:fs/promises'
-import { isAbsolute, join } from 'node:path'
+import {
+  chmod,
+  lstat,
+  mkdir,
+  open,
+  readFile,
+  rename,
+  rm,
+  unlink,
+  writeFile,
+} from 'node:fs/promises'
+import { dirname, isAbsolute, join } from 'node:path'
 import { z } from 'zod'
 import {
   HostedOAuthCredentialKeySchema,
@@ -21,6 +31,12 @@ export interface ProtectedFileCredentialStoreOptions {
   readonly platform?: 'win32' | 'unix'
   readonly windowsAclProtector?: WindowsAclProtector
   readonly createNonce?: () => string
+  /**
+   * Absolute path of a file that remembers, across processes, the identity of
+   * each Windows path whose ACL was verified. Without it a verification is
+   * remembered for this process only.
+   */
+  readonly verificationFile?: string
 }
 
 export class CredentialProtectionError extends Error {
@@ -54,11 +70,96 @@ function errorCode(error: unknown): string | undefined {
 const verifiedWindowsPaths = new WeakMap<WindowsAclProtector, Map<string, string>>()
 let sharedWindowsAcl: WindowsAclProtector | undefined
 
-function pathIdentity(
-  kind: 'directory' | 'file',
-  metadata: Awaited<ReturnType<typeof lstat>>,
-): string {
-  return `${kind}:${metadata.ino}:${metadata.ctimeMs}:${metadata.mtimeMs}:${metadata.size}`
+/** Exact (bigint) metadata: a 64-bit NTFS file id does not fit a double. */
+function lstatExact(path: string) {
+  return lstat(path, { bigint: true })
+}
+
+type PathMetadata = Awaited<ReturnType<typeof lstatExact>>
+
+export function pathIdentity(kind: 'directory' | 'file', metadata: PathMetadata): string {
+  return `${kind}:${metadata.ino}:${metadata.ctimeNs}:${metadata.mtimeNs}:${metadata.size}`
+}
+
+const MAX_LEDGER_ENTRIES = 32
+
+/**
+ * The path -> identity record of Windows ACL verifications, kept in a file so
+ * the next command skips the PowerShell round trip (about 2 s to start, on the
+ * machine this was measured on). A record is trusted only while the path's
+ * identity still equals the one stored: an ACL rewrite and any content write
+ * update the change and modify time, a replaced file gets a new file id, and a
+ * changed size shows too. A missing, unreadable or malformed ledger is empty,
+ * so the worst case is a normal verification. Entries are written only after
+ * the helper reported success, never for a failed check.
+ */
+export class WindowsVerificationLedger {
+  readonly #file: string | undefined
+  #entries: Map<string, string> | undefined
+
+  constructor(file: string | undefined) {
+    this.#file = file
+  }
+
+  async get(path: string): Promise<string | undefined> {
+    if (this.#file === undefined) return undefined
+    this.#entries ??= await this.#read(this.#file)
+    return this.#entries.get(path)
+  }
+
+  async set(path: string, identity: string): Promise<void> {
+    if (this.#file === undefined) return
+    const entries = this.#entries ?? (await this.#read(this.#file))
+    entries.delete(path)
+    entries.set(path, identity)
+    // Keep the most recently verified entries only.
+    while (entries.size > MAX_LEDGER_ENTRIES) {
+      const oldest = entries.keys().next().value
+      if (oldest === undefined) break
+      entries.delete(oldest)
+    }
+    this.#entries = entries
+    await this.#write(this.#file, entries)
+  }
+
+  async delete(path: string): Promise<void> {
+    if (this.#file === undefined) return
+    const entries = this.#entries ?? (await this.#read(this.#file))
+    this.#entries = entries
+    if (entries.delete(path)) await this.#write(this.#file, entries)
+  }
+
+  async #read(file: string): Promise<Map<string, string>> {
+    try {
+      const parsed: unknown = JSON.parse(await readFile(file, 'utf8'))
+      const entries = (parsed as { entries?: unknown } | null)?.entries
+      if (entries === null || typeof entries !== 'object' || Array.isArray(entries)) {
+        return new Map()
+      }
+      return new Map(
+        Object.entries(entries).filter(
+          (entry): entry is [string, string] => typeof entry[1] === 'string',
+        ),
+      )
+    } catch {
+      return new Map()
+    }
+  }
+
+  async #write(file: string, entries: Map<string, string>): Promise<void> {
+    // A ledger that cannot be written only costs the next command a check.
+    const temporary = `${file}.${process.pid}.tmp`
+    try {
+      await mkdir(dirname(file), { recursive: true })
+      await writeFile(
+        temporary,
+        `${JSON.stringify({ schemaVersion: 1, entries: Object.fromEntries(entries) })}\n`,
+      )
+      await rename(temporary, file)
+    } catch {
+      await rm(temporary, { force: true }).catch(() => undefined)
+    }
+  }
 }
 
 function credentialFileName(key: HostedOAuthCredentialKey): string {
@@ -76,6 +177,7 @@ export class ProtectedFileCredentialStore implements CredentialStore {
   readonly #platform: 'win32' | 'unix'
   readonly #windowsAcl: WindowsAclProtector
   readonly #createNonce: () => string
+  readonly #ledger: WindowsVerificationLedger
 
   constructor(directory: string, options: ProtectedFileCredentialStoreOptions = {}) {
     if (!isAbsolute(directory)) throw new TypeError('Credential directory must be absolute')
@@ -88,6 +190,7 @@ export class ProtectedFileCredentialStore implements CredentialStore {
     }
     this.#windowsAcl = options.windowsAclProtector ?? (sharedWindowsAcl as WindowsAclProtector)
     this.#createNonce = options.createNonce ?? randomUUID
+    this.#ledger = new WindowsVerificationLedger(options.verificationFile)
   }
 
   async get(key: HostedOAuthCredentialKey): Promise<HostedOAuthCredential | null> {
@@ -136,6 +239,12 @@ export class ProtectedFileCredentialStore implements CredentialStore {
       await rename(temporary, destination)
       committed = true
       await this.#verifyProtectedPath(destination, 'file')
+      // The rename changed the directory's modify time, so its recorded identity
+      // is stale. Verify it again now, while the helper is warm, so the next
+      // command does not have to start one just for the directory.
+      if (this.#platform === 'win32') {
+        await this.#protectAndVerify(this.#directory, 'directory', true)
+      }
     } catch (error) {
       await handle?.close()
       await rm(temporary, { force: true })
@@ -170,7 +279,7 @@ export class ProtectedFileCredentialStore implements CredentialStore {
   async #windowsProtect(
     path: string,
     kind: 'directory' | 'file',
-    metadata: Awaited<ReturnType<typeof lstat>>,
+    metadata: PathMetadata,
     cacheable: boolean,
   ): Promise<void> {
     let verified = verifiedWindowsPaths.get(this.#windowsAcl)
@@ -178,15 +287,30 @@ export class ProtectedFileCredentialStore implements CredentialStore {
       verified = new Map()
       verifiedWindowsPaths.set(this.#windowsAcl, verified)
     }
-    if (cacheable && verified.get(path) === pathIdentity(kind, metadata)) return
+    if (cacheable) {
+      const identity = pathIdentity(kind, metadata)
+      if (verified.get(path) === identity) return
+      // Verified by an earlier command and untouched since.
+      if ((await this.#ledger.get(path)) === identity) {
+        verified.set(path, identity)
+        return
+      }
+    }
     verified.delete(path)
     const ok =
       (await this.#windowsAcl.protectAndVerify(path, kind)) ||
       (await this.#windowsAcl.protectAndVerify(path, kind))
-    if (!ok) throw new CredentialProtectionError()
+    if (!ok) {
+      await this.#ledger.delete(path)
+      throw new CredentialProtectionError()
+    }
     // Protecting may itself rewrite the ACL and so the change time; remember
     // the identity the path has after verification.
-    if (cacheable) verified.set(path, pathIdentity(kind, await lstat(path)))
+    if (cacheable) {
+      const identity = pathIdentity(kind, await lstatExact(path))
+      verified.set(path, identity)
+      await this.#ledger.set(path, identity)
+    }
   }
 
   async #protectAndVerify(
@@ -194,7 +318,7 @@ export class ProtectedFileCredentialStore implements CredentialStore {
     kind: 'directory' | 'file',
     cacheable = false,
   ): Promise<void> {
-    const metadata = await lstat(path)
+    const metadata = await lstatExact(path)
     if (
       metadata.isSymbolicLink() ||
       (kind === 'directory' ? !metadata.isDirectory() : !metadata.isFile())
@@ -210,7 +334,7 @@ export class ProtectedFileCredentialStore implements CredentialStore {
   }
 
   async #verifyProtectedPath(path: string, kind: 'directory' | 'file'): Promise<void> {
-    const metadata = await lstat(path)
+    const metadata = await lstatExact(path)
     if (
       metadata.isSymbolicLink() ||
       (kind === 'directory' ? !metadata.isDirectory() : !metadata.isFile())
@@ -222,7 +346,7 @@ export class ProtectedFileCredentialStore implements CredentialStore {
       return
     }
     const expectedMode = kind === 'directory' ? 0o700 : 0o600
-    if (metadata.isSymbolicLink() || (metadata.mode & 0o777) !== expectedMode) {
+    if (metadata.isSymbolicLink() || (Number(metadata.mode) & 0o777) !== expectedMode) {
       throw new CredentialProtectionError()
     }
     if (kind === 'file' && !metadata.isFile()) throw new CredentialProtectionError()

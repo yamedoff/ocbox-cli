@@ -128,20 +128,37 @@ export async function addResendEntries(
  * A path the local tree changed that the box's check also names as edited on the box changed
  * on both sides. The fast apply would replace the box's copy, because a path the delta names is
  * the client's to rewrite, so the CLI refuses first instead of losing the box's edit (OCB-K5).
+ *
+ * `boxOnly` are the paths only the box edited. They are not in the delta, but they block the push
+ * next, so the refusal names them as well instead of leaving them for a second failed attempt.
  */
 export function bothChangedError(
   both: readonly string[],
   localOnly: readonly string[],
+  boxOnly: readonly string[] = [],
 ): OcboxError {
-  const nextStep = pushExcludeNextStep(both)
+  const blocking = [...both, ...boxOnly].sort(comparePathString)
+  const nextStep = pushExcludeNextStep(blocking)
   const localNote =
     localOnly.length > 0
       ? ` Your other local changes (${listConflictPaths(localOnly)}) are kept and pushed with that command.`
       : ''
+  const subject =
+    boxOnly.length === 0
+      ? `${listConflictPaths(both)} changed both on the box and here since your last push`
+      : `the box changed ${listConflictPaths(boxOnly)} since your last push${both.length === 0 ? '' : `, and ${listConflictPaths(both)} changed both on the box and here`}`
+  // "Keep yours" only makes sense for a path the local tree also changed.
+  const keepLocal =
+    both.length === 0
+      ? ''
+      : `, keep yours${boxOnly.length === 0 ? '' : ' for the paths changed on both sides'} with ocbox sync pull --keep-local and push again`
   return syncConflictError({
-    message: `${listConflictPaths(both)} changed both on the box and here since your last push; pushing would overwrite the box's copy. Take the box copy with ocbox sync pull --overwrite-local, keep yours with ocbox sync pull --keep-local and push again, or leave it out with: ${nextStep}.${localNote}`,
-    paths: [...both],
-    conflicts: both.map((path) => ({ path, kind: 'both-changed', sides: ['local', 'remote'] })),
+    message: `${subject}; pushing would overwrite the box's copy. Take the box copy with ocbox sync pull --overwrite-local${keepLocal}, or leave ${blocking.length === 1 ? 'it' : 'them'} out with: ${nextStep}.${localNote}`,
+    paths: blocking,
+    conflicts: [
+      ...both.map((path) => ({ path, kind: 'both-changed', sides: ['local', 'remote'] })),
+      ...boxOnly.map((path) => ({ path, kind: 'target-changed', sides: ['remote'] })),
+    ],
     nextStep,
   })
 }
@@ -497,10 +514,15 @@ export async function runCasPush(
     (path) => editedPaths.has(path) && !settled.has(path) && !excludedPaths.has(path),
   )
   if (both.length > 0) {
-    const bothSet = new Set(both)
+    const bothSet = new Set<string>(both)
+    const changedSet = new Set<string>(changedPaths)
+    const excludedSet = new Set<string>(excludedPaths)
     throw bothChangedError(
       both,
       changedPaths.filter((path) => !bothSet.has(path) && !excludedPaths.has(path)),
+      [...editedPaths]
+        .filter((path) => !changedSet.has(path) && !excludedSet.has(path))
+        .sort(comparePathString),
     )
   }
 
