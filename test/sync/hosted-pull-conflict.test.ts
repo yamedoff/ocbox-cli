@@ -15,6 +15,7 @@ import { createCasTransport } from '../../src/providers/ocbox/cas.js'
 import { createVerifiedBaseline } from '../../src/sync/baseline.js'
 import { SyncBaselineStore } from '../../src/sync/baseline-store.js'
 import { casHash, type CasPage } from '../../src/sync/cas-contract.js'
+import { casStatePaths, readResendList } from '../../src/sync/cas-push.js'
 import { scanSourceManifest } from '../../src/sync/manifest.js'
 import {
   renderSyncApplied,
@@ -295,6 +296,12 @@ describe('hosted pull keeps local work', () => {
     expect(view.conflicts.map((conflict) => conflict.path)).toEqual(['a.txt'])
     expect(await readFile(join(localRoot, 'a.txt'), 'utf8')).toBe('local edit')
     expect(renderSyncApplied(view)).toContain('Kept local: a.txt')
+    // Keeping the local copy settles the conflict: the next push may replace the box's copy
+    // while a.txt still has the kept bytes (OCB-K5).
+    const transport = context.casReadTransport
+    if (transport === undefined) throw new Error('expected a hosted transport')
+    const settled = await readResendList(casStatePaths(context, transport.scope).resendPath)
+    expect(settled.get('a.txt')).toBe(createHash('sha256').update('local edit').digest('hex'))
   })
 
   it('--overwrite-local is the explicit way to take the box copy', async () => {

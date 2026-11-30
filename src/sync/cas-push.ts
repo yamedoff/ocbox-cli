@@ -87,26 +87,63 @@ export function casStatePaths(context: SyncContext, scope: string): CasStatePath
 }
 
 /**
- * The paths a pull wrote locally. A pull reads the box's files but does not change the box's
- * record of the last applied tree, so after a pull the box still counts those files as edited
- * on the box. The next push names them in its delta: the box rewrites them with the same bytes
- * and records them, instead of refusing the push as a box-side edit (OCB-K5).
+ * Paths whose conflict the user has settled locally, each with the content hash it was settled
+ * at. A pull reads the box's files but does not change the box's record of the last applied
+ * tree, so the box still counts a pulled file as edited on the box; and `pull --keep-local`
+ * leaves the local copy in place on purpose. The next push names these paths in its delta, so
+ * the box rewrites and records them, and it does not refuse them as changed on both sides
+ * while the local file still has the settled hash (OCB-K5). Editing the file again makes it an
+ * ordinary local change, checked against the box like any other.
  */
-export async function readResendPaths(path: string): Promise<string[]> {
+export async function readResendList(path: string): Promise<Map<string, string>> {
   try {
     const parsed: unknown = JSON.parse(await readFile(path, 'utf8'))
-    return Array.isArray(parsed) ? parsed.filter((p): p is string => typeof p === 'string') : []
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return new Map()
+    return new Map(
+      Object.entries(parsed).filter(
+        (entry): entry is [string, string] => typeof entry[1] === 'string',
+      ),
+    )
   } catch {
-    return []
+    return new Map()
   }
 }
 
-/** Adds the paths a pull wrote to the resend list. */
-export async function addResendPaths(path: string, paths: readonly string[]): Promise<void> {
-  if (paths.length === 0) return
-  const merged = [...new Set([...(await readResendPaths(path)), ...paths])].sort()
+/** Records paths as settled at the given content hashes (see readResendList). */
+export async function addResendEntries(
+  path: string,
+  entries: ReadonlyArray<readonly [string, string]>,
+): Promise<void> {
+  if (entries.length === 0) return
+  const merged = await readResendList(path)
+  for (const [file, hash] of entries) merged.set(file, hash)
+  const sorted = Object.fromEntries(
+    [...merged.entries()].sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0)),
+  )
   await mkdir(dirname(path), { recursive: true, mode: 0o700 })
-  await writeFile(path, JSON.stringify(merged), { mode: 0o600 })
+  await writeFile(path, JSON.stringify(sorted), { mode: 0o600 })
+}
+
+/**
+ * A path the local tree changed that the box's check also names as edited on the box changed
+ * on both sides. The fast apply would replace the box's copy, because a path the delta names is
+ * the client's to rewrite, so the CLI refuses first instead of losing the box's edit (OCB-K5).
+ */
+export function bothChangedError(
+  both: readonly string[],
+  localOnly: readonly string[],
+): OcboxError {
+  const nextStep = pushExcludeNextStep(both)
+  const localNote =
+    localOnly.length > 0
+      ? ` Your other local changes (${listConflictPaths(localOnly)}) are kept and pushed with that command.`
+      : ''
+  return syncConflictError({
+    message: `${listConflictPaths(both)} changed both on the box and here since your last push; pushing would overwrite the box's copy. Take the box copy with ocbox sync pull --overwrite-local, keep yours with ocbox sync pull --keep-local and push again, or leave it out with: ${nextStep}.${localNote}`,
+    paths: [...both],
+    conflicts: both.map((path) => ({ path, kind: 'both-changed', sides: ['local', 'remote'] })),
+    nextStep,
+  })
 }
 
 /**
@@ -388,11 +425,17 @@ export async function runCasPush(
   const excludedPaths = new Set(
     source.entries.filter((entry) => entry.exclusionReason !== null).map((entry) => entry.path),
   )
-  // Paths a pull wrote are sent again until the box has recorded them (see readResendPaths).
-  // Only paths the local tree still holds are resent, as the tree's own (checked) paths.
-  const resendSet = new Set(await readResendPaths(resendPath))
+  // Settled paths are sent again until the box has recorded them (see readResendList). Only
+  // paths the local tree still holds are resent, as the tree's own (checked) paths.
+  const resendList = await readResendList(resendPath)
   const resend = [...current.keys()].filter(
-    (path) => resendSet.has(path) && !excludedPaths.has(path),
+    (path) => resendList.has(path) && !excludedPaths.has(path),
+  )
+  const settled = new Set(
+    resend.filter((path) => {
+      const file = current.get(path)
+      return file?.type === 'file' && file.hash === resendList.get(path)
+    }),
   )
   const changedPaths = [
     ...new Set([
@@ -447,6 +490,18 @@ export async function runCasPush(
       )
         throw error
     }
+  }
+
+  // The check names the box-side edits; a local change to one of them would overwrite it.
+  const both = changedPaths.filter(
+    (path) => editedPaths.has(path) && !settled.has(path) && !excludedPaths.has(path),
+  )
+  if (both.length > 0) {
+    const bothSet = new Set(both)
+    throw bothChangedError(
+      both,
+      changedPaths.filter((path) => !bothSet.has(path) && !excludedPaths.has(path)),
+    )
   }
 
   const deletions = deletedPaths.map((path) => ({
