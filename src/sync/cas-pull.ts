@@ -25,7 +25,7 @@ import {
   validateCasPages,
 } from './cas-contract.js'
 import {
-  addResendPaths,
+  addResendEntries,
   casComparableEntry,
   casStatePaths,
   listConflictPaths,
@@ -993,9 +993,19 @@ export async function runHostedPull(
       : []
 
   await saveHostedCasState(context, snapshot)
-  // The box still counts the pulled files as edited until a push records them.
-  if (pulledFiles.length > 0 && context.casTransport !== undefined)
-    await addResendPaths(casStatePaths(context, context.casTransport.scope).resendPath, pulledFiles)
+  // The box still counts the pulled files as edited until a push records them, and a path kept
+  // with --keep-local is the user's choice to push over the box's copy: both are settled at the
+  // hash the local file now has (see readResendList).
+  const kept = local.flatMap(
+    (entry): Array<[string, string]> =>
+      skipped.has(entry.path) && entry.type === 'file' && entry.sha256 !== null
+        ? [[entry.path, entry.sha256]]
+        : [],
+  )
+  await addResendEntries(casStatePaths(context, transport.scope).resendPath, [
+    ...selected.map((file): [string, string] => [file.path, file.hash]),
+    ...kept,
+  ])
   await saveHostedBaseline(context, remote, options.now)
 
   return {

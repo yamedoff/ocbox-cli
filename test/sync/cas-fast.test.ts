@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -11,7 +11,7 @@ import { credentialFromTokenPair, HostedTokenManager } from '../../src/auth/toke
 import { ProjectIdSchema, SessionIdSchema } from '../../src/domain/ids.js'
 import { createCasTransport } from '../../src/providers/ocbox/cas.js'
 import { type CasPage, casHash } from '../../src/sync/cas-contract.js'
-import { addResendPaths, casStatePaths, readResendPaths } from '../../src/sync/cas-push.js'
+import { addResendEntries, casStatePaths, readResendList } from '../../src/sync/cas-push.js'
 import { renderSyncApplied, runSyncApply, type SyncContext } from '../../src/sync/service.js'
 import {
   fixedClock,
@@ -359,6 +359,8 @@ describe('CAS v3 fast re-sync', () => {
     await writeFile(join(local, 'b.txt'), 'bee')
     const pages = [page(0, [file('a.txt', 'one'), file('b.txt', 'bee')])]
     const fastBodies: Record<string, unknown>[] = []
+    // A real box has applied nothing before the first push, so it reports no edits yet.
+    let checks = 0
     const { origin } = await serve((request, response) => {
       if (request.path.endsWith('/source/cas/check')) {
         json(response, {
@@ -366,8 +368,9 @@ describe('CAS v3 fast re-sync', () => {
           state: 'changed',
           changedPaths: [],
           changedCount: 0,
-          editedPaths: ['a.txt'],
-          editedCount: 1,
+          ...(checks++ === 0
+            ? { editedPaths: [], editedCount: 0 }
+            : { editedPaths: ['a.txt'], editedCount: 1 }),
           replayed: false,
         })
         return
@@ -397,14 +400,17 @@ describe('CAS v3 fast re-sync', () => {
     if (scope === undefined) throw new Error('no CAS transport')
     const { resendPath } = casStatePaths(context, scope)
     // As a pull leaves it: a.txt was written from the box and is unchanged locally since.
-    await addResendPaths(resendPath, ['a.txt'])
+    const aHash = createHash('sha256')
+      .update(await readFile(join(local, 'a.txt')))
+      .digest('hex')
+    await addResendEntries(resendPath, [['a.txt', aHash]])
     await writeFile(join(local, 'b.txt'), 'bee two')
     await runSyncApply(context, 'push', options)
     expect(fastBodies).toHaveLength(1)
     const files = (fastBodies[0]?.['files'] ?? []) as { path: string }[]
     const sent = files.map((f) => f.path).sort()
     expect(sent).toEqual(['a.txt', 'b.txt'])
-    expect(await readResendPaths(resendPath)).toEqual([])
+    expect((await readResendList(resendPath)).size).toBe(0)
   })
 
   it('falls back to the v2 cycle when the server has no check route', async () => {

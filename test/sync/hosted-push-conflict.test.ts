@@ -12,7 +12,7 @@ import { ProjectIdSchema, SessionIdSchema } from '../../src/domain/ids.js'
 import { OcboxError } from '../../src/errors/index.js'
 import { createCasTransport } from '../../src/providers/ocbox/cas.js'
 import { casHash, type CasPage } from '../../src/sync/cas-contract.js'
-import { casStatePaths, readResendPaths } from '../../src/sync/cas-push.js'
+import { casStatePaths, readResendList } from '../../src/sync/cas-push.js'
 import { cliRules } from '../../src/sync/ignore-rules.js'
 import { runSyncApply, type SyncApplyOptions, type SyncContext } from '../../src/sync/service.js'
 import {
@@ -168,6 +168,8 @@ describe('hosted push conflict', () => {
 
     const fastBodies: Record<string, unknown>[] = []
     let fastRefuses = true
+    // A real box has applied nothing before the first push, so it reports no edits yet.
+    let checks = 0
     const { origin } = await serve((request, response) => {
       if (request.path.endsWith('/source/cas/check')) {
         json(response, {
@@ -175,8 +177,9 @@ describe('hosted push conflict', () => {
           state: 'changed',
           changedPaths: ['a.txt'],
           changedCount: 1,
-          editedPaths: ['a.txt'],
-          editedCount: 1,
+          ...(checks++ === 0
+            ? { editedPaths: [], editedCount: 0 }
+            : { editedPaths: ['a.txt'], editedCount: 1 }),
           replayed: false,
         })
         return
@@ -242,7 +245,11 @@ describe('hosted push conflict', () => {
     await runSyncApply(context, 'push', options)
     await writeFile(join(localRoot, 'a.txt'), 'local edit')
 
+    // The box's check names a.txt as edited on the box: the push is refused before any delta
+    // is sent, because the box would replace a path the delta names (OCB-K5).
+    const sentBefore = fastBodies.length
     const error = await runFailure(runSyncApply(context, 'push', options))
+    expect(fastBodies).toHaveLength(sentBefore)
     expect(error.code).toBe('SYNC_CONFLICT')
     expect(error.details?.['paths']).toEqual(['a.txt'])
     expect(error.details?.['conflicts']).toEqual([
@@ -278,6 +285,8 @@ describe('hosted push conflict', () => {
     const blobs = new Map(pages.flatMap((entry) => entry.blobs.map((blob) => [blob.hash, blob])))
     const fastBodies: Record<string, unknown>[] = []
     let fastRefuses = true
+    // A real box has applied nothing before the first push, so it reports no edits yet.
+    let checks = 0
     const { origin } = await serve((request, response) => {
       if (request.path.endsWith('/source/cas/check')) {
         const changed = (request.body['changedPaths'] as string[] | undefined) ?? []
@@ -286,8 +295,9 @@ describe('hosted push conflict', () => {
           state: 'changed',
           changedPaths: changed,
           changedCount: changed.length,
-          editedPaths: ['result.csv'],
-          editedCount: 1,
+          ...(checks++ === 0
+            ? { editedPaths: [], editedCount: 0 }
+            : { editedPaths: ['result.csv'], editedCount: 1 }),
           replayed: false,
         })
         return
@@ -436,6 +446,8 @@ describe('hosted push conflict', () => {
     const pages = [page(0, remoteFiles)]
     const blobs = new Map(pages.flatMap((entry) => entry.blobs.map((blob) => [blob.hash, blob])))
     const fastBodies: Record<string, unknown>[] = []
+    // A real box has applied nothing before the first push, so it reports no edits yet.
+    let checks = 0
     const { origin } = await serve((request, response) => {
       if (request.path.endsWith('/source/cas/check')) {
         const changed = (request.body['changedPaths'] as string[] | undefined) ?? []
@@ -444,8 +456,9 @@ describe('hosted push conflict', () => {
           state: 'changed',
           changedPaths: changed,
           changedCount: changed.length,
-          editedPaths: ['result.csv'],
-          editedCount: 1,
+          ...(checks++ === 0
+            ? { editedPaths: [], editedCount: 0 }
+            : { editedPaths: ['result.csv'], editedCount: 1 }),
           replayed: false,
         })
         return
@@ -574,6 +587,6 @@ describe('hosted push conflict', () => {
     // The box recorded the pulled file, so the resend list is empty again.
     const transport = context.casTransport
     if (transport === undefined) throw new Error('expected a hosted transport')
-    expect(await readResendPaths(casStatePaths(context, transport.scope).resendPath)).toEqual([])
+    expect((await readResendList(casStatePaths(context, transport.scope).resendPath)).size).toBe(0)
   })
 })
