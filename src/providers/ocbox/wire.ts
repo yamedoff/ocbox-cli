@@ -139,8 +139,13 @@ export const HostedExecutionSchema = z
     state: HostedExecutionStateSchema,
     command: z.string().min(1).max(8_192),
     exitCode: z.number().int().nullable(),
-    failureKind: z.enum(['command', 'infrastructure']).nullable(),
+    // `timeout` is a command its own --timeout-seconds stopped (exit 124). The server
+    // documents it next to `command` and `infrastructure`; rejecting it turned a timed-out
+    // command into exit 125 on the boxes that report it this way (OCB-K5).
+    failureKind: z.enum(['command', 'timeout', 'infrastructure']).nullable(),
     failure: HostedSafeErrorSchema.nullable(),
+    // An unresolved launch holds the workspace; it is not a terminal outcome.
+    hold: HostedSafeErrorSchema.exactOptional(),
     truncated: z.boolean(),
     outputBytes: z.number().int().min(0),
     outputLimitBytes: z.number().int().min(1),
@@ -199,8 +204,23 @@ export const HostedInfrastructureResultSchema = z
   })
   .readonly()
 
+// A cancelled result may carry the output the command had produced before it was stopped.
 export const HostedCancelledResultSchema = z
-  .strictObject({ kind: z.literal('cancelled') })
+  .strictObject({
+    kind: z.literal('cancelled'),
+    stdout: z.string().optional(),
+    stderr: z.string().optional(),
+    truncated: z.boolean().optional(),
+    outputBytes: z.number().int().min(0).optional(),
+    outputLimitBytes: z.number().int().min(1).optional(),
+    encoding: z
+      .strictObject({
+        stdout: z.enum(['utf-8', 'utf-8-lossy']),
+        stderr: z.enum(['utf-8', 'utf-8-lossy']),
+      })
+      .readonly()
+      .optional(),
+  })
   .readonly()
 
 export const HostedExecutionResultSchema = z.discriminatedUnion('kind', [

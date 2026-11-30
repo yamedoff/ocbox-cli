@@ -22,6 +22,7 @@ import {
   outdatedVersionMessage,
   resetVersionGate,
   VERSION_GATE_CACHE_MILLISECONDS,
+  VERSION_GATE_REFUSAL_CACHE_MILLISECONDS,
 } from '../../src/version/gate.js'
 import { isInformationalInvocation, runStartupVersionGate } from '../../src/version/startup.js'
 import {
@@ -138,6 +139,89 @@ describe('API minimum version gate', () => {
     expect((await checkCliVersionGateCached({ ...options, fetch: failing })).status).toBe('unknown')
     expect((await checkCliVersionGateCached({ ...options, fetch: failing })).status).toBe('unknown')
     expect(failing).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([401, 403, 404])(
+    'remembers a %i refusal for an hour so later commands skip the request',
+    async (status) => {
+      const root = await mkdtemp(join(tmpdir(), 'ocbox-gate-cache-'))
+      roots.push(root)
+      let clock = 5_000_000
+      const fetch = vi.fn(async () => jsonResponse({ error: 'refused' }, status))
+      const options = {
+        apiUrl: 'https://api.example.test',
+        cacheFile: join(root, 'version-gate.json'),
+        currentVersion: '0.1.0',
+        fetch,
+        now: () => clock,
+      }
+
+      const first = await checkCliVersionGateCached(options)
+      expect(first.status).toBe('unknown')
+      expect(first.refusedStatus).toBe(status)
+      expect(fetch).toHaveBeenCalledTimes(1)
+
+      // Fresh refusal: no request, still open (never arms the outdated refusal).
+      clock += VERSION_GATE_REFUSAL_CACHE_MILLISECONDS - 1
+      const cached = await checkCliVersionGateCached(options)
+      expect(cached.status).toBe('unknown')
+      expect(cached.refusedStatus).toBe(status)
+      expect(fetch).toHaveBeenCalledTimes(1)
+      expect(() => assertCliVersionSupported()).not.toThrow()
+
+      // Stale refusal, another API and another CLI version all ask again.
+      clock += 1
+      await checkCliVersionGateCached(options)
+      expect(fetch).toHaveBeenCalledTimes(2)
+      await checkCliVersionGateCached({ ...options, apiUrl: 'https://other.example.test' })
+      expect(fetch).toHaveBeenCalledTimes(3)
+      await checkCliVersionGateCached({ ...options, currentVersion: '0.1.1' })
+      expect(fetch).toHaveBeenCalledTimes(4)
+    },
+  )
+
+  it('does not remember a transient failure: 408, 429, 5xx or a dropped connection', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ocbox-gate-cache-'))
+    roots.push(root)
+    const cacheFile = join(root, 'version-gate.json')
+    const options = { apiUrl: 'https://api.example.test', cacheFile, currentVersion: '0.1.0' }
+    for (const status of [408, 429, 500, 503]) {
+      const fetch = vi.fn(async () => jsonResponse({}, status))
+      await checkCliVersionGateCached({ ...options, fetch })
+      await checkCliVersionGateCached({ ...options, fetch })
+      expect(fetch).toHaveBeenCalledTimes(2)
+    }
+    const dropped = vi.fn(async () => {
+      throw new TypeError('fetch failed')
+    })
+    await checkCliVersionGateCached({ ...options, fetch: dropped })
+    await checkCliVersionGateCached({ ...options, fetch: dropped })
+    expect(dropped).toHaveBeenCalledTimes(2)
+  })
+
+  it('replaces a remembered refusal with the real answer once the API serves it', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ocbox-gate-cache-'))
+    roots.push(root)
+    let clock = 9_000_000
+    const options = {
+      apiUrl: 'https://api.example.test',
+      cacheFile: join(root, 'version-gate.json'),
+      currentVersion: '0.1.0',
+      now: () => clock,
+    }
+    const refusing = vi.fn(async () => jsonResponse({}, 401))
+    await checkCliVersionGateCached({ ...options, fetch: refusing })
+    clock += VERSION_GATE_REFUSAL_CACHE_MILLISECONDS
+    const serving = vi.fn(async () => jsonResponse({ minCliVersion: '0.2.0' }))
+    expect((await checkCliVersionGateCached({ ...options, fetch: serving })).status).toBe(
+      'outdated',
+    )
+    // The success is now cached for the longer meta lifetime.
+    clock += VERSION_GATE_REFUSAL_CACHE_MILLISECONDS + 1
+    expect((await checkCliVersionGateCached({ ...options, fetch: serving })).status).toBe(
+      'outdated',
+    )
+    expect(serving).toHaveBeenCalledTimes(1)
   })
 
   it('reports an outdated CLI with the exact update command', async () => {

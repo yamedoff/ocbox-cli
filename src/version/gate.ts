@@ -25,6 +25,8 @@ export interface VersionGateResult {
   readonly currentVersion: string
   readonly minimumVersion?: string | undefined
   readonly message?: string | undefined
+  /** Set when the API answered with an HTTP error status instead of a meta document. */
+  readonly refusedStatus?: number | undefined
 }
 
 interface OutdatedState {
@@ -89,7 +91,7 @@ export async function checkCliVersionGate(
     })
     if (!response.ok) {
       outdated = undefined
-      return { status: 'unknown', currentVersion }
+      return { status: 'unknown', currentVersion, refusedStatus: response.status }
     }
     const body: unknown = await response.json()
     if (body !== null && typeof body === 'object' && 'minCliVersion' in body) {
@@ -124,10 +126,30 @@ export interface CachedVersionGateOptions extends VersionGateOptions {
   readonly maxAgeMilliseconds?: number | undefined
 }
 
+/**
+ * How long a refusal (the API answered, but not with a meta document) is
+ * remembered. The hosted API answers an unauthenticated `/v1/meta` with 401
+ * and has no meta route to answer an authenticated one, so without this every
+ * command paid the round trip again and learned nothing.
+ */
+export const VERSION_GATE_REFUSAL_CACHE_MILLISECONDS = 60 * 60 * 1000
+
+/**
+ * A refusal is remembered only when it is a definite answer about the route.
+ * A timeout, a dropped connection, a 5xx, 408 or 429 are transient: asking
+ * again next command is the right thing, so they are not cached.
+ */
+function isDefiniteRefusal(status: number): boolean {
+  return status >= 400 && status < 500 && status !== 408 && status !== 429
+}
+
 interface VersionGateCacheEntry {
   readonly apiBase: string
   readonly cliVersion: string
-  readonly minCliVersion: string
+  /** Present for a successful answer, absent for a remembered refusal. */
+  readonly minCliVersion?: string
+  /** Present for a remembered refusal: the HTTP status the API answered. */
+  readonly refusedStatus?: number
   readonly checkedAt: number
 }
 
@@ -139,13 +161,15 @@ async function readGateCache(path: string): Promise<VersionGateCacheEntry | unde
     if (
       typeof entry.apiBase !== 'string' ||
       typeof entry.cliVersion !== 'string' ||
-      typeof entry.minCliVersion !== 'string' ||
-      parseVersion(entry.minCliVersion) === undefined ||
       typeof entry.checkedAt !== 'number' ||
       !Number.isFinite(entry.checkedAt)
     )
       return undefined
-    return entry as VersionGateCacheEntry
+    const answered =
+      typeof entry.minCliVersion === 'string' && parseVersion(entry.minCliVersion) !== undefined
+    const refused =
+      typeof entry.refusedStatus === 'number' && isDefiniteRefusal(entry.refusedStatus)
+    return answered || refused ? (entry as VersionGateCacheEntry) : undefined
   } catch {
     return undefined
   }
@@ -157,8 +181,9 @@ async function readGateCache(path: string): Promise<VersionGateCacheEntry | unde
  * invocation; the minimum version changes on releases, not per command, so a
  * successful answer is reused for `VERSION_GATE_CACHE_MILLISECONDS`. The cache
  * is keyed by API base and the running CLI version, so `ocbox update` or a
- * different API re-asks at once. Failed answers are never cached; a broken
- * cache file is treated as absent.
+ * different API re-asks at once. A definite HTTP refusal (a 4xx other than 408
+ * and 429) is remembered for a shorter time; timeouts, dropped connections and
+ * 5xx answers are never cached. A broken cache file is treated as absent.
  */
 export async function checkCliVersionGateCached(
   options: CachedVersionGateOptions,
@@ -174,26 +199,38 @@ export async function checkCliVersionGateCached(
       cached !== undefined &&
       cached.apiBase === base &&
       cached.cliVersion === currentVersion &&
-      age >= 0 &&
-      age < maxAge
+      age >= 0
     ) {
       const minimumVersion = cached.minCliVersion
-      if (!isVersionOlder(currentVersion, minimumVersion)) {
-        outdated = undefined
-        return { status: 'current', currentVersion, minimumVersion }
+      if (minimumVersion === undefined) {
+        // A remembered refusal leaves the gate open, exactly as a fresh one would.
+        if (age < Math.min(maxAge, VERSION_GATE_REFUSAL_CACHE_MILLISECONDS)) {
+          outdated = undefined
+          return { status: 'unknown', currentVersion, refusedStatus: cached.refusedStatus }
+        }
+      } else if (age < maxAge) {
+        if (!isVersionOlder(currentVersion, minimumVersion)) {
+          outdated = undefined
+          return { status: 'current', currentVersion, minimumVersion }
+        }
+        const message = outdatedVersionMessage(currentVersion, minimumVersion)
+        outdated = { minimumVersion, message }
+        return { status: 'outdated', currentVersion, minimumVersion, message }
       }
-      const message = outdatedVersionMessage(currentVersion, minimumVersion)
-      outdated = { minimumVersion, message }
-      return { status: 'outdated', currentVersion, minimumVersion, message }
     }
   }
   const result = await checkCliVersionGate({ ...options, currentVersion })
-  if (result.minimumVersion !== undefined) {
+  const remember =
+    result.minimumVersion !== undefined ||
+    (result.refusedStatus !== undefined && isDefiniteRefusal(result.refusedStatus))
+  if (remember) {
     const entry: VersionGateCacheEntry = {
       apiBase: base,
       checkedAt: now(),
       cliVersion: currentVersion,
-      minCliVersion: result.minimumVersion,
+      ...(result.minimumVersion !== undefined
+        ? { minCliVersion: result.minimumVersion }
+        : { refusedStatus: result.refusedStatus as number }),
     }
     try {
       await mkdir(dirname(options.cacheFile), { recursive: true })
