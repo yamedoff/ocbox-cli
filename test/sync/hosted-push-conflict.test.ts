@@ -12,6 +12,7 @@ import { ProjectIdSchema, SessionIdSchema } from '../../src/domain/ids.js'
 import { OcboxError } from '../../src/errors/index.js'
 import { createCasTransport } from '../../src/providers/ocbox/cas.js'
 import { casHash, type CasPage } from '../../src/sync/cas-contract.js'
+import { casStatePaths, readResendPaths } from '../../src/sync/cas-push.js'
 import { cliRules } from '../../src/sync/ignore-rules.js'
 import { runSyncApply, type SyncApplyOptions, type SyncContext } from '../../src/sync/service.js'
 import {
@@ -392,11 +393,7 @@ describe('hosted push conflict', () => {
 
     // The first push establishes the last pushed tree and the baseline.
     await runSyncApply(context, 'push', options)
-    // The box edited result.csv; the pull aligns the client's last-synced tree
-    // with the box, so only sum.py is a local change afterwards.
-    const pulled = await runSyncApply(context, 'pull', options)
-    expect(pulled.pulledFiles).toEqual(['result.csv'])
-    expect(await readFile(join(localRoot, 'result.csv'), 'utf8')).toBe('box')
+    // The box edited result.csv; locally only sum.py changed.
     await writeFile(join(localRoot, 'sum.py'), 'local edit')
 
     const error = await runFailure(runSyncApply(context, 'push', options))
@@ -423,7 +420,160 @@ describe('hosted push conflict', () => {
       'sum.py',
     ])
     expect(lastFast['deletedPaths']).toEqual([])
-    expect(await readFile(join(localRoot, 'result.csv'), 'utf8')).toBe('box')
+    expect(await readFile(join(localRoot, 'result.csv'), 'utf8')).toBe('old')
     expect(await readFile(join(localRoot, 'sum.py'), 'utf8')).toBe('local edit')
+  })
+
+  it('resends the files a pull took from the box, so the next push is not refused (OCB-K5)', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ocbox-hosted-push-after-pull-'))
+    roots.push(root)
+    const localRoot = join(root, 'local')
+    await mkdir(localRoot)
+    await writeFile(join(localRoot, 'result.csv'), 'old')
+    await writeFile(join(localRoot, 'sum.py'), 'original')
+
+    const remoteFiles = [file('result.csv', 'box'), file('sum.py', 'original')]
+    const pages = [page(0, remoteFiles)]
+    const blobs = new Map(pages.flatMap((entry) => entry.blobs.map((blob) => [blob.hash, blob])))
+    const fastBodies: Record<string, unknown>[] = []
+    const { origin } = await serve((request, response) => {
+      if (request.path.endsWith('/source/cas/check')) {
+        const changed = (request.body['changedPaths'] as string[] | undefined) ?? []
+        json(response, {
+          version: 3,
+          state: 'changed',
+          changedPaths: changed,
+          changedCount: changed.length,
+          editedPaths: ['result.csv'],
+          editedCount: 1,
+          replayed: false,
+        })
+        return
+      }
+      if (request.path.endsWith('/source/cas/fast')) {
+        fastBodies.push(request.body)
+        // Like the box's applier: its own edit to result.csv conflicts unless the delta
+        // names result.csv, which rewrites it and records it.
+        const named = ((request.body['files'] as Array<{ path: string }> | undefined) ?? []).some(
+          (entry) => entry.path === 'result.csv',
+        )
+        if (!named) {
+          json(
+            response,
+            {
+              error: {
+                code: 'SYNC_CONFLICT',
+                message: 'Source sync conflicts with the workspace; resolve it and retry',
+                reason: 'path_conflict',
+              },
+            },
+            409,
+          )
+          return
+        }
+        json(response, {
+          version: 3,
+          state: 'applied',
+          fingerprint: request.body['fingerprint'],
+          missing: [],
+          writtenFiles: 1,
+          linkedFiles: 0,
+          removedFiles: 0,
+          fetchedBlobs: 0,
+          fetchedBytes: 0,
+          replayed: false,
+        })
+        return
+      }
+      if (request.path.endsWith('/source/cas/plan')) {
+        json(response, {
+          version: 2,
+          planId: `casdo_${'a'.repeat(30)}`,
+          state: 'uploading',
+          expiresAt: Date.now() + 60_000,
+          replayed: false,
+          missing: [],
+        })
+        return
+      }
+      if (request.path.endsWith('/source/cas/apply')) {
+        json(response, {
+          version: 2,
+          planId: `casdo_${'a'.repeat(30)}`,
+          state: 'succeeded',
+          expiresAt: Date.now() + 60_000,
+          replayed: false,
+          fetchedBlobs: 0,
+          fetchedBytes: 0,
+        })
+        return
+      }
+      if (request.path.endsWith('/source/cas/snapshot')) {
+        json(response, {
+          version: 2,
+          snapshotId: `cssnap_${'a'.repeat(30)}`,
+          state: 'succeeded',
+          expiresAt: Date.now() + 60_000,
+          replayed: false,
+          manifest: manifest(pages),
+          page: pages[0],
+        })
+        return
+      }
+      if (request.path.endsWith('/source/cas/pull')) {
+        const selected = (request.body['paths'] as string[] | undefined) ?? []
+        const parts = remoteFiles
+          .filter((entry) => selected.includes(entry.path))
+          .flatMap((entry) => entry.parts)
+        const capabilities = [
+          ...new Map(
+            parts
+              .map((part) => blobs.get(part.hash))
+              .filter((blob): blob is { hash: string; size: number } => blob !== undefined)
+              .map((blob) => [blob.hash, blob] as const),
+          ).values(),
+        ].map((blob) => ({ ...blob, url: `${origin}/blob/${blob.hash}` }))
+        json(response, {
+          version: 2,
+          pullId: `caspull_${'b'.repeat(30)}`,
+          snapshotId: `cssnap_${'a'.repeat(30)}`,
+          state: 'succeeded',
+          expiresAt: Date.now() + 60_000,
+          replayed: false,
+          blobs: capabilities,
+          nextCursor: null,
+        })
+        return
+      }
+      if (request.path.startsWith('/blob/')) {
+        response.writeHead(200, { 'content-type': 'application/octet-stream' })
+        response.end('box')
+        return
+      }
+      return json(response, { error: { code: 'NOT_FOUND', message: 'not found' } }, 404)
+    })
+    const context = await contextFor(origin, localRoot)
+
+    // The first push establishes the last pushed tree and the baseline.
+    await runSyncApply(context, 'push', options)
+    // The box edited result.csv; the pull aligns the client's last-synced tree
+    // with the box, so only sum.py is a local change afterwards.
+    const pulled = await runSyncApply(context, 'pull', options)
+    expect(pulled.pulledFiles).toEqual(['result.csv'])
+    expect(await readFile(join(localRoot, 'result.csv'), 'utf8')).toBe('box')
+    await writeFile(join(localRoot, 'sum.py'), 'local edit')
+
+    const view = await runSyncApply(context, 'push', options)
+    expect(view.applied).toBe(true)
+    const lastFast = fastBodies.at(-1) ?? {}
+    expect((lastFast['files'] as Array<{ path: string }>).map((entry) => entry.path)).toEqual([
+      'result.csv',
+      'sum.py',
+    ])
+    expect(lastFast['deletedPaths']).toEqual([])
+    // The box recorded the pulled file, so the resend list is empty again.
+    const transport = context.casTransport
+    if (transport === undefined) throw new Error('expected a hosted transport')
+    expect(await readResendPaths(casStatePaths(context, transport.scope).resendPath)).toEqual([])
   })
 })

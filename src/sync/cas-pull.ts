@@ -25,6 +25,7 @@ import {
   validateCasPages,
 } from './cas-contract.js'
 import {
+  addResendPaths,
   casComparableEntry,
   casStatePaths,
   listConflictPaths,
@@ -992,6 +993,9 @@ export async function runHostedPull(
       : []
 
   await saveHostedCasState(context, snapshot)
+  // The box still counts the pulled files as edited until a push records them.
+  if (pulledFiles.length > 0 && context.casTransport !== undefined)
+    await addResendPaths(casStatePaths(context, context.casTransport.scope).resendPath, pulledFiles)
   await saveHostedBaseline(context, remote, options.now)
 
   return {
