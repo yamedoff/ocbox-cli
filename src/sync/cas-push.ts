@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
-import { rm } from 'node:fs/promises'
-import { isAbsolute, join, relative, sep } from 'node:path'
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { newRequestId } from '../auth/errors.js'
 import { UtcTimestampSchema } from '../domain/timestamps.js'
 import { OcboxError, type RedactedDetails, RedactedDetailsSchema } from '../errors/index.js'
@@ -59,6 +59,8 @@ export interface CasStatePaths {
   readonly directory: string
   readonly statePath: string
   readonly pendingPath: string
+  /** Paths a pull wrote that the box has not yet recorded; the next push resends them. */
+  readonly resendPath: string
   readonly cache: string
 }
 
@@ -79,8 +81,32 @@ export function casStatePaths(context: SyncContext, scope: string): CasStatePath
     directory,
     statePath: join(directory, 'state.json'),
     pendingPath: join(directory, 'pending.json'),
+    resendPath: join(directory, 'resend.json'),
     cache: join(directory, 'blobs'),
   }
+}
+
+/**
+ * The paths a pull wrote locally. A pull reads the box's files but does not change the box's
+ * record of the last applied tree, so after a pull the box still counts those files as edited
+ * on the box. The next push names them in its delta: the box rewrites them with the same bytes
+ * and records them, instead of refusing the push as a box-side edit (OCB-K5).
+ */
+export async function readResendPaths(path: string): Promise<string[]> {
+  try {
+    const parsed: unknown = JSON.parse(await readFile(path, 'utf8'))
+    return Array.isArray(parsed) ? parsed.filter((p): p is string => typeof p === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+/** Adds the paths a pull wrote to the resend list. */
+export async function addResendPaths(path: string, paths: readonly string[]): Promise<void> {
+  if (paths.length === 0) return
+  const merged = [...new Set([...(await readResendPaths(path)), ...paths])].sort()
+  await mkdir(dirname(path), { recursive: true, mode: 0o700 })
+  await writeFile(path, JSON.stringify(merged), { mode: 0o600 })
 }
 
 /**
@@ -316,7 +342,7 @@ export async function runCasPush(
   const transport = context.casTransport
   if (!transport) throw casError('CAPABILITY_UNSUPPORTED', 'Source sync v2 is unavailable')
   const fast = fastTransportOf(transport)
-  const { statePath, pendingPath, cache } = casStatePaths(context, transport.scope)
+  const { statePath, pendingPath, resendPath, cache } = casStatePaths(context, transport.scope)
   // Exclude the state subtree before it is created or read. This is an exact path,
   // outside user-rule precedence, so --include cannot transfer source caches.
   const stateRelative = relative(context.localRoot, context.stateDirectory).split(sep).join('/')
@@ -362,9 +388,20 @@ export async function runCasPush(
   const excludedPaths = new Set(
     source.entries.filter((entry) => entry.exclusionReason !== null).map((entry) => entry.path),
   )
-  const changedPaths = [...new Set([...old.keys(), ...current.keys()])]
-    .filter((path) => identity(old.get(path)) !== identity(current.get(path)))
-    .sort()
+  // Paths a pull wrote are sent again until the box has recorded them (see readResendPaths).
+  // Only paths the local tree still holds are resent, as the tree's own (checked) paths.
+  const resendSet = new Set(await readResendPaths(resendPath))
+  const resend = [...current.keys()].filter(
+    (path) => resendSet.has(path) && !excludedPaths.has(path),
+  )
+  const changedPaths = [
+    ...new Set([
+      ...[...new Set([...old.keys(), ...current.keys()])].filter(
+        (path) => identity(old.get(path)) !== identity(current.get(path)),
+      ),
+      ...resend,
+    ]),
+  ].sort()
   const deletedPaths: ManifestPath[] = []
   for (const path of [...old.keys()].filter((path) => !current.has(path)).sort()) {
     if (excludedPaths.has(path)) continue
@@ -396,6 +433,7 @@ export async function runCasPush(
       editedPaths = new Set(answer.editedPaths)
       if (answer.state === 'unchanged') {
         await saveHostedBaseline(context, snapshotEntries(source), options.now)
+        await rm(resendPath, { force: true })
         options.onProgress?.({ phase: 'complete', uploadedBlobs: 0, uploadedBytes: 0 })
         return unchangedView(context, previous === undefined)
       }
@@ -490,6 +528,7 @@ export async function runCasPush(
         )
         await writeCasState(statePath, snapshot)
         await rm(pendingPath, { force: true })
+        await rm(resendPath, { force: true })
         await saveHostedBaseline(context, snapshotEntries(source), options.now)
         return {
           schemaVersion: 1,
@@ -554,6 +593,7 @@ export async function runCasPush(
   }
   await writeCasState(statePath, snapshot)
   await rm(pendingPath, { force: true })
+  await rm(resendPath, { force: true })
   await saveHostedBaseline(context, snapshotEntries(source), options.now)
   const changed = files.filter((f) => {
     const before = old.get(f.path)

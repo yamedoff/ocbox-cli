@@ -11,6 +11,7 @@ import { credentialFromTokenPair, HostedTokenManager } from '../../src/auth/toke
 import { ProjectIdSchema, SessionIdSchema } from '../../src/domain/ids.js'
 import { createCasTransport } from '../../src/providers/ocbox/cas.js'
 import { type CasPage, casHash } from '../../src/sync/cas-contract.js'
+import { addResendPaths, casStatePaths, readResendPaths } from '../../src/sync/cas-push.js'
 import { renderSyncApplied, runSyncApply, type SyncContext } from '../../src/sync/service.js'
 import {
   fixedClock,
@@ -347,6 +348,63 @@ describe('CAS v3 fast re-sync', () => {
       'later-secret',
     ])
       expect(blobHashes).not.toContain(sha(secret))
+  })
+
+  it('resends the files a pull wrote, then clears the list once the box applied them', async () => {
+    // A pull writes box files locally without changing the box's applied record, so the box
+    // still counts them as edited on its side. The next push must name them in its delta or
+    // the box refuses it as a box-side edit (OCB-K5).
+    const local = await localRoot()
+    await writeFile(join(local, 'a.txt'), 'one')
+    await writeFile(join(local, 'b.txt'), 'bee')
+    const pages = [page(0, [file('a.txt', 'one'), file('b.txt', 'bee')])]
+    const fastBodies: Record<string, unknown>[] = []
+    const { origin } = await serve((request, response) => {
+      if (request.path.endsWith('/source/cas/check')) {
+        json(response, {
+          version: 3,
+          state: 'changed',
+          changedPaths: [],
+          changedCount: 0,
+          editedPaths: ['a.txt'],
+          editedCount: 1,
+          replayed: false,
+        })
+        return
+      }
+      if (request.path.endsWith('/source/cas/fast')) {
+        fastBodies.push(request.body)
+        json(response, {
+          version: 3,
+          state: 'applied',
+          fingerprint: request.body['fingerprint'],
+          missing: [],
+          writtenFiles: 2,
+          linkedFiles: 0,
+          removedFiles: 0,
+          fetchedBlobs: 0,
+          fetchedBytes: 0,
+          replayed: false,
+        })
+        return
+      }
+      if (!v2Routes(request, response, pages))
+        json(response, { error: { code: 'NOT_FOUND', message: 'not found' } }, 404)
+    })
+    const context = await contextFor(origin, local)
+    await runSyncApply(context, 'push', options)
+    const scope = context.casTransport?.scope
+    if (scope === undefined) throw new Error('no CAS transport')
+    const { resendPath } = casStatePaths(context, scope)
+    // As a pull leaves it: a.txt was written from the box and is unchanged locally since.
+    await addResendPaths(resendPath, ['a.txt'])
+    await writeFile(join(local, 'b.txt'), 'bee two')
+    await runSyncApply(context, 'push', options)
+    expect(fastBodies).toHaveLength(1)
+    const files = (fastBodies[0]?.['files'] ?? []) as { path: string }[]
+    const sent = files.map((f) => f.path).sort()
+    expect(sent).toEqual(['a.txt', 'b.txt'])
+    expect(await readResendPaths(resendPath)).toEqual([])
   })
 
   it('falls back to the v2 cycle when the server has no check route', async () => {
