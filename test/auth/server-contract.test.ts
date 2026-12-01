@@ -21,11 +21,11 @@ import { OcboxError } from '../../src/errors/index.js'
 
 /** The token answer the server sends for `grant_type=authorization_code` (and for refresh). */
 const SERVER_TOKEN_RESPONSE = {
-  access_token: 'kJ7mQ2xR9vT4pL8nW3yB6cD1fG5hJ0aS',
+  access_token: 'fake-access-token-fixture-000000',
   expires_in: 900,
   expires_at: 1_893_000_900,
   token_type: 'Bearer',
-  refresh_token: 'Zp4nR8tW2yB6cD0fG3hJ7kL1mQ5sV9x',
+  refresh_token: 'fake-refresh-token-fixture-0000',
   scope: 'product:read product:run offline_access',
 }
 
