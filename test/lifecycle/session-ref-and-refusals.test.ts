@@ -250,6 +250,129 @@ describe('A3: one resolver accepts local, ses_ and bnd_ ids', () => {
   })
 })
 
+describe('A3: resolving a box never changes the selected box', () => {
+  /** A hosted service whose API owns one running box, `SES_ID`. */
+  async function hostedWithOneBox(directory: string): Promise<LifecycleService> {
+    const { api } = await seededApi((input) => {
+      const url = new URL(String(input))
+      if (url.pathname === `/v1/sessions/${SES_ID}`)
+        return Promise.resolve(
+          jsonResponse(
+            hostedSessionFixture({
+              id: SES_ID,
+              primarySandboxId: BOX_ID,
+              projectId: HOSTED_PROJECT,
+              sandboxes: [
+                {
+                  active: true,
+                  boundAt: '2026-09-12T10:00:00.000Z',
+                  ordinal: 0,
+                  releasedAt: null,
+                  role: 'primary',
+                  sandboxId: BOX_ID,
+                  state: 'running',
+                },
+              ],
+            }),
+          ),
+        )
+      if (url.pathname === '/v1/projects/proj_hosted_1/sessions')
+        return Promise.resolve(
+          jsonResponse({
+            data: [
+              hostedSessionFixture({
+                id: SES_ID,
+                primarySandboxId: BOX_ID,
+                projectId: HOSTED_PROJECT,
+                sandboxes: [
+                  {
+                    active: true,
+                    boundAt: '2026-09-12T10:00:00.000Z',
+                    ordinal: 0,
+                    releasedAt: null,
+                    role: 'primary',
+                    sandboxId: BOX_ID,
+                    state: 'running',
+                  },
+                ],
+              }),
+            ],
+            nextCursor: null,
+          }),
+        )
+      return Promise.resolve(jsonResponse({ id: HOSTED_PROJECT }))
+    })
+    const provider = new OcboxSandboxProvider({
+      api,
+      hostedProjectId: HOSTED_PROJECT,
+      mappingScope: () => Promise.resolve('login-scope'),
+    })
+    return new LifecycleService({
+      config: HOSTED_CONFIG,
+      projectId: PROJECT_ID,
+      store: new LifecycleStore(directory, PROJECT_ID),
+      registry: new ProviderRegistry().register('ocbox', () => provider),
+    })
+  }
+
+  /** Seed box A as the selected local Session, and return its id. */
+  async function selectedBoxA(directory: string): Promise<string> {
+    const store = new LifecycleStore(directory, PROJECT_ID)
+    const now = new Date().toISOString()
+    const boxA = '99999999-9999-4999-8999-999999999999'
+    await store.update((current) => ({
+      ...current,
+      activeSessionId: SessionIdSchema.parse(boxA),
+      sessions: {
+        [boxA]: {
+          bindings: [],
+          createdAt: now,
+          currentOperationId: null,
+          id: SessionIdSchema.parse(boxA),
+          projectId: PROJECT_ID,
+          providerVerifiedAt: now,
+          sandboxDeletionVerifiedAt: now,
+          state: 'destroyed',
+          updatedAt: now,
+        },
+      },
+    }))
+    return boxA
+  }
+
+  it('keeps the selected box when status adopts an unknown ses_ box', async () => {
+    const directory = await temporaryDirectory()
+    const boxA = await selectedBoxA(directory)
+
+    const inspected = await (await hostedWithOneBox(directory)).status(SES_ID)
+    // Box B was read from the API and linked locally...
+    expect(inspected.session.id).not.toBe(boxA)
+    // ...but the selection still points at box A.
+    const state = await new LifecycleStore(directory, PROJECT_ID).load()
+    expect(state.activeSessionId).toBe(boxA)
+  })
+
+  it('keeps the selected box when status adopts an unknown bnd_ box', async () => {
+    const directory = await temporaryDirectory()
+    const boxA = await selectedBoxA(directory)
+
+    const inspected = await (await hostedWithOneBox(directory)).status(BOX_ID)
+    expect(inspected.session.id).not.toBe(boxA)
+    const state = await new LifecycleStore(directory, PROJECT_ID).load()
+    expect(state.activeSessionId).toBe(boxA)
+  })
+
+  it('still selects the adopted box through use', async () => {
+    const directory = await temporaryDirectory()
+
+    const used = await (await hostedWithOneBox(directory)).use(SES_ID)
+
+    const state = await new LifecycleStore(directory, PROJECT_ID).load()
+    expect(state.activeSessionId).toBe(used.session.id)
+    expect(used.selected).toBe(true)
+  })
+})
+
 describe('A5: a refused create that the server kept stays in local state', () => {
   async function hostedService(
     directory: string,

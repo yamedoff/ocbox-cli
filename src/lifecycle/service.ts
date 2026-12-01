@@ -281,9 +281,20 @@ export class LifecycleService {
     // Accepts the same three forms as every other Session-taking command: a
     // local UUID/ULID, a hosted `ses_` Session ID, or a hosted `bnd_` box ID.
     // A hosted box this login does not track is adopted (read from the API and
-    // linked to a new local Session) so `exec`, `sync` and the lifecycle
-    // commands work on it like on a box `ocbox start` created.
-    const session = await this.#resolveSession(sessionRef)
+    // linked to a new local Session) and selected, so `exec`, `sync` and the
+    // lifecycle commands work on it like on a box `ocbox start` created. This
+    // is the only path that selects an adopted box; every other command
+    // resolves one without touching the selection.
+    const reference = sessionRef.trim()
+    let session: Session
+    if (HOSTED_SESSION_ID_PATTERN.test(reference)) {
+      session = await this.#useHostedSession(reference)
+    } else if (HOSTED_BOX_ID_PATTERN.test(reference)) {
+      const boxSession = await this.#adoptBox(reference)
+      session = boxSession
+    } else {
+      session = await this.#resolveSession(sessionRef)
+    }
     await this.#update((current) => {
       if (current.sessions[session.id] === undefined) throw this.#notFound(session.id)
       return { ...current, activeSessionId: session.id }
@@ -291,13 +302,29 @@ export class LifecycleService {
     return this.#view(session.id)
   }
 
+  /** A hosted `ses_` reference for `use`: adopt it if untracked, selecting it. */
+  async #useHostedSession(hostedSessionId: string): Promise<Session> {
+    const state = await this.#store.load()
+    const mapped = this.#sessionForHostedSession(state, hostedSessionId)
+    if (mapped !== undefined) return mapped
+    const view = await this.#adopt(hostedSessionId, true)
+    const session = (await this.#store.load()).sessions[view.session.id]
+    if (session === undefined) throw this.#notFound(view.session.id)
+    return session
+  }
+
   /**
-   * Selects a hosted box by its server id. A box this login already maps is
-   * selected through its existing local Session; any other owned box is read
-   * from the API and linked to a new local Session, so `exec`, `sync` and the
-   * lifecycle commands work on it like on a box `ocbox start` created.
+   * Links a hosted box to local state by its server id. A box this login
+   * already maps resolves through its existing local Session; any other owned
+   * box is read from the API and linked to a new local Session, so `exec`,
+   * `sync` and the lifecycle commands work on it like on a box `ocbox start`
+   * created.
+   *
+   * `select` is only true for `use`. Every other command resolves a box to act
+   * on it once; selecting it as a side effect would silently move the user's
+   * next plain `ocbox exec` onto a different box.
    */
-  async #adopt(hostedSessionId: string): Promise<SessionView> {
+  async #adopt(hostedSessionId: string, select: boolean): Promise<SessionView> {
     const requestId = RequestIdSchema.parse(this.#createId())
     const provider = this.#provider(requestId)
     if (!(provider instanceof OcboxSandboxProvider)) throw this.#invalidSessionId()
@@ -315,9 +342,9 @@ export class LifecycleService {
     if (adopted.kind === 'existing') {
       const existing = SessionIdSchema.safeParse(adopted.localSessionId)
       const state = await this.#store.load()
-      if (existing.success && state.sessions[existing.data] !== undefined)
-        return this.use(existing.data)
-      throw this.#notFound(localSessionId)
+      if (!existing.success || state.sessions[existing.data] === undefined)
+        throw this.#notFound(localSessionId)
+      return select ? this.use(existing.data) : this.#view(existing.data)
     }
     const { sandbox } = adopted
     const observedAt = sandbox.lifecycle.observedAt
@@ -348,7 +375,7 @@ export class LifecycleService {
         createdAt: observedAt,
         updatedAt: observedAt,
       })
-      next.activeSessionId = localSessionId
+      if (select) next.activeSessionId = localSessionId
       return next
     })
     return this.#view(localSessionId)
@@ -1092,7 +1119,7 @@ export class LifecycleService {
    * only by `use`; other commands resolve it without changing the selection.
    */
   async #adoptSession(hostedSessionId: string): Promise<Session> {
-    const view = await this.#adopt(hostedSessionId)
+    const view = await this.#adopt(hostedSessionId, false)
     const state = await this.#store.load()
     const session = state.sessions[view.session.id]
     if (session === undefined) throw this.#notFound(view.session.id)
