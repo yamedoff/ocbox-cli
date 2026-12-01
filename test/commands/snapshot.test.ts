@@ -376,21 +376,21 @@ describe('snapshot save', () => {
           key: new Headers(init?.headers).get('idempotency-key'),
         })
         if (method === 'GET' && url.pathname.endsWith('/snapshots')) {
-      // The id is learned by diffing the box list: the old snapshot, then the
-      // old one plus the new one after the wait.
-      const afterSave = calls.some(
-        (call) => call.method === 'GET' && call.path === '/v1/operations/op_save',
-      )
-      return jsonResponse({
-        snapshots: [
-          ...(afterSave
-            ? [{ id: 'snap_new', createdAt: '2026-11-23T10:00:00.000Z', sizeBytes: 2048 }]
-            : []),
-          { id: 'snap_old', createdAt: '2026-11-22T10:00:00.000Z' },
-        ],
-      })
-    }
-    if (method === 'POST' && url.pathname.endsWith('/snapshots'))
+          // The id is learned by diffing the box list: the old snapshot, then the
+          // old one plus the new one after the wait.
+          const afterSave = calls.some(
+            (call) => call.method === 'GET' && call.path === '/v1/operations/op_save',
+          )
+          return jsonResponse({
+            snapshots: [
+              ...(afterSave
+                ? [{ id: 'snap_new', createdAt: '2026-11-23T10:00:00.000Z', sizeBytes: 2048 }]
+                : []),
+              { id: 'snap_old', createdAt: '2026-11-22T10:00:00.000Z' },
+            ],
+          })
+        }
+        if (method === 'POST' && url.pathname.endsWith('/snapshots'))
           return jsonResponse(operation({ id: 'op_save' }), 202)
         if (method === 'GET' && url.pathname === '/v1/operations/op_save')
           return jsonResponse(operation({ id: 'op_save', state: 'succeeded', progress: 100 }))
@@ -446,9 +446,7 @@ describe('snapshot save', () => {
           listed += 1
           return jsonResponse({
             snapshots:
-              listed === 1
-                ? []
-                : [{ id: 'snap_created', createdAt: '2026-11-23T10:00:00.000Z' }],
+              listed === 1 ? [] : [{ id: 'snap_created', createdAt: '2026-11-23T10:00:00.000Z' }],
           })
         }
         if (method === 'POST') return jsonResponse(operation({ id: 'op_save' }), 202)
