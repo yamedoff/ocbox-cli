@@ -76,6 +76,9 @@ describe('provider-neutral execution service', () => {
     expect(events.at(-1)).toBe('completed')
     expect(completion.output?.stdout.totalBytes).toBe(2)
     expect(completion.output?.stderr.totalBytes).toBe(4)
+    // The fake provider's local helper streams every byte, so its result says so.
+    expect(completion.output?.result.truncated).toBe(false)
+    expect(completion.output?.stdout.truncated).toBe(false)
   })
 
   it('first interrupt requests provider cancellation and the second requests safe CLI exit', async () => {

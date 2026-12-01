@@ -40,6 +40,8 @@ Unsupported capabilities fail before pretending to perform an action. The hosted
 
 Execution failures after an accepted start use the same safe typed code/message as failures before start. Human output prints the safe message; JSON and JSONL include the existing optional error detail. Infrastructure failure still exits 125 and remains distinct from a command whose own exit code is 125. Unknown error causes keep the generic envelope and are not serialized. This applies when event/result collection surfaces an error. The existing fallback separately tries to drain remaining events on a best-effort basis, so a terminal result does not prove all output history was recovered.
 
+Execution output carries the server's truncation facts. `getExecutionResult` names `truncated`, `outputBytes` and `outputLimitBytes`; the terminal `ExecResult` carries them, and `ocbox exec --json` reports them on the result and, when truncated, on both captured streams with the server's combined produced total. Human mode adds one stderr line that names `ocbox logs <execution-id>`. The local fake provider streams every byte and reports `truncated: false`.
+
 ## Code evidence
 
 Selection and transitions: `src/lifecycle/service.ts:92–130,271–300,399–500,744–850`. Size/lifetime pre-check and refusal classification: `src/commands/start.ts:32–52`, `src/providers/ocbox/requested-spec.ts:130–175`. Hosted lifecycle/exec/preview: `src/providers/ocbox/provider.ts:506–950,1000–1424`. Output collection: `src/providers/ocbox/executions.ts:104–434`; cancellation helper: `src/providers/ocbox/operations.ts:399–486`.
@@ -55,3 +57,7 @@ Warm session cache: `src/warm/client.ts`, `src/warm/daemon.ts`.
 Size and lifetime are checked against `ocbox sizes` before create, a definite hosted create refusal leaves no selected error Session, an errored Session names `ocbox start --new` and `ocbox destroy --yes`, `cancel` reports the ID it was given, and lifecycle `--session` flags accept the Sandbox ID from `start --json` (`exec --session` still requires the Session ID).
 
 Verified against ocbox-cli @ 3f83349 plus the K5-4 refusal, recovery and selector changes.
+
+Command output carries the server's truncation facts: `truncated`, `outputBytes` and `outputLimitBytes` travel from the result route onto the terminal `ExecResult`, `exec --json` reports them (both captured streams use the server's combined total when truncated), and human mode adds a line naming `ocbox logs <execution-id>`.
+
+Verified against ocbox-cli @ 00aed4b plus the K5-P1 truncation change.

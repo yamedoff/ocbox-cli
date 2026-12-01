@@ -101,5 +101,27 @@ export async function consumeExecutionOutput(
     lastTimestamp = event.timestamp
   }
   if (result === undefined) throw new ExecutionStreamError()
-  return { stdout: stdout.finish(), stderr: stderr.finish(), result }
+  return {
+    stdout: withProviderTruncation(stdout.finish(), result),
+    stderr: withProviderTruncation(stderr.finish(), result),
+    result,
+  }
+}
+
+/**
+ * The stream ending is not proof the output was complete: the provider may
+ * have retained only a prefix of what the command printed. When the terminal
+ * result reports truncation, both streams carry it, and their totals keep the
+ * larger of the received bytes and the provider's produced count. The hosted
+ * result reports one combined total, so both streams use it, the same rule
+ * `ocbox logs` applies to a stored result.
+ */
+function withProviderTruncation(stream: CapturedStream, result: ExecResult): CapturedStream {
+  if (result.truncated !== true) return stream
+  const produced = result.outputBytes ?? 0
+  return {
+    ...stream,
+    totalBytes: Math.max(stream.totalBytes, produced, stream.retainedBytes),
+    truncated: true,
+  }
 }
