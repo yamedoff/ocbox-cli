@@ -22,7 +22,8 @@ import {
 } from '../../src/contracts.js'
 import { OcboxError } from '../../src/errors/index.js'
 
-const INVALID_SESSION_ID_MESSAGE = 'Session ID must be a UUID or ULID; run `ocbox ls` to copy one.'
+const INVALID_SESSION_ID_MESSAGE =
+  'Session ID must be a local UUID/ULID, a hosted ses_ Session ID, or a hosted bnd_ box ID; run `ocbox ls` to copy one.'
 import { LifecycleService, LifecycleStore } from '../../src/lifecycle/index.js'
 import {
   FAKE_CAPABILITIES,
@@ -490,9 +491,12 @@ describe('LifecycleService', () => {
       message: INVALID_SESSION_ID_MESSAGE,
     }
 
-    await expect(createService(directory).use('ses_nope')).rejects.toMatchObject(expected)
-    await expect(createService(directory).status('ses_nope')).rejects.toMatchObject(expected)
-    await expect(createService(directory).stop('ses_nope')).rejects.toMatchObject(expected)
+    await expect(createService(directory).use('not-a-session')).rejects.toMatchObject(expected)
+    await expect(createService(directory).status('not-a-session')).rejects.toMatchObject(expected)
+    await expect(createService(directory).stop('not-a-session')).rejects.toMatchObject(expected)
+    // The message names every accepted form, including the hosted box ID.
+    expect(INVALID_SESSION_ID_MESSAGE).toContain('ses_')
+    expect(INVALID_SESSION_ID_MESSAGE).toContain('bnd_')
   })
 
   it('names ocbox start when exec targets a stopped Session', async () => {

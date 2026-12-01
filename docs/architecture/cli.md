@@ -81,3 +81,7 @@ Verified against ocbox-cli @ 00aed4b plus the K5-P1 gpu exit code.
 `ocbox execution get` points human readers at `ocbox logs <execution-id>` when the result produced output, because its own envelope redacts command output.
 
 Verified against ocbox-cli @ 00aed4b plus the K5-P1 execution-get pointer.
+
+Every Session-taking command resolves its selector through one lifecycle resolver (local UUID/ULID, hosted `ses_` id, or hosted `bnd_` box id); a definite create refusal deletes the local Session only when the server proves it holds none; `ls --json` prints the hosted operation id as `operation` and the local one as `localOperationId`; and snapshot delete confirms and checks the id while snapshot save prints the new snapshot id.
+
+Verified against ocbox-cli @ 85fcf0b plus the K5-P2 session-state, refusal, operation-id, snapshot and selection changes.

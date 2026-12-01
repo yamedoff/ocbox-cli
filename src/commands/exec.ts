@@ -13,7 +13,25 @@ import {
   processInterrupts,
   runExecutionCommand,
 } from '../execution/index.js'
+import { SessionIdSchema } from '../contracts.js'
 import { type LifecycleProjectState, LifecycleStore, projectIdForPath } from '../lifecycle/index.js'
+
+/**
+ * The value after `--session`, without parsing the exec grammar here. The
+ * grammar owns validation and errors for the flag; this only lets the command
+ * pre-resolve a hosted `ses_`/`bnd_` reference to a local Session before the
+ * resolver is built, so `ocbox exec --session ses_…` works like `--session`
+ * with a local ID.
+ */
+export function rawSessionReference(input: readonly string[]): string | undefined {
+  for (let index = 0; index < input.length; index += 1) {
+    const token = input[index] ?? ''
+    if (token === '--') return undefined
+    if (token === '--session') return input[index + 1]
+    if (token.startsWith('--session=')) return token.slice('--session='.length)
+  }
+  return undefined
+}
 
 const HOST_VALUE_FLAGS = new Set(['config', 'state-dir'])
 const HOST_BOOLEAN_FLAGS = new Set(['no-color'])
@@ -89,6 +107,36 @@ async function lifecycleContext(runtime: RuntimeFlags): Promise<{
  * to the execution runner, which drives the provider-neutral streaming/exit
  * contract. Host flags are parsed only for config/state discovery.
  */
+/**
+ * Replaces the `--session` value in an exec token stream, keeping the flag's
+ * original spelling. Only the value is touched; tokens after `--` are remote
+ * argv and never rewritten.
+ */
+export function rewriteSessionReference(
+  input: readonly string[],
+  sessionId: string,
+): readonly string[] {
+  const out: string[] = []
+  for (let index = 0; index < input.length; index += 1) {
+    const token = input[index] ?? ''
+    if (token === '--') {
+      out.push(...input.slice(index))
+      break
+    }
+    if (token === '--session') {
+      out.push(token, sessionId)
+      index += 1
+      continue
+    }
+    if (token.startsWith('--session=')) {
+      out.push(`--session=${sessionId}`)
+      continue
+    }
+    out.push(token)
+  }
+  return out
+}
+
 export default class Exec extends OcboxCommand {
   static override description =
     "Execute a program in the selected Session Sandbox; for example: ocbox exec -- npm test\n\nBy default commands run in the box's workspace folder, where `ocbox sync push` puts the files.\n\nTokens after `--` are passed to the remote program verbatim as a structured argv array; they are never evaluated by any shell. Use `--shell COMMAND` for an explicit Bash command string."
@@ -127,10 +175,30 @@ export default class Exec extends OcboxCommand {
       context ??= lifecycleContext(runtime)
       return context
     }
+    const tokens = executionTokens(this.argv)
+    // The exec grammar accepts a local UUID/ULID for --session only. A hosted
+    // `ses_`/`bnd_` reference is swapped for a placeholder so the grammar
+    // passes, then resolved to its local Session inside the target resolver:
+    // every resolution failure is reported by the execution boundary exactly
+    // like any other pre-start failure.
+    const reference = rawSessionReference(tokens)
+    let hostedReference: string | undefined
+    if (reference !== undefined && !SessionIdSchema.safeParse(reference).success) {
+      hostedReference = reference
+    }
+    const input =
+      hostedReference === undefined
+        ? tokens
+        : rewriteSessionReference(tokens, '00000000-0000-4000-8000-000000000000')
     const exitCode = await runExecutionCommand(
-      executionTokens(this.argv),
-      async (arguments_) =>
-        (await current()).service.executionTarget(arguments_.sessionId ?? undefined),
+      input,
+      async (arguments_) => {
+        const { service } = await current()
+        if (hostedReference !== undefined) {
+          return service.executionTarget(await service.resolveSessionForExecution(hostedReference))
+        }
+        return service.executionTarget(arguments_.sessionId ?? undefined)
+      },
       io,
       {
         interrupts: processInterrupts,
