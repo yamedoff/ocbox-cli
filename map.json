@@ -973,8 +973,8 @@
       "kind": "function",
       "path": "src/api/client/errors.ts",
       "symbol": "mapApiFailureToOcboxError",
-      "lines": "69-201",
-      "summary": "Maps status, public error envelope and safe request/retry metadata to the CLI error catalogue; unexpected raw provider response bytes are not forwarded."
+      "lines": "258-425",
+      "summary": "Maps status, public error envelope and safe request/retry metadata to the CLI error catalogue; raw provider response bytes are not forwarded. Server next steps and messages that name an MCP tool are rewritten to the CLI command first."
     },
     {
       "id": "module-auth-config",

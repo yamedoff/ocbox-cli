@@ -61,3 +61,7 @@ Verified against ocbox-cli @ 3f83349 plus the K5-4 refusal, recovery and selecto
 Command output carries the server's truncation facts: `truncated`, `outputBytes` and `outputLimitBytes` travel from the result route onto the terminal `ExecResult`, `exec --json` reports them (both captured streams use the server's combined total when truncated), and human mode adds a line naming `ocbox logs <execution-id>`.
 
 Verified against ocbox-cli @ 00aed4b plus the K5-P1 truncation change.
+
+A server-authored `nextStep` or message that names an MCP tool is rewritten to the CLI command that does the same work before it reaches the user (`session_list` becomes `ocbox session list`, `session_create` becomes `ocbox start --new`, and so on). Only whole known tool names are swapped; unknown or embedded names stay verbatim.
+
+Verified against ocbox-cli @ 00aed4b plus the K5-P1 MCP-name rewrite.
