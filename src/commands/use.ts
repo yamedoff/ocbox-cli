@@ -8,7 +8,7 @@ export default class Use extends OcboxCommand {
     session: Args.string({
       required: true,
       description:
-        'Session ID from `ocbox ls`, or a hosted box id (ses_…) to adopt a box started elsewhere',
+        'Session ID from `ocbox ls`, a hosted box id (ses_…), or a hosted bnd_ box id to adopt a box started elsewhere',
     }),
   }
   static override description = 'Select a Session for subsequent commands'

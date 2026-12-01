@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, open, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { ProjectId, SessionId } from '../domain/ids.js'
@@ -23,19 +23,48 @@ export class SyncBaselineStoreError extends Error {
 }
 
 /**
- * Persists the last verified three-way baseline per Session, plus the durable
- * intent written before a target commit and promoted afterward. The documents
- * contain only relative POSIX paths, hashes, modes, and timestamps: never
- * source content, absolute host paths, or excluded secret names. Writes are
- * atomic and the verified baseline is only promoted after a complete apply.
+ * The on-disk discriminator for one local root: a session can sync several
+ * folders, and a baseline carries no absolute host path, so the folder identity
+ * is a hash of the resolved root. The same construction keys the CAS state
+ * beside it (see `casStatePaths`), so both records agree on what a root is.
+ * Without it a pull into a second folder would read the first folder's
+ * baseline, plan the second folder's own files as deletions, and skip the
+ * first-pull refusal. A directory keeps resolved paths free of secret-looking
+ * material too.
+ */
+function localRootKey(localRoot: string): string {
+  return createHash('sha256')
+    .update(JSON.stringify(['baseline', localRoot]))
+    .digest('hex')
+}
+
+/**
+ * Persists the last verified three-way baseline per Session and local root,
+ * plus the durable intent written before a target commit and promoted
+ * afterward. The documents contain only relative POSIX paths, hashes, modes,
+ * and timestamps: never source content, absolute host paths, or excluded secret
+ * names. Writes are atomic and the verified baseline is only promoted after a
+ * complete apply.
  */
 export class SyncBaselineStore {
   readonly #directory: string
   readonly #path: string
   readonly #pendingPath: string
 
-  constructor(stateDirectory: string, projectId: ProjectId, sessionId: SessionId) {
-    this.#directory = join(stateDirectory, 'sync', projectId, sessionId)
+  constructor(
+    stateDirectory: string,
+    projectId: ProjectId,
+    sessionId: SessionId,
+    localRoot: string,
+  ) {
+    this.#directory = join(
+      stateDirectory,
+      'sync',
+      projectId,
+      sessionId,
+      'baseline',
+      localRootKey(localRoot),
+    )
     this.#path = join(this.#directory, 'baseline.json')
     this.#pendingPath = join(this.#directory, 'pending-baseline.json')
   }

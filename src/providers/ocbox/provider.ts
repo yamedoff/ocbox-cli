@@ -90,6 +90,7 @@ import {
 import {
   admissionError,
   friendlyAdmissionFailure,
+  requestedSpecMatches,
   sizeRefusalError,
   type HostedRequestedSpec,
 } from './requested-spec.js'
@@ -714,6 +715,85 @@ export class OcboxSandboxProvider implements SandboxProvider {
   }
 
   /**
+   * Resolves a hosted Session ID (`ses_…`) this login may not have a local
+   * record of, such as one started through MCP or the web. The API answer is
+   * authoritative: a box of another project is refused, and an unknown ID
+   * surfaces the API's own not-found reason. Never creates local state.
+   */
+  async resolveHostedSession(hostedSessionId: string): Promise<HostedSession> {
+    return this.#getOwnedSession(hostedSessionId)
+  }
+
+  /**
+   * Finds the owned hosted Session whose current primary binding names a
+   * hosted box ID (`bnd_…`). Box IDs are not Session IDs, so the answer comes
+   * from the project's Session list rather than a guess; the newest matching
+   * Session wins when a box was rebound. Never creates a Session.
+   */
+  async resolveHostedBox(boxId: string): Promise<HostedSession> {
+    const listed = await this.#api.generated.listSessions({
+      path: { projectId: this.#hostedProjectId },
+    })
+    const page = this.#api.assertSuccess('listSessions', listed, [200])
+    const sessions = (page.body as { data: readonly HostedSession[] }).data
+    const owners = sessions.filter(
+      (session) =>
+        session.projectId === this.#hostedProjectId &&
+        session.sandboxes.some(
+          (binding) => binding.sandboxId === boxId && binding.releasedAt === null,
+        ),
+    )
+    if (owners.length === 0) {
+      throw new OcboxError({
+        code: 'SANDBOX_NOT_FOUND',
+        message: `Box ${boxId} was not found in the configured hosted project; run \`ocbox ls\` or \`ocbox session list\` to copy an ID.`,
+        requestId: toRequestId(listed.requestId),
+        details: { boxId },
+      })
+    }
+    return owners.reduce((newest, candidate) =>
+      candidate.updatedAt > newest.updatedAt ? candidate : newest,
+    )
+  }
+
+  /**
+   * Before a failed create is deleted from local state, ask the server whether
+   * a Session this login does not map exists in the project with the
+   * requested spec. That is the only identity a create leaves behind when its
+   * mapping was never written (a lost first response followed by a refusal
+   * such as `user_active_limit`). `unknown` means the check itself failed;
+   * the caller must keep its local record, because only the server can prove
+   * that no box exists.
+   */
+  async hostedCreateEvidence(): Promise<'session-exists' | 'none' | 'unknown'> {
+    try {
+      const listed = await this.#api.generated.listSessions({
+        path: { projectId: this.#hostedProjectId },
+      })
+      if (listed.status !== 200) return 'unknown'
+      const sessions = (listed.body as { data?: readonly HostedSession[] }).data
+      if (!Array.isArray(sessions)) return 'unknown'
+      const records = await this.#records()
+      const mapped = new Set(
+        [...records.values()]
+          .filter((record) => !record.deleted)
+          .map((record) => record.hostedSessionId),
+      )
+      const requested = this.#requestedSpec ?? {}
+      return sessions.some(
+        (session) =>
+          session.projectId === this.#hostedProjectId &&
+          !mapped.has(session.id) &&
+          requestedSpecMatches(session.requestedSpec, requested),
+      )
+        ? 'session-exists'
+        : 'none'
+    } catch {
+      return 'unknown'
+    }
+  }
+
+  /**
    * Links a hosted box this CLI has no local record of (started through MCP,
    * the web, or another machine) to a new local Session. The box is read from
    * the API first, so only a box owned by the configured hosted project is
@@ -959,6 +1039,8 @@ export class OcboxSandboxProvider implements SandboxProvider {
     }
     if (hostedOp.session !== undefined) await remember(hostedOp.session)
     else if (typeof hostedOp.sessionId === 'string') await rememberId(hostedOp.sessionId)
+    if (record !== undefined)
+      await this.#lastHostedOperation(record, context.operationId, hostedOp.id)
     const waited = await waitForHostedOperation(this.#api, hostedOp.id, {
       ...this.#waitOptions,
       deadlineMilliseconds: deadline.remainingMilliseconds(),
@@ -1168,6 +1250,46 @@ export class OcboxSandboxProvider implements SandboxProvider {
     )
   }
 
+  /**
+   * Awaits a call made before the mutation's own wait with the remaining
+   * lifecycle deadline, so a stalled pre-wait request fails as a typed timeout
+   * instead of running past the command's bound. The work itself cannot be
+   * cancelled; the caller stops waiting for it.
+   */
+  async #boundedPreWait<Result>(
+    work: Promise<Result>,
+    deadline: Deadline,
+    requestId: OperationContext['requestId'],
+  ): Promise<Result> {
+    const remaining = deadline.remainingMilliseconds()
+    if (remaining <= 0) {
+      throw new OcboxError({
+        code: 'OPERATION_TIMEOUT',
+        message: 'The hosted sandbox could not be reached in time',
+        requestId,
+      })
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const expiry = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => {
+        reject(
+          new OcboxError({
+            code: 'OPERATION_TIMEOUT',
+            message: 'The hosted sandbox did not answer in time',
+            requestId,
+          }),
+        )
+      }, remaining)
+      timer.unref?.()
+    })
+    try {
+      return await Promise.race([work, expiry])
+    } finally {
+      if (timer !== undefined) clearTimeout(timer)
+      void work.catch(() => undefined)
+    }
+  }
+
   async #waitForSession(
     hostedSessionId: string,
     deadline: Deadline,
@@ -1241,9 +1363,13 @@ export class OcboxSandboxProvider implements SandboxProvider {
     action: Extract<OperationAction, 'start' | 'pause' | 'resume' | 'stop' | 'destroy'>,
     expected: 'running' | 'paused' | 'stopped' | 'deleted',
   ): Promise<SandboxMutationResult> {
+    // The 5-minute bound covers the whole destroy, not only the wait: the two
+    // calls before it (the project check and the owned-Session read) may not
+    // outlast the deadline, or `ocbox destroy` could hang past its bound.
+    const deadline = this.#lifecycleDeadline()
     const record = await this.#record(request.sandboxId, context.requestId)
     if (record === undefined) throw notFoundSandbox(context.requestId)
-    await this.#assertProject(context.requestId)
+    await this.#boundedPreWait(this.#assertProject(context.requestId), deadline, context.requestId)
     const invoke = {
       destroy: () =>
         this.#api.generated.destroySession({
@@ -1271,8 +1397,9 @@ export class OcboxSandboxProvider implements SandboxProvider {
           idempotencyKey: context.idempotencyKey,
         }),
     }[action]
-    if (!(action === 'destroy' && record.deleted)) await this.#mappedSession(record)
-    const deadline = this.#lifecycleDeadline()
+    if (!(action === 'destroy' && record.deleted)) {
+      await this.#boundedPreWait(this.#mappedSession(record), deadline, context.requestId)
+    }
     const initiated = await invoke()
     if (initiated.status === 404) {
       await this.#saveRecord({ ...record, stale: true, updatedAt: this.#now() })
@@ -1284,6 +1411,7 @@ export class OcboxSandboxProvider implements SandboxProvider {
       const started = this.#assertSuccess(`${action}Session`, initiated, [200, 202])
       replay = started.meta.replay
       const hostedOp = started.body as HostedOperation
+      await this.#lastHostedOperation(record, context.operationId, hostedOp.id)
       const waited = await waitForHostedOperation(this.#api, hostedOp.id, {
         ...this.#waitOptions,
         deadlineMilliseconds: deadline.remainingMilliseconds(),
@@ -1423,6 +1551,24 @@ export class OcboxSandboxProvider implements SandboxProvider {
         hostedSession?.requestedSpec ?? null,
       ),
       updatedAt: observedAt,
+    })
+  }
+
+  /**
+   * Remembers the hosted Operation a lifecycle mutation actually ran, so
+   * `ocbox ls --json` can print an ID `ocbox operation get` accepts. The local
+   * Operation ID never names anything on the server.
+   */
+  async #lastHostedOperation(
+    record: SandboxRecord,
+    localOperationId: OperationContext['operationId'],
+    hostedOperationId: string,
+  ): Promise<void> {
+    const current = (await this.#records()).get(record.localId)
+    if (current === undefined) return
+    await this.#saveRecord({
+      ...current,
+      lastHostedOperation: { hostedOperationId, localOperationId },
     })
   }
 

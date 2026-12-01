@@ -128,6 +128,7 @@ async function loadHostedBaseline(context: SyncContext): Promise<SyncBaselineEvi
       context.stateDirectory,
       context.projectId,
       context.sessionId,
+      context.localRoot,
     ).load()
     if (stored !== null) return stored.verified ? normalizeVerifiedBaseline(stored) : stored
   } catch (error) {

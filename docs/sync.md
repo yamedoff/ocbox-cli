@@ -100,6 +100,21 @@ proves the target either matches the intent (promote the baseline) or does not
 Baselines store only relative paths and hashes: never source content, absolute
 host paths, or excluded secret names.
 
+One Session can sync several local folders, so the baseline is keyed by local
+root: it lives under
+`<state-dir>/sync/<project>/<session>/baseline/<sha256(["baseline", root])>/`,
+the same root discriminator the hosted CAS state uses. A pull into a folder with
+no baseline is a first pull, so its own files are never planned as deletions and
+a non-empty folder is refused instead of replaced. A baseline written by an
+older CLI version at the flat path is not read; that folder's next pull is a
+first pull, which refuses rather than deletes.
+
+A crash between creating a `stage-*`/`backup-*` directory and writing its
+journal used to strand that directory forever. `beginApply` (when no journal is
+live) and `recover` (after the journal is resolved) remove such directories once
+they are older than 24 hours and no journal names them; a directory a live
+journal names is the recovery proof for its contents and is never swept.
+
 Sync mutations for a Session are serialized through a cross-process lock, so
 concurrent writes cannot race the transfer journal or the baseline. Contention
 fails closed with `OPERATION_CONFLICT` rather than waiting indefinitely.

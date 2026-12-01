@@ -302,6 +302,46 @@ describe('hosted token manager', () => {
     })
   })
 
+  it('names the mismatched API address and the two ways to fix it, without echoing URLs', async () => {
+    const store = new MemoryCredentialStore()
+    await store.set(TEST_KEY, credentialFromTokenPair(tokenPair('a'), TEST_NOW))
+    const metadata = new MemoryMetadataRepository()
+    metadata.value = AuthMetadataSchema.parse({
+      clientId: 'ocb_cli',
+      expiresAt: new Date(TEST_NOW + 900_000).toISOString(),
+      identity: TEST_KEY,
+      issuer: 'https://staging.test',
+      schemaVersion: 1,
+      scopes: ['source:read'],
+      updatedAt: new Date(TEST_NOW).toISOString(),
+    })
+    const manager = new HostedTokenManager({
+      clock: fixedClock(TEST_NOW),
+      expirySkewMilliseconds: 30_000,
+      key: TEST_KEY,
+      refresh: () => Promise.resolve(tokenPair('b')),
+      store,
+      binding: {
+        expectedClientId: 'ocb_cli',
+        expectedIssuer: 'https://production.test',
+        metadataRepository: metadata,
+      },
+    })
+
+    const error = await manager.getValidCredential().catch((caught: unknown) => caught)
+
+    expect(error).toBeInstanceOf(AuthBindingError)
+    const message = (error as Error).message
+    expect(message).toContain(
+      'The configured API address is not the address this login was issued for',
+    )
+    expect(message).toContain('--api-url')
+    expect(message).toContain('`ocbox auth login` again')
+    // Neither address is echoed back; the message is address-agnostic.
+    expect(message).not.toContain('staging.test')
+    expect(message).not.toContain('production.test')
+  })
+
   it('binds client id, credential identity, and metadata scopes, refusing stale metadata', async () => {
     const store = new MemoryCredentialStore()
     const metadata = new MemoryMetadataRepository()

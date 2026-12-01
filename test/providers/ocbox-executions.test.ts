@@ -95,6 +95,27 @@ describe('hosted execution streaming', () => {
     expect(result.cancelled).toBe(false)
   })
 
+  it('carries the server truncation flag and output counters onto the result', () => {
+    const result = toExecResult(
+      {
+        kind: 'command',
+        exitCode: 0,
+        outputBytes: 200_000,
+        outputLimitBytes: 65_536,
+        stderr: '',
+        stdout: 'x',
+        truncated: true,
+        encoding: { stdout: 'utf-8', stderr: 'utf-8' },
+      },
+      { completedAt: EVENT_AT, startedAt: STARTED_AT },
+    )
+    expect(result).toMatchObject({
+      truncated: true,
+      outputBytes: 200_000,
+      outputLimitBytes: 65_536,
+    })
+  })
+
   it('drains events from the saved cursor after the stream drops before the terminal result', async () => {
     let eventsCalls = 0
     const { api } = await seededApi((input) => {

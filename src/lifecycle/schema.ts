@@ -20,6 +20,18 @@ export const HostedSandboxMappingSchema = z.strictObject({
   lastExecutionId: z.string().min(1).optional(),
   /** The CLI-facing execution ID `exec` printed for the same hosted execution. */
   lastLocalExecutionId: z.string().min(1).optional(),
+  /**
+   * The most recent hosted Operation this mapping's Session ran, paired with
+   * the local Operation that started it. `ocbox ls --json` prints the hosted
+   * ID so `ocbox operation get` receives an ID the API accepts, and the pair
+   * keeps a printout from naming an earlier Operation's hosted ID.
+   */
+  lastHostedOperation: z
+    .strictObject({
+      localOperationId: OperationIdSchema,
+      hostedOperationId: z.string().min(1),
+    })
+    .optional(),
   spec: SandboxSpecSchema,
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime(),

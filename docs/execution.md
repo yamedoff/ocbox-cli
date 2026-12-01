@@ -53,6 +53,15 @@ while retaining a bounded prefix per stream, then emits total/retained byte coun
 and exact truncation flags. Every sink write is awaited, so the provider iterator
 is the backpressure boundary and output floods do not create an unbounded buffer.
 
+The stream ending is not proof the output was complete. The hosted server keeps
+at most `outputLimitBytes` of a command's combined output and sets `truncated`
+when it dropped the rest; the domain `ExecResult` carries `truncated`,
+`outputBytes` and `outputLimitBytes` so the final envelope reports it. When the
+server says truncated, both captured streams carry `truncated: true` and use the
+server's produced total, the same rule `ocbox logs` applies to a stored result.
+Human mode prints one stderr line naming `ocbox logs <execution-id>`; the local
+fake provider's helper keeps every byte and reports `truncated: false`.
+
 The first Ctrl-C requests provider cancellation. A second Ctrl-C returns 130
 without waiting for a stuck cancellation request and does not destroy the Session.
 Timeout and cancellation are typed terminal outcomes. If cancellation fails but a

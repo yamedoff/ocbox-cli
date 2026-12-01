@@ -41,7 +41,18 @@ export interface SessionView {
   readonly selected: boolean
   readonly session: Session
   readonly sandbox: Sandbox | null
+  /**
+   * The running local Operation, when one is in flight. `operation.id` is a
+   * CLI-local ID that names nothing on the hosted API; structured output prints
+   * it as `localOperationId`.
+   */
   readonly operation: Operation | null
+  /**
+   * The hosted Operation ID that ran the current (or last) local Operation, so
+   * `ocbox operation get` receives an ID the API accepts. Only a hosted
+   * provider that recorded one sets it.
+   */
+  readonly hostedOperationId?: string | undefined
   readonly capabilities: Awaited<ReturnType<SandboxProvider['capabilities']>>
   /** The hosted project ID users see in the API and opencloudbox.toml, when configured. */
   readonly hostedProjectId?: string | undefined
@@ -61,8 +72,10 @@ export interface LifecycleServiceOptions {
   readonly signal?: AbortSignal
 }
 
-/** Hosted box ids as the API prints them, e.g. `ses_0123…`. */
-const HOSTED_SESSION_ID_PATTERN = /^ses_[A-Za-z0-9_-]{1,120}$/
+/** Hosted Session ids as the API prints them, e.g. `ses_0123…`. */
+const HOSTED_SESSION_ID_PATTERN = /^ses_[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/
+/** Hosted box (sandbox binding) ids as the API prints them, e.g. `bnd_0123…`. */
+const HOSTED_BOX_ID_PATTERN = /^bnd_[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/
 
 function copyState(state: LifecycleProjectState): LifecycleProjectState {
   return structuredClone(state)
@@ -264,29 +277,54 @@ export class LifecycleService {
     return this.#view(sessionId)
   }
 
-  async use(sessionId: string): Promise<SessionView> {
-    const parsed = SessionIdSchema.safeParse(sessionId)
-    if (!parsed.success) {
-      // Not a local Session id: a hosted box id (`ses_…`) from `session list`,
-      // MCP or the web. Adopt it when the hosted provider is configured.
-      if (HOSTED_SESSION_ID_PATTERN.test(sessionId.trim())) return this.#adopt(sessionId.trim())
-      throw this.#invalidSessionId()
+  async use(sessionRef: string): Promise<SessionView> {
+    // Accepts the same three forms as every other Session-taking command: a
+    // local UUID/ULID, a hosted `ses_` Session ID, or a hosted `bnd_` box ID.
+    // A hosted box this login does not track is adopted (read from the API and
+    // linked to a new local Session) and selected, so `exec`, `sync` and the
+    // lifecycle commands work on it like on a box `ocbox start` created. This
+    // is the only path that selects an adopted box; every other command
+    // resolves one without touching the selection.
+    const reference = sessionRef.trim()
+    let session: Session
+    if (HOSTED_SESSION_ID_PATTERN.test(reference)) {
+      session = await this.#useHostedSession(reference)
+    } else if (HOSTED_BOX_ID_PATTERN.test(reference)) {
+      const boxSession = await this.#adoptBox(reference)
+      session = boxSession
+    } else {
+      session = await this.#resolveSession(sessionRef)
     }
-    const parsedId = parsed.data
     await this.#update((current) => {
-      if (current.sessions[parsedId] === undefined) throw this.#notFound(parsedId)
-      return { ...current, activeSessionId: parsedId }
+      if (current.sessions[session.id] === undefined) throw this.#notFound(session.id)
+      return { ...current, activeSessionId: session.id }
     })
-    return this.#view(parsedId)
+    return this.#view(session.id)
+  }
+
+  /** A hosted `ses_` reference for `use`: adopt it if untracked, selecting it. */
+  async #useHostedSession(hostedSessionId: string): Promise<Session> {
+    const state = await this.#store.load()
+    const mapped = this.#sessionForHostedSession(state, hostedSessionId)
+    if (mapped !== undefined) return mapped
+    const view = await this.#adopt(hostedSessionId, true)
+    const session = (await this.#store.load()).sessions[view.session.id]
+    if (session === undefined) throw this.#notFound(view.session.id)
+    return session
   }
 
   /**
-   * Selects a hosted box by its server id. A box this login already maps is
-   * selected through its existing local Session; any other owned box is read
-   * from the API and linked to a new local Session, so `exec`, `sync` and the
-   * lifecycle commands work on it like on a box `ocbox start` created.
+   * Links a hosted box to local state by its server id. A box this login
+   * already maps resolves through its existing local Session; any other owned
+   * box is read from the API and linked to a new local Session, so `exec`,
+   * `sync` and the lifecycle commands work on it like on a box `ocbox start`
+   * created.
+   *
+   * `select` is only true for `use`. Every other command resolves a box to act
+   * on it once; selecting it as a side effect would silently move the user's
+   * next plain `ocbox exec` onto a different box.
    */
-  async #adopt(hostedSessionId: string): Promise<SessionView> {
+  async #adopt(hostedSessionId: string, select: boolean): Promise<SessionView> {
     const requestId = RequestIdSchema.parse(this.#createId())
     const provider = this.#provider(requestId)
     if (!(provider instanceof OcboxSandboxProvider)) throw this.#invalidSessionId()
@@ -304,9 +342,9 @@ export class LifecycleService {
     if (adopted.kind === 'existing') {
       const existing = SessionIdSchema.safeParse(adopted.localSessionId)
       const state = await this.#store.load()
-      if (existing.success && state.sessions[existing.data] !== undefined)
-        return this.use(existing.data)
-      throw this.#notFound(localSessionId)
+      if (!existing.success || state.sessions[existing.data] === undefined)
+        throw this.#notFound(localSessionId)
+      return select ? this.use(existing.data) : this.#view(existing.data)
     }
     const { sandbox } = adopted
     const observedAt = sandbox.lifecycle.observedAt
@@ -337,7 +375,7 @@ export class LifecycleService {
         createdAt: observedAt,
         updatedAt: observedAt,
       })
-      next.activeSessionId = localSessionId
+      if (select) next.activeSessionId = localSessionId
       return next
     })
     return this.#view(localSessionId)
@@ -406,6 +444,16 @@ export class LifecycleService {
    * it selects `--session` or the active Session, enforces the v0.1 single primary
    * running Sandbox binding, and never creates or replaces a Session or Sandbox.
    */
+  /**
+   * Resolves a Session reference (local UUID/ULID, hosted `ses_` ID or hosted
+   * `bnd_` box ID) to the local Session ID `executionTarget` accepts. `ocbox
+   * exec` calls this before its own grammar, which only knows local IDs, so a
+   * hosted reference copied from `session list` works there too.
+   */
+  async resolveSessionForExecution(sessionRef: string): Promise<Session['id']> {
+    return (await this.#resolveSession(sessionRef)).id
+  }
+
   async executionTarget(sessionId?: string): Promise<ExecutionTarget> {
     const selected = await this.#resolveSession(sessionId)
     const state = await this.#store.load()
@@ -841,30 +889,33 @@ export class LifecycleService {
       ['PROVIDER_TIMEOUT', 'OPERATION_TIMEOUT', 'OPERATION_CANCELLED'].includes(error.code)
     if (ambiguous) return
     const completedAt = this.#timestamp()
+    // A hosted create refusal used to delete the local Session whenever no
+    // mapping existed. A lost response followed by a refusal (say
+    // `user_active_limit`) leaves a box the server kept but this login never
+    // mapped; the box then vanished from `ocbox ls`. Only the server can prove
+    // there is none, so ask it before the delete and keep the Session in
+    // state error when it has the box or the check itself failed.
+    let discard = false
+    if (
+      operation.action === 'create' &&
+      isHostedCreateRefusal(error) &&
+      (await this.#createLeftNothingBehind(sessionId))
+    ) {
+      discard = true
+    }
     await this.#update((current) => {
       const next = copyState(current)
       const session = next.sessions[sessionId]
       if (session?.currentOperationId !== operation.id) return next
-      if (
-        operation.action === 'create' &&
-        isHostedCreateRefusal(error) &&
-        session.bindings.length === 0
-      ) {
-        // A definite refusal created no hosted resource. Remove the intent
-        // instead of leaving a selected error Session the customer must clean up.
-        const hasHostedMapping = Object.values(next.hostedMappings).some((records) =>
-          Object.values(records).some(
-            (record) => record.localSessionId === sessionId && !record.deleted,
-          ),
-        )
-        if (!hasHostedMapping) {
-          delete next.sessions[sessionId]
-          delete next.operations[operation.id]
-          delete next.operationAttempts[operation.id]
-          delete next.pendingCreateSpecs[operation.id]
-          if (next.activeSessionId === sessionId) next.activeSessionId = null
-          return next
-        }
+      if (discard && session.bindings.length === 0) {
+        // The server proved the refusal created no hosted resource. Remove the
+        // intent instead of leaving a selected error Session to clean up.
+        delete next.sessions[sessionId]
+        delete next.operations[operation.id]
+        delete next.operationAttempts[operation.id]
+        delete next.pendingCreateSpecs[operation.id]
+        if (next.activeSessionId === sessionId) next.activeSessionId = null
+        return next
       }
       next.operations[operation.id] = OperationSchema.parse({
         ...operation,
@@ -879,6 +930,49 @@ export class LifecycleService {
       })
       return next
     })
+  }
+
+  /**
+   * True only when the server proves a refused create left no Session behind:
+   * the fake provider keeps its own ledger, and a hosted refusal must answer
+   * that no unmapped Session holds the requested spec. Anything else (no hosted
+   * provider configured, an unreadable or failed answer) keeps local state.
+   */
+  async #createLeftNothingBehind(sessionId: Session['id']): Promise<boolean> {
+    const state = await this.#store.load()
+    const session = state.sessions[sessionId]
+    if (session === undefined || session.bindings.length > 0) return false
+    const hasHostedMapping = Object.values(state.hostedMappings).some((records) =>
+      Object.values(records).some(
+        (record) => record.localSessionId === sessionId && !record.deleted,
+      ),
+    )
+    if (hasHostedMapping) return false
+    const requestId = RequestIdSchema.parse(this.#createId())
+    const provider = this.#provider(requestId)
+    if (!(provider instanceof OcboxSandboxProvider)) {
+      // The fake provider creates nothing remotely, so a refusal there is a
+      // local decision with no server to ask. A configure-once hosted provider
+      // that reports another class cannot prove absence; keep the Session.
+      return provider instanceof FakeSandboxProvider
+    }
+    return (await this.#abortable(provider.hostedCreateEvidence(), requestId)) === 'none'
+  }
+
+  /**
+   * The hosted Operation ID that corresponds to `operation`. It is recorded on
+   * the hosted mapping while the mutation runs, paired with the local Operation
+   * ID, so a stale printout never names an earlier Operation's hosted ID.
+   */
+  #hostedOperationId(
+    state: LifecycleProjectState,
+    operation: Operation | null,
+  ): string | undefined {
+    if (operation === null) return undefined
+    return Object.values(state.hostedMappings)
+      .flatMap((records) => Object.values(records))
+      .find((record) => record.lastHostedOperation?.localOperationId === operation.id)
+      ?.lastHostedOperation?.hostedOperationId
   }
 
   async #view(sessionId: Session['id']) {
@@ -899,26 +993,69 @@ export class LifecycleService {
       requestId,
       issuedAt: this.#timestamp(),
     })
+    const hostedOperationId = this.#hostedOperationId(state, operation)
     return {
       selected: state.activeSessionId === sessionId,
       session,
       sandbox,
       operation,
+      ...(hostedOperationId === undefined ? {} : { hostedOperationId }),
       capabilities,
       ...(this.#config.projectId === undefined ? {} : { hostedProjectId: this.#config.projectId }),
     }
   }
 
-  async #resolveSession(sessionId?: string): Promise<Session> {
+  /**
+   * One resolver for every command that takes a Session: the selected Session
+   * when no ID is given, otherwise a local UUID/ULID, a hosted `ses_` Session
+   * ID, or a hosted `bnd_` box ID. The three forms used to be accepted by
+   * different commands, so an ID copied from `session list` failed in
+   * `status`/`stop`, and a box ID failed everywhere.
+   *
+   * - A local Session and a tracked Sandbox/local mapping ID resolve locally.
+   * - A `ses_` ID this login already maps selects that local Session; an
+   *   unknown one is read from the API and adopted, the same way `use` does.
+   * - A `bnd_` ID names a hosted box. It resolves to the Session whose primary
+   *   binding runs that box, adopting that Session when only the server has
+   *   it. It never creates a Session.
+   */
+  async #resolveSession(sessionRef?: string): Promise<Session> {
+    if (sessionRef === undefined) return this.#selectedSession(await this.#store.load())
+    const reference = sessionRef.trim()
     const state = await this.#store.load()
-    let id: Session['id'] | null
-    if (sessionId === undefined) {
-      id = state.activeSessionId
-    } else {
-      const parsed = SessionIdSchema.safeParse(sessionId)
-      if (!parsed.success) throw this.#invalidSessionId()
-      id = parsed.data
+    const local = SessionIdSchema.safeParse(reference)
+    if (local.success) {
+      const session = state.sessions[local.data]
+      if (session !== undefined) return session
+      // `start --json` prints a Sandbox ID next to the Session. Accept it as a
+      // selector for every --session flag by resolving the owning Session.
+      const byBinding = Object.values(state.sessions).find((candidate) =>
+        candidate.bindings.some((binding) => String(binding.sandboxId) === String(local.data)),
+      )
+      if (byBinding !== undefined) return byBinding
+      const byMapping = this.#mappingForLocalId(state, String(local.data))
+      if (byMapping !== undefined) {
+        const mapped = state.sessions[byMapping.localSessionId]
+        if (mapped !== undefined) return mapped
+      }
+      throw this.#notFound(local.data)
     }
+    if (HOSTED_SESSION_ID_PATTERN.test(reference)) {
+      const mapped = this.#sessionForHostedSession(state, reference)
+      if (mapped !== undefined) return mapped
+      return this.#adoptSession(reference)
+    }
+    if (HOSTED_BOX_ID_PATTERN.test(reference)) {
+      const mapped = this.#sessionForHostedBox(state, reference)
+      if (mapped !== undefined) return mapped
+      return this.#adoptBox(reference)
+    }
+    throw this.#invalidSessionId()
+  }
+
+  /** The selected Session, or the actionable error naming how to select one. */
+  #selectedSession(state: LifecycleProjectState): Session {
+    const id = state.activeSessionId
     if (id === null) {
       throw new OcboxError({
         code: 'ENVIRONMENT_NOT_FOUND',
@@ -927,21 +1064,79 @@ export class LifecycleService {
       })
     }
     const session = state.sessions[id]
-    if (session !== undefined) return session
-    // `start --json` prints a Sandbox ID next to the Session. Accept it as a
-    // selector for every --session flag by resolving the owning Session.
-    const byBinding = Object.values(state.sessions).find((candidate) =>
-      candidate.bindings.some((binding) => String(binding.sandboxId) === String(id)),
-    )
-    if (byBinding !== undefined) return byBinding
+    if (session === undefined)
+      throw new OcboxError({
+        code: 'ENVIRONMENT_NOT_FOUND',
+        message: 'No Session is selected; run ocbox start or ocbox use SESSION_ID',
+        requestId: RequestIdSchema.parse(this.#createId()),
+      })
+    return session
+  }
+
+  /** The newest non-deleted hosted mapping for one local Sandbox or Session ID. */
+  #mappingForLocalId(
+    state: LifecycleProjectState,
+    localId: string,
+  ): { readonly localSessionId: Session['id'] } | undefined {
+    return Object.values(state.hostedMappings)
+      .flatMap((records) => Object.values(records))
+      .filter((record) => !record.deleted && String(record.localId) === localId)
+      .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))[0]
+  }
+
+  /** A local Session this login already maps to a hosted Session ID. */
+  #sessionForHostedSession(
+    state: LifecycleProjectState,
+    hostedSessionId: string,
+  ): Session | undefined {
+    const mapped = Object.values(state.hostedMappings)
+      .flatMap((records) => Object.values(records))
+      .filter((record) => !record.deleted && record.hostedSessionId === hostedSessionId)
+      .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))[0]
+    return mapped === undefined ? undefined : state.sessions[mapped.localSessionId]
+  }
+
+  /** A local Session whose primary binding runs the hosted box in `bnd_…`. */
+  #sessionForHostedBox(state: LifecycleProjectState, boxId: string): Session | undefined {
     const byMapping = Object.values(state.hostedMappings)
       .flatMap((records) => Object.values(records))
-      .find((record) => String(record.localId) === String(id) && !record.deleted)
-    if (byMapping !== undefined) {
-      const mapped = state.sessions[byMapping.localSessionId]
-      if (mapped !== undefined) return mapped
+      .filter((record) => !record.deleted && record.hostedSandboxId === boxId)
+      .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))[0]
+    if (byMapping !== undefined && state.sessions[byMapping.localSessionId] !== undefined) {
+      return state.sessions[byMapping.localSessionId]
     }
-    throw this.#notFound(id)
+    return Object.values(state.sessions).find((candidate) =>
+      candidate.bindings.some(
+        (binding) => binding.releasedAt === null && String(binding.sandboxId) === boxId,
+      ),
+    )
+  }
+
+  /**
+   * Reads a hosted `ses_` Session this login has no local record of and links it
+   * to a new local Session, so `exec`, `sync` and the lifecycle commands work
+   * on it like on a box `ocbox start` created. The adopted Session is selected
+   * only by `use`; other commands resolve it without changing the selection.
+   */
+  async #adoptSession(hostedSessionId: string): Promise<Session> {
+    const view = await this.#adopt(hostedSessionId, false)
+    const state = await this.#store.load()
+    const session = state.sessions[view.session.id]
+    if (session === undefined) throw this.#notFound(view.session.id)
+    return session
+  }
+
+  /**
+   * Resolves a hosted `bnd_` box to its owning Session through the API. The
+   * box is read first so an unknown or foreign box is refused before any local
+   * state is written; the Session is then adopted like a `ses_` ID.
+   */
+  async #adoptBox(boxId: string): Promise<Session> {
+    const requestId = RequestIdSchema.parse(this.#createId())
+    const provider = this.#provider(requestId)
+    if (!(provider instanceof OcboxSandboxProvider)) throw this.#invalidSessionId()
+    const hosted = await this.#abortable(provider.resolveHostedBox(boxId), requestId)
+    return this.#adoptSession(hosted.id)
   }
 
   async #withResolvedSession<Result>(

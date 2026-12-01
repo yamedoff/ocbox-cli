@@ -54,6 +54,10 @@ The auth-state lock gets a brief second acquisition attempt; a lock that stays h
 
 Verified against ocbox-cli @ 3f83349 plus the K5-4 lock retry.
 
+A configured API address that differs from the address a stored login was issued for is refused with a message that names the mismatch and offers the matching `--api-url` or a fresh `ocbox auth login`; neither address is echoed. A credential minted for a different client or account keeps its own message.
+
+Verified against ocbox-cli @ 00aed4b plus the K5-P1 address-mismatch message.
+
 `auth status` is local by default: it reads `auth.json` and the protected credential and makes no network call. That is safe because status itself grants no server access, and every real API call is still checked by the hosted service. `--verify` opts into the `GET /v1/me` request and the live actor expiry. The plain local cases are also answered by the fast entry (`src/cli/fast-auth-status.ts`), which prints the same line and envelope without loading oclif; anything it will not interpret runs the command.
 
 Verified against ocbox-cli @ 8d78bb8 plus the S12 1C local-status change.

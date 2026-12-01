@@ -225,17 +225,25 @@ export class HostedTokenManager {
     if (binding === undefined) return null
     const metadata = await binding.metadataRepository.load(signal)
     if (metadata === null) return null
-    if (
-      !sameIdentity(metadata.identity, this.#options.key) ||
-      metadata.clientId !== binding.expectedClientId ||
-      metadata.issuer !== binding.expectedIssuer
-    ) {
+    if (metadata.issuer !== binding.expectedIssuer) {
       // Error messages cannot carry URLs/hosts (redaction-controlled), so the
-      // issuance origin is not echoed back; the operator identifies it by rerun.
+      // two addresses are not echoed back; the user fixes it by rerunning with
+      // the matching --api-url or logging in against this address.
       throw new AuthBindingError(
         undefined,
-        'The stored credential was minted by a different hosted API or client; ' +
-          'run `ocbox auth logout` then `ocbox auth login` with the matching --api-url',
+        'The configured API address is not the address this login was issued for; ' +
+          'pass the matching --api-url, or run `ocbox auth login` again against the ' +
+          'configured address',
+      )
+    }
+    if (
+      !sameIdentity(metadata.identity, this.#options.key) ||
+      metadata.clientId !== binding.expectedClientId
+    ) {
+      throw new AuthBindingError(
+        undefined,
+        'The stored credential was minted for a different client or account; ' +
+          'run `ocbox auth logout` then `ocbox auth login`',
       )
     }
     for (const scope of this.#options.requiredScopes ?? []) {

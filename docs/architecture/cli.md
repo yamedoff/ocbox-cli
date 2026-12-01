@@ -74,6 +74,18 @@ Verified against ocbox-cli @ 9523af1 plus the Windows named-pipe handshake.
 
 Verified against ocbox-cli @ 3f83349 plus the K5-4 logs change.
 
+`ocbox gpu check` exits 0 when the box can be created now and 1 when it cannot; the read itself still succeeds and the answer is printed in both cases.
+
+Verified against ocbox-cli @ 00aed4b plus the K5-P1 gpu exit code.
+
+`ocbox execution get` points human readers at `ocbox logs <execution-id>` when the result produced output, because its own envelope redacts command output.
+
+Verified against ocbox-cli @ 00aed4b plus the K5-P1 execution-get pointer.
+
+Every Session-taking command resolves its selector through one lifecycle resolver (local UUID/ULID, hosted `ses_` id, or hosted `bnd_` box id); a definite create refusal deletes the local Session only when the server proves it holds none; `ls --json` prints the hosted operation id as `operation` and the local one as `localOperationId`; and snapshot delete confirms and checks the id while snapshot save prints the new snapshot id.
+
+Verified against ocbox-cli @ 85fcf0b plus the K5-P2 session-state, refusal, operation-id, snapshot and selection changes.
+
 ## Fast entry and local status
 
 A zero-framework fast path answers the most frequent invocations before `@oclif/core`, `zod` or the API client load. `--version`, a bare `ocbox`, a bare `--help` and `auth status` are rendered from local files: the committed `oclif.manifest.json`, `package.json`, `auth.json` and the protected credential. Help matches oclif byte for byte (summary, VERSION, USAGE, TOPICS, COMMANDS at the terminal width, colour only on a TTY), and `auth status` prints the same line and JSON envelope through the command's own writer. Every other invocation falls through to oclif, which alone parses flags, reports errors and sets exit codes; so does any state the fast path will not interpret — stale or mismatched metadata, an expired token that needs a refresh, an unreadable credential, `--verify` — and a missing manifest.

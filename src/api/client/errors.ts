@@ -105,6 +105,59 @@ function withLimitGuidance(
   return withNext.length <= 1_000 ? withNext : combined
 }
 
+/**
+ * The hosted service writes `nextStep` for two clients: the MCP tools and this
+ * CLI. A step that names an MCP tool (`session_create`, `project_list`, …)
+ * tells a terminal user nothing, so the known tool names are rewritten to the
+ * CLI command that does the same work. Unknown names stay untouched: a tool
+ * this table has not learned is better printed verbatim than guessed at.
+ */
+const MCP_TOOL_COMMANDS: Readonly<Record<string, string>> = {
+  execution_cancel: '`ocbox cancel`',
+  execution_get: '`ocbox execution get`',
+  execution_start: '`ocbox exec`',
+  gpu_check: '`ocbox gpu check`',
+  operation_cancel: '`ocbox operation cancel`',
+  operation_get: '`ocbox operation get`',
+  environment_get: '`ocbox environment get`',
+  environment_list: '`ocbox environment list`',
+  project_create: '`ocbox project create`',
+  project_delete: '`ocbox project delete`',
+  project_get: '`ocbox project get`',
+  project_list: '`ocbox project list`',
+  preview_create: '`ocbox preview create`',
+  session_create: '`ocbox start --new`',
+  session_destroy: '`ocbox destroy`',
+  session_get: '`ocbox session get`',
+  session_list: '`ocbox session list`',
+  session_start: '`ocbox start`',
+  session_stop: '`ocbox stop`',
+  sizes_list: '`ocbox sizes`',
+  snapshot_create: '`ocbox snapshot save`',
+  snapshot_delete: '`ocbox snapshot delete`',
+  snapshot_list: '`ocbox snapshot list`',
+  snapshot_restore: '`ocbox snapshot restore`',
+  source_push_files: '`ocbox sync push`',
+  source_read_snapshot: '`ocbox sync diff`',
+  source_sync_apply: '`ocbox sync push`',
+  source_sync_plan: '`ocbox sync push`',
+  usage_list: '`ocbox usage list`',
+  wallet_get: '`ocbox wallet get`',
+}
+
+// Longest first so `session_list` is not rewritten by a shorter prefix match.
+const MCP_TOOL_PATTERN = new RegExp(
+  `\\b(${Object.keys(MCP_TOOL_COMMANDS)
+    .sort((left, right) => right.length - left.length)
+    .join('|')})\\b`,
+  'g',
+)
+
+/** Points a server-authored next step or message at the matching CLI command. */
+export function rewriteMcpToolNames(text: string): string {
+  return text.replace(MCP_TOOL_PATTERN, (name) => MCP_TOOL_COMMANDS[name] ?? name)
+}
+
 /** The refusal fields a hosted error envelope may carry. */
 export interface RefusalEnvelope {
   readonly reason?: string | undefined
@@ -124,13 +177,17 @@ interface ValidatedRefusalFields {
   readonly retryAfterSeconds: number | null
 }
 
-/** Validates and redacts every refusal field a server may supply. */
+/**
+ * Validates and redacts every refusal field a server may supply. The next step
+ * is written for the MCP client, so its tool names are pointed at the CLI
+ * command first; the rewrite only swaps known tool names and never invents text.
+ */
 function validatedRefusalFields(input: RefusalEnvelope | ApiFailureInput): ValidatedRefusalFields {
   return {
     nextStep:
       typeof input.nextStep === 'string' &&
       RedactedDetailsSchema.safeParse({ nextStep: input.nextStep }).success
-        ? input.nextStep
+        ? rewriteMcpToolNames(input.nextStep)
         : null,
     reason: safeReasonDetail(input.reason, 'reason'),
     reasonCode: safeReasonDetail(input.reasonCode, 'reasonCode'),
@@ -268,7 +325,14 @@ export function mapApiFailureToOcboxError(input: ApiFailureInput): OcboxError {
       try {
         return new OcboxError({
           ...base,
-          message: withLimitGuidance(serverMessage, limitName, limitValue, nextStep),
+          // A server message can also name the MCP tool it is answering; a
+          // terminal user needs the CLI command instead.
+          message: withLimitGuidance(
+            rewriteMcpToolNames(serverMessage),
+            limitName,
+            limitValue,
+            nextStep,
+          ),
         })
       } catch {
         // The server message carried unsafe material; never echo it.

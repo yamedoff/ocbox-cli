@@ -123,6 +123,25 @@ export function friendlyAdmissionFailure(error: unknown): never {
   throw error
 }
 
+/**
+ * Compares the requested spec the API stored on a Session with the spec this
+ * login asked for. The API keeps every field as a string; booleans are not
+ * comparable, so a field the request omitted is ignored. Used only as evidence
+ * that a failed create may have left a box behind, where a false "none" is
+ * safe and a false "exists" only keeps a Session the user can destroy.
+ */
+export function requestedSpecMatches(
+  stored: Readonly<Record<string, unknown>>,
+  requested: HostedRequestedSpec,
+): boolean {
+  for (const [key, value] of Object.entries(requested)) {
+    if (value === undefined || value === null) continue
+    const observed = stored[key]
+    if (observed !== undefined && String(observed) !== String(value)) return false
+  }
+  return true
+}
+
 /** The size facts the lifetime pre-check needs from `ocbox sizes`. */
 export interface SizeLifetimeLimit {
   readonly id: string

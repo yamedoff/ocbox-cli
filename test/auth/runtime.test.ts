@@ -225,7 +225,12 @@ describe('refresh gate', () => {
           release = resolveHolder
         }),
     )
-    await vi.waitFor(() => expect(existsSync(lockPath)).toBe(true))
+    // The lock file appears before the holder's callback runs; wait for both,
+    // or a fast abort can reach release() before it is assigned.
+    await vi.waitFor(() => {
+      expect(existsSync(lockPath)).toBe(true)
+      expect(release).toBeTypeOf('function')
+    })
 
     const controller = new AbortController()
     const waiter = gate(async () => 'ran', controller.signal)

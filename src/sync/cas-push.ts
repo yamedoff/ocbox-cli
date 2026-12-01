@@ -182,9 +182,12 @@ export async function saveHostedBaseline(
     entries: sorted,
   })
   try {
-    await new SyncBaselineStore(context.stateDirectory, context.projectId, context.sessionId).save(
-      baseline,
-    )
+    await new SyncBaselineStore(
+      context.stateDirectory,
+      context.projectId,
+      context.sessionId,
+      context.localRoot,
+    ).save(baseline)
   } catch (error) {
     if (error instanceof SyncBaselineStoreError && error.code === 'UNSAFE_BASELINE')
       throw casError(
