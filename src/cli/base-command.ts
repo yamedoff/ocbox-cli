@@ -1,4 +1,5 @@
 import { recordLocalAuthFailure } from '../auth/diagnostics.js'
+import { createInterface } from 'node:readline/promises'
 import { Command, Flags } from '@oclif/core'
 import type { OutputWriter } from '../output/index.js'
 import {
@@ -15,6 +16,21 @@ export const runtimeFlags = {
   jsonl: Flags.boolean({ description: 'Emit one compact JSON envelope per line' }),
   'no-color': Flags.boolean({ description: 'Disable ANSI color' }),
   'state-dir': Flags.string({ description: 'Override the host-local state directory' }),
+}
+
+/**
+ * Asks one yes/no question on a terminal. Pipes, redirects and CI are not
+ * terminals, so they answer "no" instead of hanging on a prompt nobody sees;
+ * the caller then refuses and names the flag that confirms explicitly.
+ */
+export async function confirmOnTty(question: string): Promise<boolean> {
+  if (process.stdin.isTTY !== true || process.stdout.isTTY !== true) return false
+  const prompt = createInterface({ input: process.stdin, output: process.stdout })
+  try {
+    return (await prompt.question(question)).trim().toLowerCase() === 'y'
+  } finally {
+    prompt.close()
+  }
 }
 
 /** Shared output/error boundary for product commands. */

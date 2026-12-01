@@ -1,25 +1,10 @@
 import { randomUUID } from 'node:crypto'
-import { createInterface } from 'node:readline/promises'
 import { Flags, ux } from '@oclif/core'
 import { RequestIdSchema } from '../contracts.js'
-import { OcboxCommand, runtimeFlags } from '../cli/base-command.js'
+import { confirmOnTty, OcboxCommand, runtimeFlags } from '../cli/base-command.js'
 import { createLifecycleService, loadProjectConfig } from '../cli/runtime.js'
 import { sessionViewLine } from '../cli/views.js'
 import { OcboxError } from '../errors/index.js'
-
-async function confirmDestroy(): Promise<boolean> {
-  if (process.stdin.isTTY !== true || process.stdout.isTTY !== true) return false
-  const prompt = createInterface({ input: process.stdin, output: process.stdout })
-  try {
-    return (
-      (await prompt.question('Destroy the selected Session and discard its filesystem? [y/N] '))
-        .trim()
-        .toLowerCase() === 'y'
-    )
-  } finally {
-    prompt.close()
-  }
-}
 
 export default class Destroy extends OcboxCommand {
   static override description = 'Destroy a Session after explicit confirmation'
@@ -42,7 +27,10 @@ export default class Destroy extends OcboxCommand {
             ? `${sessionViewLine(view)} (removed locally; no hosted Session)`
             : sessionViewLine(view),
         async () => {
-          if (flags.yes !== true && !(await confirmDestroy())) {
+          if (
+            flags.yes !== true &&
+            !(await confirmOnTty('Destroy the selected Session and discard its filesystem? [y/N] '))
+          ) {
             throw new OcboxError({
               code: 'INVALID_STATE',
               message: 'Destroy requires confirmation; rerun with --yes',
