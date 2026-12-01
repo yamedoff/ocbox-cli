@@ -52,7 +52,7 @@ export default class SnapshotSave extends OcboxCommand {
   static override args = {
     box: Args.string({
       required: false,
-      description: 'Session ID or hosted ses_ ID; defaults to the selected Session',
+      description: 'Session ID, hosted ses_ ID or bnd_ box ID; defaults to the selected Session',
     }),
   }
   static override flags = {
