@@ -38,14 +38,72 @@ export const DEFAULT_SOURCE_APPLY_POLL_MILLISECONDS = 1_000
  */
 export const DEFAULT_HEALTHY_POLL_MILLISECONDS = 250
 
+/**
+ * Healthy-poll cadence for `start --new`: about 63 serial polls at a fixed
+ * interval made the median create wait 3 s and the tail 25 s. The first
+ * question is asked almost at once and each clean "still running" answer
+ * stretches the next wait, capped near a second, so a box that is ready
+ * quickly is seen quickly and a slow one is not hammered.
+ */
+export const DEFAULT_CREATE_POLL_MILLISECONDS = 125
+export const DEFAULT_CREATE_POLL_MAX_MILLISECONDS = 1_000
+/** The factor each clean poll multiplies the previous wait by, before the cap. */
+export const CREATE_POLL_GROWTH = 1.6
+
+/** Ceiling for a grown healthy cadence; the base is the caller's first wait. */
+export const DEFAULT_HEALTHY_POLL_MAX_MILLISECONDS = 1_000
+
+/**
+ * The next healthy-poll wait: start at the base, grow by `CREATE_POLL_GROWTH`,
+ * cap at the ceiling. `current` is the wait that preceded the answer being
+ * handled, and `undefined` when no poll has slept yet.
+ */
+export function nextHealthyPollMilliseconds(
+  current: number | undefined,
+  base: number = DEFAULT_CREATE_POLL_MILLISECONDS,
+  maximum: number = DEFAULT_HEALTHY_POLL_MAX_MILLISECONDS,
+): number {
+  if (current === undefined) return Math.min(base, maximum)
+  return Math.min(Math.round(current * CREATE_POLL_GROWTH), maximum)
+}
+
+function nextHealthyPollWait(
+  current: number | undefined,
+  options: Pick<WaitOperationOptions, 'healthyPollMilliseconds' | 'healthyPollMaxMilliseconds'>,
+): number {
+  const base = options.healthyPollMilliseconds ?? DEFAULT_HEALTHY_POLL_MILLISECONDS
+  const maximum = options.healthyPollMaxMilliseconds ?? DEFAULT_HEALTHY_POLL_MAX_MILLISECONDS
+  return nextHealthyPollMilliseconds(current, Math.min(base, maximum), maximum)
+}
+
+/**
+ * A server-provided wait for the next poll, when the Operation carries one.
+ * The vendored contract publishes no such field today, so this reads only the
+ * additive `pollAfterMilliseconds` the wire schema accepts and otherwise
+ * returns null, leaving the client's cadence in charge. A hint from
+ * `error.retryAfterSeconds` is applied by the retry path below, not here.
+ */
+function operationPollHint(operation: HostedOperation): number | null {
+  const value = (operation as { pollAfterMilliseconds?: number | undefined }).pollAfterMilliseconds
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0
+    ? Math.min(Math.trunc(value), DEFAULT_HEALTHY_POLL_MAX_MILLISECONDS)
+    : null
+}
+
 export interface WaitOperationOptions {
   /** Let the caller map terminal failures for its command. */
   readonly returnTerminalFailure?: boolean | undefined
   readonly deadlineMilliseconds?: number | undefined
   readonly maxWaitMilliseconds?: number | undefined
   readonly pollMilliseconds?: number | undefined
-  /** Opt in to a steady cadence after healthy polls; failures still back off. */
+  /**
+   * Opt in to a healthy-poll cadence: the first wait is this value and each
+   * clean answer grows it (see `nextHealthyPollMilliseconds`); failures still
+   * back off through the retry policy.
+   */
   readonly healthyPollMilliseconds?: number | undefined
+  /** Ceiling for the grown healthy cadence; defaults to `DEFAULT_HEALTHY_POLL_MAX_MILLISECONDS`. */
+  readonly healthyPollMaxMilliseconds?: number | undefined
   readonly signal?: AbortSignal | undefined
   readonly sleep?: ((milliseconds: number) => Promise<void>) | undefined
   readonly now?: (() => number) | undefined
@@ -265,6 +323,8 @@ export async function waitForHostedOperation(
   let latestProgress = checkpoint?.progress ?? 0
   let latestRequestId: string | null = checkpoint?.requestId ?? null
   let latestOperation: HostedOperation | null = checkpoint?.operation ?? null
+  // The current healthy wait for a create; `undefined` until the first poll.
+  let healthyWait: number | undefined
   const save = async (): Promise<void> => {
     await options.store?.save({
       attempt,
@@ -390,19 +450,27 @@ export async function waitForHostedOperation(
         details: { operationId },
       })
     }
-    const delay = Math.min(
+    // A clean answer keeps the healthy cadence, but the server can still name
+    // a hint (`error.retryAfterSeconds`, or a top-level `pollAfterMilliseconds`
+    // the Operation may gain) and that always wins over the client's guess.
+    const hint = operationPollHint(operation)
+    const healthy =
       result.status === 200 &&
-        operation.error === null &&
-        options.healthyPollMilliseconds !== undefined
-        ? options.healthyPollMilliseconds
-        : resolvePollDelayMilliseconds({
-            attempt,
-            policy,
-            random,
-            retryAfterSeconds: operation.error?.retryAfterSeconds ?? null,
-          }),
-      remaining,
-    )
+      operation.error === null &&
+      options.healthyPollMilliseconds !== undefined
+    let base: number
+    if (healthy) {
+      healthyWait = nextHealthyPollWait(healthyWait, options)
+      base = healthyWait
+    } else {
+      base = resolvePollDelayMilliseconds({
+        attempt,
+        policy,
+        random,
+        retryAfterSeconds: operation.error?.retryAfterSeconds ?? null,
+      })
+    }
+    const delay = Math.min(hint ?? base, remaining)
     await abortableSleep(sleep, delay, options.signal, createId)
   }
 }

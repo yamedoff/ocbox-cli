@@ -300,7 +300,7 @@ describe('phase lines', () => {
 })
 
 describe('CLI entry integration', () => {
-  async function runEntry(traceValue: string): Promise<string> {
+  async function runEntry(traceValue: string, argv: readonly string[] = []): Promise<string> {
     vi.resetModules()
     vi.stubEnv('OCBOX_TRACE', traceValue)
     const chunks: string[] = []
@@ -308,10 +308,13 @@ describe('CLI entry integration', () => {
       chunks.push(String(chunk))
       return true
     })
+    const stdout = vi.spyOn(process.stdout, 'write').mockReturnValue(true)
     const originalFetch = globalThis.fetch
+    const originalArgv = process.argv
+    process.argv = [process.argv[0] ?? 'node', process.argv[1] ?? 'ocbox', ...argv]
     vi.doMock('@oclif/core', () => ({ execute: async () => {} }))
     vi.doMock('../../src/version/startup.js', () => ({
-      runStartupVersionGate: async () => {},
+      startStartupVersionGate: () => undefined,
     }))
     vi.doMock('../../src/version/gate.js', () => ({
       apiUrlFromArgv: () => 'https://api.example',
@@ -319,7 +322,9 @@ describe('CLI entry integration', () => {
     try {
       await import('../../src/index.js')
     } finally {
+      process.argv = originalArgv
       globalThis.fetch = originalFetch
+      stdout.mockRestore()
       stderr.mockRestore()
       vi.doUnmock('@oclif/core')
       vi.doUnmock('../../src/version/startup.js')
@@ -329,12 +334,17 @@ describe('CLI entry integration', () => {
   }
 
   it('prints the startup phases when enabled and stays silent when unset', async () => {
-    const enabled = await runEntry('1')
+    const enabled = await runEntry('1', ['sizes'])
     expect(enabled).toMatch(/^ocbox-trace phase=entry elapsed_ms=\d+\n/)
     expect(enabled).toMatch(/ocbox-trace phase=module-load elapsed_ms=\d+ duration_ms=\d+\n/)
     expect(enabled).toMatch(/ocbox-trace phase=command elapsed_ms=\d+ duration_ms=\d+\n$/)
 
-    expect(await runEntry('')).toBe('')
+    expect(await runEntry('', ['sizes'])).toBe('')
+  })
+
+  it('writes only the entry phase when the fast path answers', async () => {
+    const version = await runEntry('1', ['--version'])
+    expect(version).toMatch(/^ocbox-trace phase=entry elapsed_ms=\d+\n$/)
   })
 })
 

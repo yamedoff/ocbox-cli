@@ -73,3 +73,15 @@ Verified against ocbox-cli @ 9523af1 plus the Windows named-pipe handshake.
 `logs --json`/`--jsonl` carry stored stdout and stderr as base64 streams in the `exec --json` shape; the redactor decodes them and removes only secret-shaped values, leaving the rest of the run's output readable.
 
 Verified against ocbox-cli @ 3f83349 plus the K5-4 logs change.
+
+## Fast entry and local status
+
+A zero-framework fast path answers the most frequent invocations before `@oclif/core`, `zod` or the API client load. `--version`, a bare `ocbox`, a bare `--help` and `auth status` are rendered from local files: the committed `oclif.manifest.json`, `package.json`, `auth.json` and the protected credential. Help matches oclif byte for byte (summary, VERSION, USAGE, TOPICS, COMMANDS at the terminal width, colour only on a TTY), and `auth status` prints the same line and JSON envelope through the command's own writer. Every other invocation falls through to oclif, which alone parses flags, reports errors and sets exit codes; so does any state the fast path will not interpret — stale or mismatched metadata, an expired token that needs a refresh, an unreadable credential, `--verify` — and a missing manifest.
+
+`auth status` is local by default and makes no network call; it grants no server access, so every real API call is still checked by the hosted service. `--verify` asks `GET /v1/me` and uses the actor's `expiresAt` when the server names one.
+
+The startup version gate runs beside the command rather than before it: it is one bounded request whose answer only ever produces a stderr notice, so it never delays a command, and its abort runs when the command finishes. A slow or failed answer leaves the gate open, as before.
+
+Operation polling starts fast on a clean answer — a create used to poll about 63 times at a fixed interval — and grows by 1.6× to a 1-second ceiling; a server `pollAfterMilliseconds` hint or `Retry-After` wins over that cadence, and the total-wait deadline is unchanged.
+
+Verified against ocbox-cli @ 8d78bb8 plus the S12 1C fast-entry, local-status, poll backoff and parallel-gate changes.

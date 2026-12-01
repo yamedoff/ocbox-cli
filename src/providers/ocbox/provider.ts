@@ -78,7 +78,9 @@ import { assertOwnedSession, resolvePrimaryBinding } from './mapping.js'
 import type { HostedSessionCache } from './session-cache.js'
 import { createCasTransport } from './cas.js'
 import {
-  DEFAULT_HEALTHY_POLL_MILLISECONDS,
+  DEFAULT_CREATE_POLL_MAX_MILLISECONDS,
+  DEFAULT_CREATE_POLL_MILLISECONDS,
+  nextHealthyPollMilliseconds,
   MemoryOperationCheckpointStore,
   type OperationCheckpointDurability,
   type OperationCheckpointStore,
@@ -551,8 +553,13 @@ export class OcboxSandboxProvider implements SandboxProvider {
     }
     this.#waitOptions = {
       ...options.waitOptions,
+      // Every lifecycle wait asks quickly at first and back to the ceiling:
+      // the create path was where the fixed cadence cost the most (about 63
+      // serial polls), and the other waits gain the same early answer.
       healthyPollMilliseconds:
-        options.waitOptions?.healthyPollMilliseconds ?? DEFAULT_HEALTHY_POLL_MILLISECONDS,
+        options.waitOptions?.healthyPollMilliseconds ?? DEFAULT_CREATE_POLL_MILLISECONDS,
+      healthyPollMaxMilliseconds:
+        options.waitOptions?.healthyPollMaxMilliseconds ?? DEFAULT_CREATE_POLL_MAX_MILLISECONDS,
     }
     this.#requestedSpec = options.requestedSpec
     this.#mappingScope = options.mappingScope
@@ -1168,6 +1175,9 @@ export class OcboxSandboxProvider implements SandboxProvider {
     allowDeleted = false,
   ): Promise<HostedSession | null> {
     let attempt = 0
+    // The same growing cadence the Operation waiter uses: a box that finishes
+    // quickly is seen quickly, and the ceiling keeps the poll rate sane.
+    let healthyWait: number | undefined
     for (;;) {
       if (deadline.exceeded()) {
         throw new OcboxError({
@@ -1192,10 +1202,17 @@ export class OcboxSandboxProvider implements SandboxProvider {
       }
       attempt += 1
       const healthyPoll = this.#waitOptions.healthyPollMilliseconds
+      if (healthy && healthyPoll !== undefined) {
+        healthyWait = nextHealthyPollMilliseconds(
+          healthyWait,
+          healthyPoll,
+          this.#waitOptions.healthyPollMaxMilliseconds ?? DEFAULT_CREATE_POLL_MAX_MILLISECONDS,
+        )
+      }
       await (this.#waitOptions.sleep ?? sleepWithSignal)(
         Math.min(
-          healthy && healthyPoll !== undefined
-            ? healthyPoll
+          healthy && healthyWait !== undefined
+            ? healthyWait
             : resolvePollDelayMilliseconds({
                 attempt,
                 retryAfterSeconds,

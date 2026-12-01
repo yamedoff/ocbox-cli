@@ -5,12 +5,12 @@ const USAGE = [
   '',
   'USAGE',
   '  $ ocbox auth login --api-url URL [--no-browser]',
-  '  $ ocbox auth status',
+  '  $ ocbox auth status [--verify]',
   '  $ ocbox auth logout',
   '',
   'COMMANDS',
   '  login   Authorize the public CLI client with S256 PKCE over a loopback callback',
-  '  status  Report login, expiry and scope facts (never secret values)',
+  '  status  Report login, expiry and scope facts (never secret values); --verify asks the API',
   '  logout  Revoke the hosted credential when possible and clear local material',
 ].join('\n')
 

@@ -18,24 +18,64 @@ export function isInformationalInvocation(argv: readonly string[]): boolean {
   )
 }
 
+/** True when this invocation has no reason to ask the API for its minimum version. */
+export function versionGateSkipped(argv: readonly string[]): boolean {
+  return (
+    isInformationalInvocation(argv) ||
+    // Offline test harnesses opt out explicitly; a loopback API is a real
+    // deployment and still gets the gate.
+    process.env['OCBOX_DISABLE_VERSION_GATE'] === '1'
+  )
+}
+
 /**
- * Runs the version gate once per real invocation. The notice goes to stderr so
- * a structured stdout envelope stays parseable; failures never block startup.
+ * Prints the gate notice for a completed check. Split out so the entry point
+ * can start the request alongside the command and print only if it answers.
  */
-export async function runStartupVersionGate(argv: readonly string[]): Promise<void> {
-  if (isInformationalInvocation(argv)) return
-  // Offline test harnesses opt out explicitly; a loopback API is a real
-  // deployment and still gets the gate.
-  if (process.env['OCBOX_DISABLE_VERSION_GATE'] === '1') return
+export async function printOutdatedNotice(
+  check: Promise<{ readonly status: string; readonly message?: string | undefined }>,
+): Promise<void> {
   try {
-    const gate = await checkCliVersionGateCached({
-      apiUrl: apiUrlFromArgv(argv),
-      cacheFile: join(resolveCurrentPlatformPaths().cacheDirectory, 'version-gate.json'),
-    })
+    const gate = await check
     if (gate.status === 'outdated' && gate.message !== undefined) {
       process.stderr.write(`${gate.message}\n`)
     }
   } catch {
-    /* A version check must never prevent a command from running. */
+    /* A version check must never change a command's outcome. */
   }
+}
+
+/**
+ * The startup version gate, as a promise the caller runs in parallel with the
+ * command. It is one bounded request (the meta timeout) and never rejects, so
+ * failing or slow API cannot delay or fail the command itself: the process
+ * only waits for it when the command has already finished, and an early abort
+ * is available through the returned controller.
+ */
+export interface StartupVersionGate {
+  /** The check, resolved to a printable notice card. */
+  readonly check: Promise<{ readonly status: string; readonly message?: string | undefined }>
+  /** Stops the meta request early, e.g. once the command no longer needs it. */
+  readonly abort: () => void
+}
+
+export function startStartupVersionGate(argv: readonly string[]): StartupVersionGate | undefined {
+  if (versionGateSkipped(argv)) return undefined
+  const controller = new AbortController()
+  const check = checkCliVersionGateCached({
+    apiUrl: apiUrlFromArgv(argv),
+    cacheFile: join(resolveCurrentPlatformPaths().cacheDirectory, 'version-gate.json'),
+    signal: controller.signal,
+  }).catch(() => ({ status: 'unknown' as const }))
+  return { abort: () => controller.abort(), check }
+}
+
+/**
+ * Runs the gate to completion and prints its notice. Kept for callers that
+ * want the blocking form (tests, and any future non-interactive surface).
+ */
+export async function runStartupVersionGate(argv: readonly string[]): Promise<void> {
+  const gate = startStartupVersionGate(argv)
+  if (gate === undefined) return
+  await printOutdatedNotice(gate.check)
 }

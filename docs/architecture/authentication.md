@@ -2,7 +2,7 @@
 
 ## What it does
 
-AuthSessionService implements browser authorization-code login with S256 PKCE. CliOAuthClient exchanges and rotates credentials; HostedTokenManager coordinates credential generations. AuthenticatedHttpClient attaches bearer material only to the configured API origin and deployment subpath. `GET /v1/me` answers `{actor: {userId, …}}`; `actor.userId` is the subject, and `auth status` uses the actor's `expiresAt` for expiry when the server sends one, falling back to the local `expires_in` derivation. Local Session state is keyed by the subject.
+AuthSessionService implements browser authorization-code login with S256 PKCE. CliOAuthClient exchanges and rotates credentials; HostedTokenManager coordinates credential generations. AuthenticatedHttpClient attaches bearer material only to the configured API origin and deployment subpath. `GET /v1/me` answers `{actor: {userId, …}}`; `actor.userId` is the subject. `auth status` is local by default and makes no network call; with `--verify` it asks `/v1/me` and uses the actor's `expiresAt` for expiry when the server sends one, falling back to the local `expires_in` derivation. Local Session state is keyed by the subject.
 
 ## Inside
 
@@ -16,7 +16,7 @@ CredentialStore holds token pairs. auth.json holds the credential reference, iss
 
 ## States
 
-Signed out → browser authorization pending → validated credential generation → rotated generation or signed out. Status checks both stores and asks `/v1/me` for the live expiry; when that call is unavailable it keeps the stored facts. Logout revokes the refresh token and the access token as two best-effort calls and still clears local material if either call fails; local cleanup failure remains an error.
+Signed out → browser authorization pending → validated credential generation → rotated generation or signed out. Status checks both stores without a network call; with `--verify` it also asks `/v1/me` for the live expiry and keeps the stored facts when that call is unavailable. Logout revokes the refresh token and the access token as two best-effort calls and still clears local material if either call fails; local cleanup failure remains an error.
 
 ## Limits and config
 
@@ -42,7 +42,7 @@ A sign-in started from another site has a distinct public reason and asks the us
 
 Verified against ocbox-cli @ 59510fc plus the public reason addition.
 
-Status reads the token's live expiry from `/v1/me` when the actor names one, and lifecycle state is selected by the cached subject. A new login clears the cached subject so a second account starts in its own directory.
+With `--verify`, status reads the token's live expiry from `/v1/me` when the actor names one; the default is local. Lifecycle state is selected by the cached subject. A new login clears the cached subject so a second account starts in its own directory.
 
 Verified against ocbox-cli @ b604910 plus the identity and subject-scoping change.
 
@@ -53,3 +53,7 @@ Verified against ocbox-cli @ 872e6f2 plus the status-refresh change.
 The auth-state lock gets a brief second acquisition attempt; a lock that stays held returns retryable `OPERATION_CONFLICT` with a next step to wait and rerun.
 
 Verified against ocbox-cli @ 3f83349 plus the K5-4 lock retry.
+
+`auth status` is local by default: it reads `auth.json` and the protected credential and makes no network call. That is safe because status itself grants no server access, and every real API call is still checked by the hosted service. `--verify` opts into the `GET /v1/me` request and the live actor expiry. The plain local cases are also answered by the fast entry (`src/cli/fast-auth-status.ts`), which prints the same line and envelope without loading oclif; anything it will not interpret runs the command.
+
+Verified against ocbox-cli @ 8d78bb8 plus the S12 1C local-status change.

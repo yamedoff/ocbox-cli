@@ -9,7 +9,7 @@ There is no static API-token launch path and no client secret.
 
 ```sh
 ocbox auth login --api-url https://api.example --authorize-url https://hosted/authorize [--no-browser]
-ocbox auth status
+ocbox auth status [--verify]
 ocbox auth logout
 ```
 
@@ -70,9 +70,13 @@ consent refusal.
 authorization URL and keeps the listener active. `status` reports only
 logged-in/expiry/scope facts; when the access token has expired it
 attempts the stored refresh token before deciding `loggedIn`, and reports
-`accessTokenExpiresAt` plus a reason code if the refresh is rejected, and uses
-the server's `actor.expiresAt` for `expires` when it is present (otherwise the
-expiry derived locally from `expires_in`). `logout` revokes the refresh token
+`accessTokenExpiresAt` plus a reason code if the refresh is rejected. `status`
+is local by default: it reads the stored metadata and credential and makes no
+network call, which is safe because it grants no server access — every real
+API call is still checked by the hosted service. Pass `--verify` to ask
+`GET /v1/me` whether the stored token is still accepted; it then uses the
+server's `actor.expiresAt` for `expires` when present (otherwise the expiry
+derived locally from `expires_in`). `logout` revokes the refresh token
 and the access token as two best-effort calls and always clears local material. All three support
 `--json`/`--jsonl` and never emit secret values.
 
