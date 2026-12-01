@@ -110,9 +110,10 @@ Every mutating MCP tool requires `idempotencyKey` in the arguments (or an
 - `execution_get`: the CLI result envelope redacts command output (`stdout` and
   `stderr` become `[REDACTED]`). `ocbox exec` is the command that streams
   command output; `ocbox execution get` reports the execution state, exit code
-  and failure reason, and the result kind. When the result route answers 409
-  because a terminal execution's result is not ready yet, the CLI reports the
-  execution without a result instead of failing with
+  and failure reason, and the result kind. Its human output points at `ocbox
+  logs <execution-id>`, which prints the stored output unchanged. When the
+  result route answers 409 because a terminal execution's result is not ready
+  yet, the CLI reports the execution without a result instead of failing with
   `api_execution_not_complete`.
 - `gpu_check`: the read always succeeds when the server answers, so the answer
   comes back in the response body, not as an error. `ocbox gpu check` exits 0

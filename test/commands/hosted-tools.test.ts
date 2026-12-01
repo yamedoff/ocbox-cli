@@ -613,6 +613,81 @@ describe('execution get command', () => {
     expect(printed.data.result).toBeUndefined()
   })
 
+  it('points human readers at `ocbox logs` because output is redacted here', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: unknown) => {
+        const path = new URL(String(input)).pathname
+        if (path === '/v1/executions/exe_1') {
+          return jsonResponse(
+            execution({ state: 'completed', exitCode: 0, outputBytes: 5, truncated: false }),
+          )
+        }
+        return jsonResponse({
+          kind: 'command',
+          exitCode: 0,
+          stdout: 'hello',
+          stderr: '',
+          truncated: false,
+          outputBytes: 5,
+          outputLimitBytes: 1_048_576,
+          encoding: { stdout: 'utf-8', stderr: 'utf-8' },
+        })
+      }),
+    )
+
+    await ExecutionGet.run([...runArguments(), 'exe_1'], { root: process.cwd() })
+
+    expect(process.exitCode ?? 0).toBe(0)
+    expect(output(stdoutSpy)).toBe(
+      'Execution exe_1: completed, exit 0\n' +
+        'Output is not shown here; run `ocbox logs exe_1` to read it.\n',
+    )
+  })
+
+  it('does not point at `ocbox logs` when the command produced no output', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: unknown) => {
+        const path = new URL(String(input)).pathname
+        if (path === '/v1/executions/exe_1') {
+          return jsonResponse(execution({ state: 'completed', exitCode: 0, outputBytes: 0 }))
+        }
+        return jsonResponse({
+          kind: 'command',
+          exitCode: 0,
+          stdout: '',
+          stderr: '',
+          truncated: false,
+          outputBytes: 0,
+          outputLimitBytes: 1_048_576,
+          encoding: { stdout: 'utf-8', stderr: 'utf-8' },
+        })
+      }),
+    )
+
+    await ExecutionGet.run([...runArguments(), 'exe_1'], { root: process.cwd() })
+
+    expect(output(stdoutSpy)).toBe('Execution exe_1: completed, exit 0\n')
+  })
+
+  it('does not point at `ocbox logs` for an execution whose result is not ready yet', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: unknown) => {
+        const path = new URL(String(input)).pathname
+        if (path === '/v1/executions/exe_1') {
+          return jsonResponse(execution({ state: 'running', exitCode: null }))
+        }
+        return jsonResponse({}, 409)
+      }),
+    )
+
+    await ExecutionGet.run([...runArguments(), 'exe_1'], { root: process.cwd() })
+
+    expect(output(stdoutSpy)).toBe('Execution exe_1: running\n')
+  })
+
   it('shows the product reason code of a failed execution', async () => {
     const failure = {
       code: 'GPU_BUDGET_EXHAUSTED',
