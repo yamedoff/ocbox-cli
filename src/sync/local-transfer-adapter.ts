@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
+import type { Dirent } from 'node:fs'
 import {
   constants as copyFileConstants,
   copyFile,
@@ -39,6 +40,16 @@ type JournalReadResult =
   | { readonly state: 'valid'; readonly journal: Journal }
   | { readonly state: 'corrupt' }
 
+/** Directory names owned by a transfer; anything else in the state dir is not swept. */
+const OWNED_DIRECTORY = /^(?:stage|backup)-[0-9a-f-]+$/
+/** An orphaned stage/backup directory younger than this may still be in flight. */
+const ABANDONED_DIRECTORY_MAX_AGE_MS = 24 * 60 * 60 * 1000
+
+/** The journal windows a crash can leave; names the only directories not to sweep. */
+function liveDirectories(journal: Journal): readonly string[] {
+  return journal.stage === 'committed' ? [] : [journal.stagingDirectory, journal.backupDirectory]
+}
+
 /**
  * A safe local/fake transfer endpoint. Its journal stores only names relative
  * to its private state directory; it never persists the caller's root path.
@@ -66,7 +77,12 @@ export class LocalTransferAdapter implements TransferAdapter {
   }
 
   async beginApply(intent: TransferApplyIntent): Promise<TransferTransaction> {
-    if ((await this.recoveryStatus()).recoveryRequired) throw new TransferError('RECOVERY_REQUIRED')
+    const journalState = await this.readJournal()
+    if (journalState.state !== 'none') throw new TransferError('RECOVERY_REQUIRED')
+    // No journal is live, so every other owned stage/backup directory belongs to
+    // an operation whose journal was lost. They are swept only once old enough
+    // not to be a concurrent transfer still staging its first bytes.
+    await this.sweepAbandonedDirectories(journalState, Date.now())
     // A linked target root is never dereferenced or replaced.
     if (await isSymbolicLink(this.targetRoot)) throw new TransferError('UNSAFE_TARGET')
     if (!intent.allowReplace) {
@@ -165,8 +181,43 @@ export class LocalTransferAdapter implements TransferAdapter {
       }
     }
     await rm(join(this.stateDirectory, journal.stagingDirectory), { force: true, recursive: true })
+    // Recovery owns the journal from here: the stale journal file is removed
+    // last, so the directories this journal never named are abandoned leftovers
+    // from an earlier crash.
+    await this.sweepAbandonedDirectories(result, Date.now())
     await this.sweepAbandonedTemporaryJournals()
     await rm(this.journalPath, { force: true })
+  }
+
+  /**
+   * Removes `stage-*`/`backup-*` directories an earlier operation left behind
+   * without a journal naming them, once they are older than a day. A directory
+   * a journal still names is never touched: that journal is the recovery proof
+   * for its contents. A directory modified within the age bound may belong to a
+   * transfer whose journal is not written yet (another process between
+   * `mkdir` and the exclusive journal create), so it is left for a later run.
+   * Errors are ignored: a sweep must never break the transfer it precedes, and
+   * an entry that cannot be inspected simply keeps existing.
+   */
+  private async sweepAbandonedDirectories(journal: JournalReadResult, now: number): Promise<void> {
+    let entries: Dirent[]
+    try {
+      entries = await readdir(this.stateDirectory, { withFileTypes: true })
+    } catch {
+      return
+    }
+    const live = new Set(journal.state === 'valid' ? liveDirectories(journal.journal) : [])
+    await Promise.all(
+      entries
+        .filter((entry) => entry.isDirectory() && OWNED_DIRECTORY.test(entry.name))
+        .filter((entry) => !live.has(entry.name))
+        .map(async (entry) => {
+          const path = join(this.stateDirectory, entry.name)
+          const metadata = await lstat(path).catch(() => null)
+          if (metadata === null || now - metadata.mtimeMs < ABANDONED_DIRECTORY_MAX_AGE_MS) return
+          await rm(path, { force: true, recursive: true }).catch(() => undefined)
+        }),
+    )
   }
 
   /**

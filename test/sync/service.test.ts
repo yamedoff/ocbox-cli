@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, describe, expect, it } from 'vitest'
 import { ProjectIdSchema, SessionIdSchema, UtcTimestampSchema } from '../../src/contracts.js'
 import { OcboxError } from '../../src/errors/index.js'
 import { OutputWriter } from '../../src/output/index.js'
@@ -22,14 +22,38 @@ import {
   type SyncContext,
 } from '../../src/sync/service.js'
 
-const roots: string[] = []
+/**
+ * One base directory per test file rather than one per root. The local transfer
+ * adapter keeps its journal in `<parent>/.<target>.ocbox-sync-state`, a sibling
+ * of the target, so a per-root temp directory leaves a state directory behind
+ * in the system temp folder on every run. Placing every root under one base
+ * makes cleanup a single recursive remove and keeps the adapter state inside
+ * it. The base is created under `tmpdir()` with a fixed prefix and removed in
+ * afterAll, so a crashed worker still names what it left.
+ */
+let base = ''
+async function discardBase(): Promise<void> {
+  const directory = base
+  base = ''
+  if (directory) await rm(directory, { force: true, recursive: true })
+}
 async function root(): Promise<string> {
-  const path = await mkdtemp(join(tmpdir(), 'ocbox-sync-'))
-  roots.push(path)
-  return path
+  if (base === '') base = await mkdtemp(join(tmpdir(), 'ocbox-sync-suite-'))
+  return mkdtemp(join(base, 'root-'))
+}
+afterAll(async () => {
+  await discardBase()
+})
+
+/** Mirrors the per-root baseline directory without importing a private helper. */
+function baselineDirectory(stateDirectory: string, localRoot: string): string {
+  const key = createHash('sha256')
+    .update(JSON.stringify(['baseline', localRoot]))
+    .digest('hex')
+  return join(stateDirectory, 'sync', PROJECT_ID, SESSION_ID, 'baseline', key)
 }
 afterEach(async () => {
-  await Promise.all(roots.splice(0).map((path) => rm(path, { force: true, recursive: true })))
+  await discardBase()
 })
 
 class MemoryStream {
@@ -515,7 +539,7 @@ describe('sync service', () => {
     const { context: sync, local } = await pair()
     await writeFile(join(local, 'value.txt'), 'v1')
     await runSyncApply(sync, 'push', applyOptions())
-    const baselinePath = join(sync.stateDirectory, 'sync', PROJECT_ID, SESSION_ID, 'baseline.json')
+    const baselinePath = join(baselineDirectory(sync.stateDirectory, local), 'baseline.json')
     await writeFile(baselinePath, '{"schemaVersion":1,')
     const error = await runFailure(runSyncApply(sync, 'push', applyOptions()))
     expect(error.code).toBe('SYNC_INTEGRITY')
@@ -546,14 +570,8 @@ describe('sync service', () => {
 
   it('reconciles a pending baseline left after the target commit', async () => {
     const { context: sync, local } = await pair()
-    const baselinePath = join(sync.stateDirectory, 'sync', PROJECT_ID, SESSION_ID, 'baseline.json')
-    const pendingPath = join(
-      sync.stateDirectory,
-      'sync',
-      PROJECT_ID,
-      SESSION_ID,
-      'pending-baseline.json',
-    )
+    const baselinePath = join(baselineDirectory(sync.stateDirectory, local), 'baseline.json')
+    const pendingPath = join(baselineDirectory(sync.stateDirectory, local), 'pending-baseline.json')
 
     await writeFile(join(local, 'value.txt'), 'v1')
     await runSyncApply(sync, 'push', applyOptions())
@@ -585,14 +603,8 @@ describe('sync service', () => {
 
   it('discards a pending baseline whose target never reached the desired state', async () => {
     const { context: sync, local } = await pair()
-    const baselinePath = join(sync.stateDirectory, 'sync', PROJECT_ID, SESSION_ID, 'baseline.json')
-    const pendingPath = join(
-      sync.stateDirectory,
-      'sync',
-      PROJECT_ID,
-      SESSION_ID,
-      'pending-baseline.json',
-    )
+    const baselinePath = join(baselineDirectory(sync.stateDirectory, local), 'baseline.json')
+    const pendingPath = join(baselineDirectory(sync.stateDirectory, local), 'pending-baseline.json')
     await writeFile(join(local, 'value.txt'), 'v1')
     await runSyncApply(sync, 'push', applyOptions())
     const first = JSON.parse(await readFile(baselinePath, 'utf8')) as Record<string, unknown>
@@ -621,14 +633,8 @@ describe('sync service', () => {
 
   it('fails closed on diff while a pending baseline is unreconciled', async () => {
     const { context: sync, local } = await pair()
-    const baselinePath = join(sync.stateDirectory, 'sync', PROJECT_ID, SESSION_ID, 'baseline.json')
-    const pendingPath = join(
-      sync.stateDirectory,
-      'sync',
-      PROJECT_ID,
-      SESSION_ID,
-      'pending-baseline.json',
-    )
+    const baselinePath = join(baselineDirectory(sync.stateDirectory, local), 'baseline.json')
+    const pendingPath = join(baselineDirectory(sync.stateDirectory, local), 'pending-baseline.json')
     await writeFile(join(local, 'value.txt'), 'v1')
     await runSyncApply(sync, 'push', applyOptions())
     await writeFile(

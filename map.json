@@ -380,6 +380,27 @@
       "to": "source-upload-endpoints",
       "kind": "request",
       "label": "PUT missing source blobs through opaque upload capabilities"
+    },
+    {
+      "id": "cli-cas-snapshot",
+      "from": "cli",
+      "to": "openapi:createSourceSnapshot",
+      "kind": "request",
+      "label": "refreshes the box tree snapshot used by hosted diff and pull"
+    },
+    {
+      "id": "cli-cas-snapshot-page",
+      "from": "cli",
+      "to": "openapi:readSourceSnapshotPage",
+      "kind": "request",
+      "label": "reads each immutable snapshot page"
+    },
+    {
+      "id": "cli-cas-pull",
+      "from": "cli",
+      "to": "openapi:createSourcePull",
+      "kind": "request",
+      "label": "requests box-changed files and follows GET capabilities page by page"
     }
   ],
   "code": [
@@ -962,7 +983,7 @@
       "kind": "function",
       "path": "src/agents/executable-resolution.ts",
       "symbol": "resolveExecutableOnPath",
-      "lines": "130-157",
+      "lines": "133-160",
       "summary": "Resolves executable candidates from PATH and platform extensions without treating an arbitrary existing file as a runnable agent binary."
     },
     {
@@ -1204,8 +1225,8 @@
       "kind": "function",
       "path": "src/sync/local-transfer-adapter.ts",
       "symbol": "LocalTransferAdapter.recover",
-      "lines": "129-170",
-      "summary": "Recovers a local transfer using its durable journal: never promotes staged content or removes an ambiguous backup; restores the original target or proven absence."
+      "lines": "145-190",
+      "summary": "Recovers a local transfer using its durable journal: never promotes staged content or removes an ambiguous backup; restores the original target or proven absence, then sweeps stage-*/backup-* directories no live journal names and that are older than 24 h."
     },
     {
       "id": "command-agent-doctor",
@@ -2716,8 +2737,8 @@
       "kind": "class",
       "path": "src/sync/baseline-store.ts",
       "symbol": "SyncBaselineStore",
-      "lines": "32-140",
-      "summary": "Per Session files <state>/sync/<project>/<session>/baseline.json (last verified snapshot) and pending-baseline.json (intent saved before the target changes, promoted after). Only relative paths, hashes, modes and times; secret-looking content raises UNSAFE_BASELINE."
+      "lines": "49-169",
+      "summary": "Per Session and local root: <state>/sync/<project>/<session>/baseline/<root-hash>/ holds baseline.json (last verified snapshot) and pending-baseline.json (pre-commit intent). The root hash matches the CAS state key, so another folder reads no baseline. Relative paths, hashes, modes only."
     },
     {
       "id": "sync-baseline",
@@ -2848,8 +2869,8 @@
       "kind": "function",
       "path": "src/sync/service.ts",
       "symbol": "reconcilePendingBaseline",
-      "lines": "290-310",
-      "summary": "After a crash between commit and baseline write: if the target now matches the pending snapshot hash the baseline is promoted, otherwise the intent is discarded and the old baseline stays."
+      "lines": "331-351",
+      "summary": "Resolves a pending-baseline intent left by a crash between target commit and baseline persistence: an exact target match promotes the intent, otherwise it is discarded and the prior baseline kept. The intent and baseline are those of this local root."
     },
     {
       "id": "sync-hosted-limits",
@@ -2881,7 +2902,7 @@
       "kind": "function",
       "path": "src/sync/local-transfer-adapter.ts",
       "symbol": "LocalTransferTransaction.commit",
-      "lines": "356-378",
+      "lines": "407-429",
       "summary": "Journals the swap as target-moving, target-moved, committed: the old target goes to backup, the prepared copy is renamed into place, then backup and journal are deleted. A crash at any step leaves a journal that recover can resolve."
     },
     {
@@ -3651,6 +3672,116 @@
       "symbol": "serverAuthReason",
       "summary": "Maps closed public server reason codes to fixed messages and next steps. Unknown response text is never displayed.",
       "lines": "468-471"
+    },
+    {
+      "id": "cas-hosted-read",
+      "building": "cli",
+      "area": "sync",
+      "name": "runHostedPull",
+      "kind": "function",
+      "path": "src/sync/cas-pull.ts",
+      "symbol": "runHostedPull",
+      "lines": "867-1022",
+      "summary": "Hosted pull: refresh the box snapshot, diff it against the local scan and this root's verified baseline, take box-changed files only, verify and rename them into place (chmod to the declared mode), create added folders, delete local-only paths only with --delete, then save CAS state and baseline."
+    },
+    {
+      "id": "cas-hosted-diff",
+      "building": "cli",
+      "area": "sync",
+      "name": "runHostedDiff",
+      "kind": "function",
+      "path": "src/sync/cas-pull.ts",
+      "symbol": "runHostedDiff",
+      "lines": "845-865",
+      "summary": "Hosted diff: read a fresh box snapshot and compare it with the local scan, three-way against the baseline when one exists, without writing anything."
+    },
+    {
+      "id": "cas-snapshot-read",
+      "building": "cli",
+      "area": "sync",
+      "name": "readSnapshot",
+      "kind": "function",
+      "path": "src/sync/cas-pull.ts",
+      "symbol": "readSnapshot",
+      "lines": "479-529",
+      "summary": "Refreshes the box snapshot (pending/replay with one idempotency key), reads every immutable page, and validates pages against the snapshot manifest and limits."
+    },
+    {
+      "id": "cas-pull-remote",
+      "building": "cli",
+      "area": "sync",
+      "name": "remoteEntriesForPull",
+      "kind": "function",
+      "path": "src/sync/cas-pull.ts",
+      "symbol": "remoteEntriesForPull",
+      "lines": "358-377",
+      "summary": "Projects box snapshot pages into sync snapshot entries and drops box paths the local ignore rules exclude, so a pull never writes material the local tree would refuse to send."
+    },
+    {
+      "id": "cas-pull-first-conflict",
+      "building": "cli",
+      "area": "sync",
+      "name": "firstPullConflictError",
+      "kind": "function",
+      "path": "src/sync/cas-pull.ts",
+      "symbol": "firstPullConflictError",
+      "lines": "737-750",
+      "summary": "First pull with no baseline for this local root: a non-empty target whose files differ from the box is refused (first-sync-target-not-empty) with the --keep-local and --overwrite-local way out, instead of replacing local work."
+    },
+    {
+      "id": "cas-pull-stage",
+      "building": "cli",
+      "area": "sync",
+      "name": "stageFile",
+      "kind": "function",
+      "path": "src/sync/cas-pull.ts",
+      "symbol": "stageFile",
+      "lines": "655-699",
+      "summary": "Streams a pulled file's parts into a 0600 temporary beside the target, verifies the reassembled SHA-256 and size, then chmods the temporary to the mode the box declared (493 or 420) before it is renamed into place."
+    },
+    {
+      "id": "cas-hosted-baseline",
+      "building": "cli",
+      "area": "sync",
+      "name": "loadHostedBaseline",
+      "kind": "function",
+      "path": "src/sync/cas-pull.ts",
+      "symbol": "loadHostedBaseline",
+      "lines": "125-157",
+      "summary": "Reads the per-root verified baseline (or the last pushed CAS state for a workspace that predates it); with neither the pull is a first pull. A corrupt or secret-like stored baseline fails closed instead of being ignored."
+    },
+    {
+      "id": "cas-pull-conflict",
+      "building": "cli",
+      "area": "sync",
+      "name": "pullConflictError",
+      "kind": "function",
+      "path": "src/sync/cas-pull.ts",
+      "symbol": "pullConflictError",
+      "lines": "751-776",
+      "summary": "Names every conflicting path with its changed sides and the exact way out (--keep-local or --overwrite-local, and --delete --yes for box deletions), so the pull refuses instead of overwriting local work."
+    },
+    {
+      "id": "sync-begin-apply",
+      "building": "cli",
+      "area": "sync",
+      "name": "LocalTransferAdapter.beginApply",
+      "kind": "function",
+      "path": "src/sync/local-transfer-adapter.ts",
+      "symbol": "LocalTransferAdapter.beginApply",
+      "lines": "79-127",
+      "summary": "Starts a journalled swap: refuses while a journal needs recovery or the target root is a link, requires approval to replace a non-empty target, writes the journal exclusively, and first sweeps stage-*/backup-* directories older than 24 h that no live journal names."
+    },
+    {
+      "id": "sync-sweep-abandoned",
+      "building": "cli",
+      "area": "sync",
+      "name": "LocalTransferAdapter.sweepAbandonedDirectories",
+      "kind": "function",
+      "path": "src/sync/local-transfer-adapter.ts",
+      "symbol": "LocalTransferAdapter.sweepAbandonedDirectories",
+      "lines": "202-221",
+      "summary": "Removes stage-*/backup-* directories a lost journal left behind, only when older than 24 h and never one a live journal still names; sweep errors are ignored so cleanup never breaks the transfer."
     }
   ],
   "journeys": [
@@ -5494,6 +5625,110 @@
           ]
         }
       ]
+    },
+    {
+      "id": "cli-hosted-pull",
+      "name": "Pull box changes into the hosted project folder",
+      "summary": "ocbox sync pull on a hosted box reads a fresh CAS snapshot and writes only the paths the box changed since the last verified baseline for this local root.",
+      "steps": [
+        {
+          "story": "Resolve the owned running hosted Session and the local folder (default the current directory). The pull takes the per-Session sync lock, so a concurrent push or pull fails with OPERATION_CONFLICT instead of racing it.",
+          "building": "cli",
+          "code": [
+            "sync-apply",
+            "cas-context",
+            "sync-lock"
+          ]
+        },
+        {
+          "story": "Read a fresh box snapshot with one idempotency key and replay a pending one, then read every immutable page (the snapshot connection reports the pages, each one read through the page connection). A manifest page-hash mismatch or invalid receipt fails SYNC_INTEGRITY before anything is written.",
+          "building": "cli",
+          "code": [
+            "cas-hosted-read",
+            "cas-snapshot-read"
+          ],
+          "connection": "cli-cas-snapshot",
+          "repeat": true,
+          "on_failure": [
+            {
+              "story": "A page that does not match the snapshot manifest, an invalid receipt or a hash mismatch fails SYNC_INTEGRITY; the local tree is not touched.",
+              "building": "cli",
+              "code": [
+                "cas-hosted-read",
+                "cas-page-validation"
+              ]
+            }
+          ]
+        },
+        {
+          "story": "The initial snapshot answer carries page 0; every further page is fetched by index with the same idempotency key, and each page is validated against the snapshot manifest's page hash and the 512 KiB/512-entry limits.",
+          "building": "cli",
+          "code": [
+            "cas-snapshot-read",
+            "cas-page-validation"
+          ],
+          "connection": "cli-cas-snapshot-page",
+          "repeat": true
+        },
+        {
+          "story": "Scan the local folder with the same built-in exclusions and ignore chain a push uses, then compare local and box entries against the verified baseline stored for this local root in the pending or committed state. Another folder's baseline is not read: with no baseline this is a first pull.",
+          "building": "cli",
+          "code": [
+            "cas-pull-remote",
+            "cas-hosted-baseline",
+            "scan-manifest",
+            "sync-plan"
+          ]
+        },
+        {
+          "story": "With no baseline for this root and a non-empty target differing from the box, the pull is refused with first-sync-target-not-empty (409) after naming each path; nothing is deleted or replaced. With a baseline only box-changed paths are selected, and a path changed on both sides is a 409 conflict.",
+          "building": "cli",
+          "code": [
+            "cas-pull-first-conflict",
+            "cas-hosted-diff"
+          ],
+          "on_failure": [
+            {
+              "story": "Keep the local copies with --keep-local or take the box copies with --overwrite-local; the 409 names every path in details.paths and details.nextStep.",
+              "building": "cli",
+              "code": [
+                "cas-hosted-read",
+                "cas-pull-conflict"
+              ]
+            }
+          ]
+        },
+        {
+          "story": "Request only the selected files, follow nextCursor across capability pages, verify every part blob and the reassembled file hash, chmod the temporary to the box-declared mode (493 executable, 420 otherwise) and rename it into place.",
+          "building": "cli",
+          "code": [
+            "cas-hosted-read",
+            "cas-pull-stage"
+          ],
+          "connection": "cli-cas-pull",
+          "repeat": true,
+          "on_failure": [
+            {
+              "story": "A hash mismatch removes the temporary and leaves the target file untouched; the failure is SYNC_INTEGRITY.",
+              "building": "cli",
+              "code": [
+                "cas-pull-stage",
+                "cas-upload-target"
+              ]
+            }
+          ]
+        },
+        {
+          "story": "Create the folders the box added and remove local-only paths only after --delete plus --yes (or an interactive y). The box tree is then saved as this root's CAS state and verified baseline, so the next diff and push agree with it.",
+          "building": "cli",
+          "code": [
+            "cas-hosted-read",
+            "cas-state-write",
+            "sync-baseline-store",
+            "cas-hosted-baseline"
+          ]
+        }
+      ]
     }
   ],
   "guides": [
@@ -5596,7 +5831,8 @@
         "cli-sync-recover",
         "cli-sync-pull",
         "cli-cas-sync",
-        "cli-local-sync-push"
+        "cli-local-sync-push",
+        "cli-hosted-pull"
       ]
     },
     {

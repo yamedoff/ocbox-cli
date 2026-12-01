@@ -12,7 +12,7 @@ Hosted lifecycle state is selected by the token subject: the first command reads
 
 ## Data it keeps
 
-Configuration/state: selected Session, local-to-hosted mappings and pending operations (`accounts/<subject-hash>/lifecycle/<project>.json` for a hosted login, `lifecycle/<project>.json` when no subject is known), operation checkpoints (`ocbox-operation-checkpoints.json`), sync baselines (`sync/<project>/<session>/`), fake-provider state (`providers/fake.json`) and Codex manifests (`agents/codex/`). A hosted mapping may retain both the CLI-local execution ID and the hosted ID used on the wire. Secret store: access/refresh material. Auth metadata contains only identity/binding/expiry facts, including the cached `/auth/me` subject.
+Configuration/state: selected Session, local-to-hosted mappings and pending operations (`accounts/<subject-hash>/lifecycle/<project>.json` for a hosted login, `lifecycle/<project>.json` when no subject is known), operation checkpoints (`ocbox-operation-checkpoints.json`), sync baselines (`sync/<project>/<session>/baseline/<root-hash>/`, one per local root), fake-provider state (`providers/fake.json`) and Codex manifests (`agents/codex/`). A hosted mapping may retain both the CLI-local execution ID and the hosted ID used on the wire. Secret store: access/refresh material. Auth metadata contains only identity/binding/expiry facts, including the cached `/auth/me` subject.
 
 V2 sync stores unsigned pending/success pages and source blobs under `sync/<project>/<session>/cas/<scope-hash>/`, bound to API/hosted Session/local root. Capability URLs are never persisted, and the state subtree is excluded before scanning. Its writers request 0600 files and 0700 directories but do not use the credential store's Windows ACL verification or the AtomicJsonStore fsync protocol. None of these is a copy of the server database.
 
@@ -41,3 +41,7 @@ Verified against ocbox-cli @ 0a544da plus the hosted execution-ID mapping change
 Auth-state lock contention retries briefly and then returns a retryable conflict with a next step; lifecycle `--session` flags accept the Sandbox ID printed by `start --json` (`exec --session` still requires the Session ID).
 
 Verified against ocbox-cli @ 3f83349 plus the K5-4 lock and selector changes.
+
+The fake-provider sync baseline lives under `sync/<project>/<session>/baseline/<root-hash>/`, one per local root (the same root discriminator the hosted CAS state uses), so a pull into a second folder reads no baseline and is a first pull.
+
+Verified against ocbox-cli @ 00aed4b plus the per-root baseline layout.

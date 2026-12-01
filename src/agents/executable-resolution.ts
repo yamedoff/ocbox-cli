@@ -55,12 +55,15 @@ export type ExecutableExecFile = (
 /**
  * Raw runner shape used only to inject the low-level spawn in tests. Unlike
  * `ExecutableExecFile`, the third parameter is the bare timeout, matching what
- * the production `execFile` call site consumes.
+ * the production `execFile` call site consumes. `windowsVerbatimArguments` is
+ * forwarded unchanged to the spawn: Node re-quotes a normal argv element that
+ * holds spaces and quotes, and `cmd.exe` does not understand that escaping.
  */
 export type RawProcessRunner = (
   executable: string,
   args: readonly string[],
   timeoutMilliseconds: number,
+  windowsVerbatimArguments?: boolean,
 ) => Promise<ExecutableExecResult>
 
 export interface ResolveExecutableOptions {
@@ -160,12 +163,23 @@ function runProcess(
   executable: string,
   args: readonly string[],
   timeoutMilliseconds: number,
+  windowsVerbatimArguments?: boolean,
 ): Promise<ExecutableExecResult> {
   return new Promise((resolve, reject) => {
     execFileCallback(
       executable,
       [...args],
-      { encoding: 'utf8', maxBuffer: 1024 * 1024, timeout: timeoutMilliseconds, windowsHide: true },
+      {
+        encoding: 'utf8',
+        maxBuffer: 1024 * 1024,
+        timeout: timeoutMilliseconds,
+        windowsHide: true,
+        // Only a `cmd.exe` shim line needs verbatim argv: Node quotes a normal
+        // argv element itself and cmd.exe would strip those quotes again, so a
+        // shim path holding spaces (for example under Program Files, or a user
+        // name with one) would not be found.
+        ...(windowsVerbatimArguments === undefined ? {} : { windowsVerbatimArguments }),
+      },
       (error, stdout, stderr) => {
         if (error !== null) {
           reject(error)
@@ -183,6 +197,12 @@ function runProcess(
  * the resolved path quoted; the path is rejected first if it contains any
  * character that could escape the command, and every argument must match a
  * shell-neutral allowlist, so nothing untrusted reaches a shell parser.
+ *
+ * The shim line is passed as one verbatim argument (`windowsVerbatimArguments`)
+ * and wrapped the way `cmd /s` expects: `/s` strips only the outermost quotes,
+ * so the command must be `""<path>" <args>"`. Passing a plain argv element
+ * instead lets Node quote it as a whole (a leading `"` becomes `\"`), which
+ * `cmd.exe` does not parse, so a path with spaces was not found.
  */
 export function defaultExecutableVersionExecutor(
   displayName: string,
@@ -205,8 +225,9 @@ export function defaultExecutableVersionExecutor(
       }
       return await run(
         'cmd.exe',
-        ['/d', '/s', '/c', `"${executable}" ${args.join(' ')}`],
+        ['/d', '/s', '/c', `""${executable}" ${args.join(' ')}"`],
         options.timeoutMilliseconds,
+        true,
       )
     }
     return await run(executable, args, options.timeoutMilliseconds)

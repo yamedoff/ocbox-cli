@@ -12,7 +12,7 @@ import {
   resolveCodexExecutable,
 } from '../../../src/agents/codex/executable.js'
 
-type RunCall = readonly [string, readonly string[], number]
+type RunCall = readonly [string, readonly string[], number, boolean | undefined]
 
 function captureRun(result: CodexExecResult = { stdout: '', stderr: '' }): {
   readonly calls: RunCall[]
@@ -20,13 +20,14 @@ function captureRun(result: CodexExecResult = { stdout: '', stderr: '' }): {
     executable: string,
     args: readonly string[],
     timeout: number,
+    windowsVerbatimArguments?: boolean,
   ) => Promise<CodexExecResult>
 } {
   const calls: RunCall[] = []
   return {
     calls,
-    run: async (executable, args, timeout) => {
-      calls.push([executable, args, timeout])
+    run: async (executable, args, timeout, windowsVerbatimArguments) => {
+      calls.push([executable, args, timeout, windowsVerbatimArguments])
       return result
     },
   }
@@ -207,7 +208,7 @@ describe('defaultCodexVersionExecutor', () => {
     await executor('/usr/local/bin/codex', [...CODEX_VERSION_ARGUMENTS], {
       timeoutMilliseconds: 15_000,
     })
-    expect(calls).toEqual([['/usr/local/bin/codex', ['--version'], 15_000]])
+    expect(calls).toEqual([['/usr/local/bin/codex', ['--version'], 15_000, undefined]])
   })
 
   it('launches a Windows .cmd shim through cmd.exe with a quoted path', async () => {
@@ -217,15 +218,29 @@ describe('defaultCodexVersionExecutor', () => {
       timeoutMilliseconds: 15_000,
     })
     expect(calls).toHaveLength(1)
-    const [executable, args, timeout] = calls[0] ?? ['', [], 0]
+    const [executable, args, timeout, verbatim] = calls[0] ?? ['', [], 0, undefined]
     expect(executable).toBe('cmd.exe')
     expect(args).toEqual([
       '/d',
       '/s',
       '/c',
-      '"C:\\Users\\ada\\AppData\\Roaming\\npm\\codex.cmd" --version',
+      '""C:\\Users\\ada\\AppData\\Roaming\\npm\\codex.cmd" --version"',
     ])
     expect(timeout).toBe(15_000)
+    expect(verbatim).toBe(true)
+  })
+
+  it('quotes a shim path containing a space so cmd.exe finds it', async () => {
+    const { calls, run } = captureRun({ stdout: 'ok', stderr: '' })
+    const executor = defaultCodexVersionExecutor('win32', run)
+    await executor('C:\\Program Files\\nodejs\\codex.cmd', ['--version'], {
+      timeoutMilliseconds: 15_000,
+    })
+    const [executable, args, , verbatim] = calls[0] ?? ['', [], 0, undefined]
+    expect(executable).toBe('cmd.exe')
+    // /s strips only the first and last quote, leaving the quoted path intact.
+    expect(args).toEqual(['/d', '/s', '/c', '""C:\\Program Files\\nodejs\\codex.cmd" --version"'])
+    expect(verbatim).toBe(true)
   })
 
   it('runs a .bat shim through cmd.exe but a .exe directly', async () => {

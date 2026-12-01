@@ -98,11 +98,17 @@ It resolves an explicit executable instead of relying on `execFile('claude')`:
   `.COM;.EXE;.BAT;.CMD`), so an npm-installed `claude.cmd` shim is found.
 - It then launches the resolved absolute path with a fixed `--version` argv.
   Native executables are spawned with no shell; a `.cmd`/`.bat` shim is launched
-  through `cmd.exe /d /s /c` after the path is rejected if it contains any shell
-  metacharacter. No untrusted value is interpolated into a shell command.
+  through `cmd.exe /d /s /c ""<path>" <args>"` with `windowsVerbatimArguments`,
+  after the path is rejected if it contains any shell metacharacter and every
+  argument is checked against a shell-neutral allowlist. No untrusted value is
+  interpolated into a shell command. The verbatim form matters: Node re-quotes a
+  normal argv element on the way in, and `cmd /s` strips only the outermost
+  quotes, so a shim path holding a space (an npm prefix under `Program Files`,
+  or a user name with one) is found only this way.
 
 Any resolution or launch failure yields `''`, which the existing pinned-version
 gate reports as an unsupported install instead of masking the cause behind a
 crash. `test/agents/claude-code/claude-executable.test.ts` covers POSIX
 resolution and execution, the Windows PATHEXT shim lookup (including `.bat` and
-PATHEXT order), the no-shell argv, and the unsafe-path refusal.
+PATHEXT order), the no-shell argv, the verbatim `cmd.exe` line for a shim path
+with and without a space, and the unsafe-path refusal.
