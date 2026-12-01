@@ -73,6 +73,17 @@ export const ExecResultSchema = z
     signal: z.string().min(1).max(128).nullable(),
     startedAt: UtcTimestampSchema,
     completedAt: UtcTimestampSchema,
+    /**
+     * True when the execution output exceeded what the provider retained, so
+     * the streamed bytes are a prefix of what the command produced. Providers
+     * that keep everything (the fake provider's local helper, a non-truncating
+     * server) leave it false or absent.
+     */
+    truncated: z.boolean().default(false),
+    /** Combined bytes the command produced, when the provider reports them. */
+    outputBytes: z.number().int().nonnegative().safe().optional(),
+    /** Bytes of combined output the provider retained, when it enforces a limit. */
+    outputLimitBytes: z.number().int().positive().safe().optional(),
   })
   .superRefine((result, context) => {
     if (result.completedAt < result.startedAt) {

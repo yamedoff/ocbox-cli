@@ -486,7 +486,9 @@ export async function collectExecutionEvents(
  * Maps the hosted result to `ExecResult` without treating nonzero exits as
  * transport errors. The event stream is authoritative for output, so the
  * terminal result carries empty buffers to prevent duplicate or unbounded
- * output in a second payload, matching the local execution contract.
+ * output in a second payload, matching the local execution contract. The
+ * hosted output counters travel too: the server may retain only a prefix of a
+ * flood, and a result whose stream ended is not necessarily a complete one.
  */
 export function toExecResult(
   result: HostedResult,
@@ -495,11 +497,13 @@ export function toExecResult(
   const startedAt = UtcTimestampSchema.parse(timing.startedAt)
   const rawCompleted = UtcTimestampSchema.parse(timing.completedAt)
   const completedAt = rawCompleted < startedAt ? startedAt : rawCompleted
+  const output = hostedOutputOf(result)
   if (result.kind === 'cancelled') {
     return {
       cancelled: true,
       completedAt,
       exitCode: 130,
+      ...output,
       signal: null,
       startedAt,
       stderr: new Uint8Array(),
@@ -526,11 +530,35 @@ export function toExecResult(
     cancelled: false,
     completedAt,
     exitCode: result.exitCode,
+    ...output,
     signal: null,
     startedAt,
     stderr: new Uint8Array(),
     stdout: new Uint8Array(),
     timedOut: false,
+  }
+}
+
+/**
+ * The hosted output counters, carried onto `ExecResult`. A command or
+ * cancelled result carries them after wire validation; an infrastructure
+ * failure has none. A result without a truncation flag is treated as
+ * complete, matching providers that never truncate.
+ */
+function hostedOutputOf(
+  result: HostedResult,
+): Pick<ExecResult, 'truncated' | 'outputBytes' | 'outputLimitBytes'> {
+  const shaped = result as {
+    truncated?: unknown
+    outputBytes?: unknown
+    outputLimitBytes?: unknown
+  }
+  return {
+    truncated: shaped.truncated === true,
+    ...(typeof shaped.outputBytes === 'number' ? { outputBytes: shaped.outputBytes } : {}),
+    ...(typeof shaped.outputLimitBytes === 'number'
+      ? { outputLimitBytes: shaped.outputLimitBytes }
+      : {}),
   }
 }
 

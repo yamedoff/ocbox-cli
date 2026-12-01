@@ -30,6 +30,11 @@ const originalExitCode = process.exitCode
 const REQUEST_ID = '11111111-1111-4111-8111-111111111111'
 const NEXT_STEP =
   'You have reached the number of running boxes for your plan; stop or destroy one (session_list) and retry.'
+// The same server text after the CLI rewrite: a terminal user gets the command.
+const CLI_NEXT_STEP =
+  'You have reached the number of running boxes for your plan; stop or destroy one (`ocbox session list`) and retry.'
+// biome-ignore lint/complexity/useLiteralKeys: TS4111 needs the indexed form for a record
+const nextStepOf = (error: OcboxError): unknown => error.details?.['nextStep']
 
 describe('hosted error mapping', () => {
   it('maps auth failures to the stable catalogue and preserves request IDs', () => {
@@ -185,10 +190,51 @@ describe('hosted error mapping', () => {
     expect(mapped.details).toEqual({
       reason: 'user_active_limit',
       reasonCode: 'user_active_limit',
-      nextStep: NEXT_STEP,
+      nextStep: CLI_NEXT_STEP,
       limitName: 'boxes_per_account',
       limitValue: 1,
     })
+  })
+
+  it('rewrites MCP tool names in a next step to the CLI commands that do the same work', () => {
+    const mapped = mapApiFailureToOcboxError({
+      requestId: REQUEST_ID,
+      serverCode: 'SERVICE_UNAVAILABLE',
+      serverMessage: 'No box slot is free',
+      status: 503,
+      nextStep: 'Run session_list to find a box, or project_list to change project.',
+    })
+    expect(nextStepOf(mapped)).toBe(
+      'Run `ocbox session list` to find a box, or `ocbox project list` to change project.',
+    )
+  })
+
+  it('rewrites a tool name in the server message too, and leaves unknown names alone', () => {
+    const mapped = mapApiFailureToOcboxError({
+      requestId: REQUEST_ID,
+      serverCode: 'SERVICE_UNAVAILABLE',
+      serverMessage:
+        'session_create was refused; a future_tool_hint and a sample_session_list stay as written.',
+      status: 503,
+      nextStep: 'Call execution_cancel.',
+    })
+    expect(mapped.message).toBe(
+      '`ocbox start --new` was refused; a future_tool_hint and a sample_session_list stay as written.',
+    )
+    expect(nextStepOf(mapped)).toBe('Call `ocbox cancel`.')
+  })
+
+  it('rewrites whole tool names only, not words that merely contain them', () => {
+    const mapped = mapApiFailureToOcboxError({
+      requestId: REQUEST_ID,
+      serverCode: 'SERVICE_UNAVAILABLE',
+      serverMessage: 'Refused',
+      status: 503,
+      nextStep: 'my_session_list_v2 and session_list_extra are not tool names; session_list is.',
+    })
+    expect(nextStepOf(mapped)).toBe(
+      'my_session_list_v2 and session_list_extra are not tool names; `ocbox session list` is.',
+    )
   })
 
   it('never invents refusal fields the server omitted', () => {
@@ -204,7 +250,7 @@ describe('hosted error mapping', () => {
     expect(mapped.details).toEqual({
       reason: 'user_active_limit',
       reasonCode: 'user_active_limit',
-      nextStep: NEXT_STEP,
+      nextStep: CLI_NEXT_STEP,
     })
     expect(mapped.details).not.toHaveProperty('limitName')
     expect(mapped.details).not.toHaveProperty('limitValue')
@@ -243,12 +289,12 @@ describe('hosted error mapping', () => {
       operation: 'createSession',
       reason: 'user_active_limit',
       reasonCode: 'user_active_limit',
-      nextStep: NEXT_STEP,
+      nextStep: CLI_NEXT_STEP,
       limitName: 'boxes_per_account',
       limitValue: 1,
     })
     expect(error.message).toContain('boxes_per_account')
-    expect(error.message).toContain(`Next: ${NEXT_STEP}`)
+    expect(error.message).toContain(`Next: ${CLI_NEXT_STEP}`)
   })
 
   it('drops malformed refusal fields instead of throwing', () => {
@@ -292,9 +338,9 @@ describe('hosted error mapping', () => {
     expect(mapped.message).toContain('Box admission was refused')
     expect(mapped.message).toContain('boxes_per_account')
     expect(mapped.message).toMatch(/\b1\b/)
-    expect(mapped.message).toContain(`Next: ${NEXT_STEP}`)
+    expect(mapped.message).toContain(`Next: ${CLI_NEXT_STEP}`)
     expect(mapped.details).toEqual({
-      nextStep: NEXT_STEP,
+      nextStep: CLI_NEXT_STEP,
       limitName: 'boxes_per_account',
       limitValue: 1,
     })
@@ -374,13 +420,13 @@ describe('refused box create', () => {
     expect(error.details).toEqual({
       reason: 'user_active_limit',
       reasonCode: 'user_active_limit',
-      nextStep: NEXT_STEP,
+      nextStep: CLI_NEXT_STEP,
       limitName: 'boxes_per_account',
       limitValue: 1,
     })
     expect(error.message).toContain('You have reached your active session limit')
     expect(error.message).toContain('The boxes_per_account limit is 1.')
-    expect(error.message).toContain(`Next: ${NEXT_STEP}`)
+    expect(error.message).toContain(`Next: ${CLI_NEXT_STEP}`)
   })
 
   describe('ocbox start', () => {
@@ -487,7 +533,7 @@ describe('refused box create', () => {
       const stderr = output(stderrSpy)
       expect(stderr).toContain('You have reached your active session limit')
       expect(stderr).toContain('The boxes_per_account limit is 1.')
-      expect(stderr).toContain(`Next: ${NEXT_STEP}`)
+      expect(stderr).toContain(`Next: ${CLI_NEXT_STEP}`)
       expect(stderr).toContain('Reason user_active_limit.')
     })
   })

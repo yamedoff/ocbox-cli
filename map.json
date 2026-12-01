@@ -519,11 +519,11 @@
       "kind": "class",
       "path": "src/auth/token-manager.ts",
       "symbol": "HostedTokenManager.#performRefresh",
-      "summary": "Hands out a valid access token, refreshing when it is about to expire. Rotation happens at most once per generation across processes, so parallel commands don't burn the refresh token.",
+      "summary": "Hands out a valid access token, refreshing when it is about to expire. Rotation happens at most once per generation across processes. A login issued for a different API address is refused, naming --api-url or a fresh login, never the addresses.",
       "calls": [
         "credential-store"
       ],
-      "lines": "315-371",
+      "lines": "323-379",
       "area": "auth"
     },
     {
@@ -785,7 +785,7 @@
       "kind": "function",
       "path": "src/providers/ocbox/executions.ts",
       "symbol": "collectExecutionEvents",
-      "lines": "104-434",
+      "lines": "104-483",
       "summary": "One 331-line event-collection state machine: orders/deduplicates output, checkpoints cursors and falls back to polling after bounded stream failures. Its stage closures share cursor/deadline state."
     },
     {
@@ -884,7 +884,7 @@
       "kind": "function",
       "path": "src/execution/helper-runtime.ts",
       "symbol": "runExecutionHelper",
-      "lines": "84-242",
+      "lines": "84-245",
       "summary": "Exec helper validates a protocol request, emits bounded events and turns timeout or interruption into cancellation before its terminal result."
     },
     {
@@ -994,8 +994,8 @@
       "kind": "function",
       "path": "src/api/client/errors.ts",
       "symbol": "mapApiFailureToOcboxError",
-      "lines": "69-201",
-      "summary": "Maps status, public error envelope and safe request/retry metadata to the CLI error catalogue; unexpected raw provider response bytes are not forwarded."
+      "lines": "258-425",
+      "summary": "Maps status, public error envelope and safe request/retry metadata to the CLI error catalogue; raw provider response bytes are not forwarded. Server next steps and messages that name an MCP tool are rewritten to the CLI command first."
     },
     {
       "id": "module-auth-config",
@@ -2661,7 +2661,7 @@
       "kind": "function",
       "path": "src/execution/output.ts",
       "symbol": "createExecutionEventSink",
-      "lines": "60-73",
+      "lines": "95-131",
       "summary": "Human mode writes stdout and stderr bytes as they arrive; --json prints nothing until the end; --jsonl prints one base64-encoded event envelope per line. It waits for drain when the stream is back-pressured."
     },
     {
@@ -2672,8 +2672,8 @@
       "kind": "function",
       "path": "src/execution/output.ts",
       "symbol": "writeExecutionCompletion",
-      "lines": "88-128",
-      "summary": "Final output: --json prints one result envelope with exit code, signal, timestamps and the retained stdout/stderr (base64); human mode prints \"Execution timed out\" or \"Execution cancelled\", or a safe infrastructure message, on stderr."
+      "lines": "148-203",
+      "summary": "Final output: --json prints one envelope with exit code, signal, timestamps, the truncated flag and output byte counters, plus the retained stdout/stderr (base64). Human mode prints timeout, cancelled, a safe infrastructure message, or a truncated-output line naming `ocbox logs <id>`."
     },
     {
       "id": "exec-output-capture",
@@ -2683,8 +2683,8 @@
       "kind": "function",
       "path": "src/execution/stream-output.ts",
       "symbol": "consumeExecutionOutput",
-      "lines": "61-105",
-      "summary": "Pulls events one at a time and awaits the sink (back-pressure). Requires sequence 0, 1, 2… in order, started first, non-decreasing timestamps and exactly one completed event; any gap raises ExecutionStreamError. Keeps the first 64 KiB of each stream (limit 1 MiB)."
+      "lines": "61-113",
+      "summary": "Pulls events one at a time and awaits the sink (back-pressure). Requires sequence 0, 1, 2… in order, started first, non-decreasing timestamps and one completed event; a gap raises ExecutionStreamError. Keeps the first 64 KiB per stream (limit 1 MiB); a truncated result marks both streams."
     },
     {
       "id": "exec-command-result",

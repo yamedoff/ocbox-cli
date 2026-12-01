@@ -133,6 +133,7 @@ class FakeProvider implements SandboxProvider {
         signal: null,
         startedAt: timestamps.observed,
         completedAt: timestamps.completed,
+        truncated: false,
       }
       const execution: Execution = {
         id: ids.execution,

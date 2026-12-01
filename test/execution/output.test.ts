@@ -32,6 +32,7 @@ const result: ExecResult = {
   signal: null,
   startedAt: timestamps.created,
   completedAt: timestamps.completed,
+  truncated: false,
 }
 
 function dataEvent(type: 'stdout' | 'stderr', data: Uint8Array): ExecEvent {
@@ -125,6 +126,110 @@ describe('execution-specific output', () => {
       result: { exitCode: 125 },
       stdout: { retainedBytes: 3, totalBytes: 100, truncated: true },
     })
+  })
+
+  it('carries the provider truncation flag and byte counters into the JSON result', async () => {
+    const stdout = new MemoryWritable()
+    const truncated: ExecResult = {
+      ...result,
+      truncated: true,
+      outputBytes: 200_000,
+      outputLimitBytes: 65_536,
+    }
+    const completion: ExecutionCompletion = {
+      outcome: { kind: 'remote_result', result: truncated },
+      output: {
+        result: truncated,
+        stdout: {
+          encoding: 'base64',
+          data: 'YWJj',
+          retainedBytes: 3,
+          totalBytes: 200_000,
+          truncated: true,
+        },
+        stderr: {
+          encoding: 'base64',
+          data: '',
+          retainedBytes: 0,
+          totalBytes: 200_000,
+          truncated: true,
+        },
+      },
+    }
+    await writeExecutionCompletion('json', completion, stdout, new MemoryWritable())
+    const envelope = JSON.parse(stdout.text())
+    expect(envelope.result).toMatchObject({
+      truncated: true,
+      outputBytes: 200_000,
+      outputLimitBytes: 65_536,
+    })
+  })
+
+  it('tells the human user when the box truncated the output, naming the logs command', async () => {
+    const stderr = new MemoryWritable()
+    const truncated: ExecResult = { ...result, truncated: true, outputBytes: 200_000 }
+    await writeExecutionCompletion(
+      'human',
+      {
+        outcome: { kind: 'remote_result', result: truncated },
+        output: {
+          result: truncated,
+          stdout: {
+            encoding: 'base64',
+            data: '',
+            retainedBytes: 0,
+            totalBytes: 200_000,
+            truncated: true,
+          },
+          stderr: {
+            encoding: 'base64',
+            data: '',
+            retainedBytes: 0,
+            totalBytes: 200_000,
+            truncated: true,
+          },
+        },
+      },
+      new MemoryWritable(),
+      stderr,
+      { executionId: 'exe_1' },
+    )
+    expect(stderr.text()).toBe(
+      'Execution output was truncated by the box; run `ocbox logs exe_1` to read the stored result.\n',
+    )
+  })
+
+  it('does not claim truncation when only the local capture limit clipped a complete stream', async () => {
+    const stderr = new MemoryWritable()
+    await writeExecutionCompletion(
+      'human',
+      {
+        outcome: { kind: 'remote_result', result },
+        output: {
+          result,
+          // The provider completed the output; only this CLI's 64 KiB prefix
+          // clipped, so the human warning about box truncation must not print.
+          stdout: {
+            encoding: 'base64',
+            data: '',
+            retainedBytes: 65_536,
+            totalBytes: 200_000,
+            truncated: true,
+          },
+          stderr: {
+            encoding: 'base64',
+            data: '',
+            retainedBytes: 0,
+            totalBytes: 0,
+            truncated: false,
+          },
+        },
+      },
+      new MemoryWritable(),
+      stderr,
+      { executionId: 'exe_1' },
+    )
+    expect(stderr.text()).toBe('')
   })
 
   it('uses a safe infrastructure envelope without serializing raw errors', async () => {

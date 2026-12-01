@@ -514,9 +514,52 @@ describe('gpu check command', () => {
       root: process.cwd(),
     })
 
-    expect(process.exitCode ?? 0).toBe(0)
+    // The read succeeded and the answer is printed, but a script can gate on
+    // the negative answer: "not possible now" exits 1.
+    expect(process.exitCode).toBe(1)
     expect(output(stdoutSpy)).toContain('reason gpu_unavailable')
     expect(output(stdoutSpy)).toContain('Alternatives: gpu-small-b')
+  })
+
+  it('exits 1 with a JSON negative answer and 0 with a JSON positive one', async () => {
+    const answer = (ok: boolean) =>
+      ok
+        ? {
+            ok: true,
+            sizeId: 'gpu-small',
+            gpu: { type: 'gpu-a', count: 1 },
+            maxLifetimeSeconds: 3600,
+            price: { microUsdPerHour: 1_500_000 },
+            capacityKnown: true,
+            lifetimeSeconds: 3600,
+            message: 'This box is available.',
+          }
+        : {
+            ok: false,
+            reason: 'gpu_unavailable',
+            message: 'No box of this size is free right now',
+            problems: [],
+            alternatives: [],
+          }
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => jsonResponse(answer(false))),
+    )
+    await GpuCheck.run([...runArguments(), '--gpu-type', 'gpu-a', '--gpu-count', '1', '--json'], {
+      root: process.cwd(),
+    })
+    expect(process.exitCode).toBe(1)
+    expect(JSON.parse(output(stdoutSpy)).data.gpuCheck.ok).toBe(false)
+
+    process.exitCode = 0
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => jsonResponse(answer(true))),
+    )
+    await GpuCheck.run([...runArguments(), '--gpu-type', 'gpu-a', '--gpu-count', '1', '--json'], {
+      root: process.cwd(),
+    })
+    expect(process.exitCode).toBe(0)
   })
 })
 
@@ -568,6 +611,81 @@ describe('execution get command', () => {
     expect(printed.data.execution.state).toBe('pending')
     expect(printed.data.cursor).toBe('exe_1')
     expect(printed.data.result).toBeUndefined()
+  })
+
+  it('points human readers at `ocbox logs` because output is redacted here', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: unknown) => {
+        const path = new URL(String(input)).pathname
+        if (path === '/v1/executions/exe_1') {
+          return jsonResponse(
+            execution({ state: 'completed', exitCode: 0, outputBytes: 5, truncated: false }),
+          )
+        }
+        return jsonResponse({
+          kind: 'command',
+          exitCode: 0,
+          stdout: 'hello',
+          stderr: '',
+          truncated: false,
+          outputBytes: 5,
+          outputLimitBytes: 1_048_576,
+          encoding: { stdout: 'utf-8', stderr: 'utf-8' },
+        })
+      }),
+    )
+
+    await ExecutionGet.run([...runArguments(), 'exe_1'], { root: process.cwd() })
+
+    expect(process.exitCode ?? 0).toBe(0)
+    expect(output(stdoutSpy)).toBe(
+      'Execution exe_1: completed, exit 0\n' +
+        'Output is not shown here; run `ocbox logs exe_1` to read it.\n',
+    )
+  })
+
+  it('does not point at `ocbox logs` when the command produced no output', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: unknown) => {
+        const path = new URL(String(input)).pathname
+        if (path === '/v1/executions/exe_1') {
+          return jsonResponse(execution({ state: 'completed', exitCode: 0, outputBytes: 0 }))
+        }
+        return jsonResponse({
+          kind: 'command',
+          exitCode: 0,
+          stdout: '',
+          stderr: '',
+          truncated: false,
+          outputBytes: 0,
+          outputLimitBytes: 1_048_576,
+          encoding: { stdout: 'utf-8', stderr: 'utf-8' },
+        })
+      }),
+    )
+
+    await ExecutionGet.run([...runArguments(), 'exe_1'], { root: process.cwd() })
+
+    expect(output(stdoutSpy)).toBe('Execution exe_1: completed, exit 0\n')
+  })
+
+  it('does not point at `ocbox logs` for an execution whose result is not ready yet', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: unknown) => {
+        const path = new URL(String(input)).pathname
+        if (path === '/v1/executions/exe_1') {
+          return jsonResponse(execution({ state: 'running', exitCode: null }))
+        }
+        return jsonResponse({}, 409)
+      }),
+    )
+
+    await ExecutionGet.run([...runArguments(), 'exe_1'], { root: process.cwd() })
+
+    expect(output(stdoutSpy)).toBe('Execution exe_1: running\n')
   })
 
   it('shows the product reason code of a failed execution', async () => {
