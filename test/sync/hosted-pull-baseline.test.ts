@@ -206,7 +206,7 @@ async function setup(input: { baseline: Tree; local: Tree; remote: Tree }) {
   await mkdir(baselineRoot)
   await writeTree(localRoot, input.local)
   await writeTree(baselineRoot, input.baseline)
-  await new SyncBaselineStore(stateDirectory, PROJECT_ID, SESSION_ID).save(
+  await new SyncBaselineStore(stateDirectory, PROJECT_ID, SESSION_ID, localRoot).save(
     createVerifiedBaseline(
       await scanSourceManifest(baselineRoot),
       UtcTimestampSchema.parse('2026-11-26T00:00:00.000Z'),
@@ -323,6 +323,38 @@ describe('hosted pull three-way baseline', () => {
     expect(view.baselineUpdated).toBe(true)
     expect(await readFile(join(localRoot, 'a.txt'), 'utf8')).toBe('box')
     expect(pullRequests(requests).map((request) => request.body['paths'])).toEqual([['a.txt']])
+  })
+
+  it('treats a pull into a second, unrelated folder as a first pull and refuses it', async () => {
+    const { context, localRoot } = await setup({
+      baseline: { 'a.txt': 'same' },
+      local: { 'a.txt': 'same' },
+      remote: { 'a.txt': 'same' },
+    })
+    // The first pull makes `a.txt` the last synced tree for this folder.
+    const first = await runSyncApply(context, 'pull', options)
+    expect(first.applied).toBe(false)
+    expect(first.baselineUpdated).toBe(true)
+
+    // A different folder that was never synced, holding its own work and a
+    // same-named file with different content. The baseline belongs to the first
+    // root, so this pull must not plan the second folder's file for deletion and
+    // must not take the box copy over it.
+    const unrelated = join(dirname(localRoot), 'unrelated')
+    await mkdir(unrelated)
+    await writeFile(join(unrelated, 'a.txt'), 'not synced here')
+    await writeFile(join(unrelated, 'own.txt'), 'own work')
+    const other = { ...context, localRoot: unrelated }
+
+    await expect(runSyncApply(other, 'pull', options)).rejects.toMatchObject({
+      code: 'SYNC_CONFLICT',
+      details: {
+        conflicts: [expect.objectContaining({ kind: 'first-sync-target-not-empty' })],
+      },
+    })
+    expect(await readFile(join(unrelated, 'a.txt'), 'utf8')).toBe('not synced here')
+    expect(await readFile(join(unrelated, 'own.txt'), 'utf8')).toBe('own work')
+    expect((await readdir(unrelated)).sort()).toEqual(['a.txt', 'own.txt'])
   })
 
   it('records the box tree as the last synced CAS state so diff and push agree', async () => {

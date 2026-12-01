@@ -249,7 +249,12 @@ interface PlanInputs {
 }
 
 function baselineStore(context: SyncContext): SyncBaselineStore {
-  return new SyncBaselineStore(context.stateDirectory, context.projectId, context.sessionId)
+  return new SyncBaselineStore(
+    context.stateDirectory,
+    context.projectId,
+    context.sessionId,
+    context.localRoot,
+  )
 }
 
 function baselineFailure(error: unknown): OcboxError {

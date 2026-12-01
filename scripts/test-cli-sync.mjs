@@ -368,9 +368,28 @@ try {
   )
   const stateRoot = join(boundary.state, 'sync')
   const [projectKey] = await readdir(stateRoot)
-  const [sessionKey] = await readdir(join(stateRoot, projectKey))
-  const persistedBaseline = join(stateRoot, projectKey, sessionKey, 'baseline.json')
-  const pendingPath = join(stateRoot, projectKey, sessionKey, 'pending-baseline.json')
+  // A fake-provider Session directory is the one that grew a baseline subtree.
+  const [sessionKey] = await readdir(join(stateRoot, projectKey)).then((names) =>
+    names.filter((name) => !name.startsWith('ses_')),
+  )
+  // The baseline is keyed by local root: <project>/<session>/baseline/<hash>/.
+  const [rootKey] = await readdir(join(stateRoot, projectKey, sessionKey, 'baseline'))
+  const persistedBaseline = join(
+    stateRoot,
+    projectKey,
+    sessionKey,
+    'baseline',
+    rootKey,
+    'baseline.json',
+  )
+  const pendingPath = join(
+    stateRoot,
+    projectKey,
+    sessionKey,
+    'baseline',
+    rootKey,
+    'pending-baseline.json',
+  )
   const firstBaseline = JSON.parse(await readFile(persistedBaseline, 'utf8'))
 
   await writeFile(join(boundary.local, 'value.txt'), 'v2')

@@ -183,7 +183,7 @@ async function setup(input: { baseline: string | null; local: string; remote: st
   await writeFile(join(localRoot, 'a.txt'), input.local)
   if (input.baseline !== null) {
     await writeFile(join(baselineRoot, 'a.txt'), input.baseline)
-    await new SyncBaselineStore(stateDirectory, PROJECT_ID, SESSION_ID).save(
+    await new SyncBaselineStore(stateDirectory, PROJECT_ID, SESSION_ID, localRoot).save(
       createVerifiedBaseline(
         await scanSourceManifest(baselineRoot),
         UtcTimestampSchema.parse('2026-11-26T00:00:00.000Z'),
