@@ -514,9 +514,52 @@ describe('gpu check command', () => {
       root: process.cwd(),
     })
 
-    expect(process.exitCode ?? 0).toBe(0)
+    // The read succeeded and the answer is printed, but a script can gate on
+    // the negative answer: "not possible now" exits 1.
+    expect(process.exitCode).toBe(1)
     expect(output(stdoutSpy)).toContain('reason gpu_unavailable')
     expect(output(stdoutSpy)).toContain('Alternatives: gpu-small-b')
+  })
+
+  it('exits 1 with a JSON negative answer and 0 with a JSON positive one', async () => {
+    const answer = (ok: boolean) =>
+      ok
+        ? {
+            ok: true,
+            sizeId: 'gpu-small',
+            gpu: { type: 'gpu-a', count: 1 },
+            maxLifetimeSeconds: 3600,
+            price: { microUsdPerHour: 1_500_000 },
+            capacityKnown: true,
+            lifetimeSeconds: 3600,
+            message: 'This box is available.',
+          }
+        : {
+            ok: false,
+            reason: 'gpu_unavailable',
+            message: 'No box of this size is free right now',
+            problems: [],
+            alternatives: [],
+          }
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => jsonResponse(answer(false))),
+    )
+    await GpuCheck.run([...runArguments(), '--gpu-type', 'gpu-a', '--gpu-count', '1', '--json'], {
+      root: process.cwd(),
+    })
+    expect(process.exitCode).toBe(1)
+    expect(JSON.parse(output(stdoutSpy)).data.gpuCheck.ok).toBe(false)
+
+    process.exitCode = 0
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => jsonResponse(answer(true))),
+    )
+    await GpuCheck.run([...runArguments(), '--gpu-type', 'gpu-a', '--gpu-count', '1', '--json'], {
+      root: process.cwd(),
+    })
+    expect(process.exitCode).toBe(0)
   })
 })
 
