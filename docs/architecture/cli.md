@@ -73,3 +73,11 @@ Verified against ocbox-cli @ 9523af1 plus the Windows named-pipe handshake.
 `logs --json`/`--jsonl` carry stored stdout and stderr as base64 streams in the `exec --json` shape; the redactor decodes them and removes only secret-shaped values, leaving the rest of the run's output readable.
 
 Verified against ocbox-cli @ 3f83349 plus the K5-4 logs change.
+
+`ocbox gpu check` exits 0 when the box can be created now and 1 when it cannot; the read itself still succeeds and the answer is printed in both cases.
+
+Verified against ocbox-cli @ 00aed4b plus the K5-P1 gpu exit code.
+
+`ocbox execution get` points human readers at `ocbox logs <execution-id>` when the result produced output, because its own envelope redacts command output.
+
+Verified against ocbox-cli @ 00aed4b plus the K5-P1 execution-get pointer.

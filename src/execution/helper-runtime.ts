@@ -230,6 +230,9 @@ export async function runExecutionHelper(
     signal,
     startedAt,
     completedAt,
+    // The local helper streams every byte the process wrote; nothing is kept
+    // back, so its result is never truncated.
+    truncated: false,
   }
   await emitOrdered({
     type: 'completed',

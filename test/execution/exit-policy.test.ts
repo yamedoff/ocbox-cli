@@ -17,6 +17,7 @@ function result(exitCode: number, flags: Partial<ExecResult> = {}): ExecResult {
     signal: null,
     startedAt: timestamps.created,
     completedAt: timestamps.completed,
+    truncated: false,
     ...flags,
   }
 }

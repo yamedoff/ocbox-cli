@@ -15,6 +15,7 @@ const result: ExecResult = {
   signal: null,
   startedAt: timestamp,
   completedAt: timestamp,
+  truncated: false,
 }
 function event(sequence: number, data?: Uint8Array): ExecEvent {
   const base = { executionId: id, sequence, timestamp }
@@ -81,6 +82,45 @@ describe('bounded execution output', () => {
       truncated: true,
     })
     expect(output.stdout.data.length).toBe(172)
+  })
+
+  it('carries the provider truncation flag onto both captured streams', async () => {
+    const truncated: ExecResult = {
+      ...result,
+      truncated: true,
+      outputBytes: 200_000,
+      outputLimitBytes: 65_536,
+    }
+    const completed: ExecEvent = {
+      executionId: id,
+      result: truncated,
+      sequence: 2,
+      timestamp,
+      type: 'completed',
+    }
+    const output = await consumeExecutionOutput(
+      id,
+      events(event(0), event(1, Buffer.from('hi')), completed),
+      async () => {},
+    )
+    // The stream ended after two bytes, but the server kept only a prefix of a
+    // much larger run: both streams report the combined produced total.
+    expect(output.stdout).toMatchObject({
+      retainedBytes: 2,
+      totalBytes: 200_000,
+      truncated: true,
+    })
+    expect(output.stderr).toMatchObject({ retainedBytes: 0, totalBytes: 200_000, truncated: true })
+  })
+
+  it('leaves a complete provider result untruncated', async () => {
+    const output = await consumeExecutionOutput(
+      id,
+      events(event(0), event(1, Buffer.from('hi')), event(2)),
+      async () => {},
+    )
+    expect(output.stdout).toMatchObject({ totalBytes: 2, truncated: false })
+    expect(output.stderr).toMatchObject({ totalBytes: 0, truncated: false })
   })
 
   it.each([

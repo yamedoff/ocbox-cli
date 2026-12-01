@@ -1,5 +1,5 @@
 import { once } from 'node:events'
-import type { ExecEvent } from '../contracts.js'
+import type { ExecEvent, ExecResult } from '../contracts.js'
 import type { ExecutionOutputMode } from './cli-arguments.js'
 import type { ExecutionOutcome } from './exit-policy.js'
 import type { ExecutionCompletion } from './service.js'
@@ -15,6 +15,21 @@ async function write(stream: ExecutionWritable, data: string | Uint8Array): Prom
   if (stream.once === undefined)
     throw new TypeError('Backpressured stream must support drain events')
   await once(stream as NodeJS.WritableStream, 'drain')
+}
+
+/** Terminal result summary shared by the final envelope and the JSONL completed event. */
+function resultFields(result: ExecResult): Record<string, unknown> {
+  return {
+    exitCode: result.exitCode,
+    signal: result.signal,
+    startedAt: result.startedAt,
+    completedAt: result.completedAt,
+    // The provider retained only a prefix of what the command produced; the
+    // streamed bytes are not the whole output.
+    truncated: result.truncated,
+    ...(result.outputBytes === undefined ? {} : { outputBytes: result.outputBytes }),
+    ...(result.outputLimitBytes === undefined ? {} : { outputLimitBytes: result.outputLimitBytes }),
+  }
 }
 
 function eventEnvelope(event: ExecEvent): object {
@@ -45,12 +60,7 @@ function eventEnvelope(event: ExecEvent): object {
       executionId: event.executionId,
       sequence: event.sequence,
       timestamp: event.timestamp,
-      result: {
-        exitCode: event.result.exitCode,
-        signal: event.result.signal,
-        startedAt: event.result.startedAt,
-        completedAt: event.result.completedAt,
-      },
+      result: resultFields(event.result),
     }
   }
   return { schemaVersion: 1, kind: 'event', outcome: null, event: event.type, ...event }
@@ -157,6 +167,18 @@ export async function writeExecutionCompletion(
         `${completion.outcome.detail?.message ?? 'Execution infrastructure failed'}\n`,
       )
     }
+    if (completion.output?.result.truncated === true) {
+      // Human mode already streamed the bytes; this is the only place a user
+      // can learn the box kept a prefix and the rest was dropped.
+      const command =
+        context.executionId === undefined
+          ? 'ocbox logs <execution-id>'
+          : `ocbox logs ${context.executionId}`
+      await write(
+        stderr,
+        `Execution output was truncated by the box; run \`${command}\` to read the stored result.\n`,
+      )
+    }
     return
   }
   const envelope =
@@ -166,12 +188,7 @@ export async function writeExecutionCompletion(
           schemaVersion: 1,
           kind: 'result',
           outcome: completion.outcome.kind,
-          result: {
-            exitCode: completion.output.result.exitCode,
-            signal: completion.output.result.signal,
-            startedAt: completion.output.result.startedAt,
-            completedAt: completion.output.result.completedAt,
-          },
+          result: resultFields(completion.output.result),
           stdout: completion.output.stdout,
           stderr: completion.output.stderr,
         }

@@ -147,7 +147,11 @@ export async function getExecutionLogs(
   return { execution: view.execution, result: view.result }
 }
 
-/** Human line: state, exit code and the stored failure reason. */
+/**
+ * Human line: state, exit code and the stored failure reason. Command output
+ * in this command's envelope is redacted by design, so a result that has
+ * output points at `ocbox logs`, which prints the stored bytes unchanged.
+ */
 export function executionLine(view: ExecutionView): string {
   const execution = view.execution
   const exit = execution.exitCode === null ? '' : `, exit ${execution.exitCode}`
@@ -155,5 +159,11 @@ export function executionLine(view: ExecutionView): string {
   const reason =
     safeErrorReason(execution.failure) ??
     (view.result?.kind === 'infrastructure' ? safeErrorReason(view.result.error) : undefined)
-  return reason === undefined ? line : `${line}\nReason ${reason}.`
+  const withReason = reason === undefined ? line : `${line}\nReason ${reason}.`
+  const result = view.result
+  // Only a result that produced output has anything for `ocbox logs` to read.
+  if (result === undefined || result.kind === 'infrastructure' || execution.outputBytes === 0) {
+    return withReason
+  }
+  return `${withReason}\nOutput is not shown here; run \`ocbox logs ${execution.id}\` to read it.`
 }
