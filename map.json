@@ -498,11 +498,11 @@
       "kind": "class",
       "path": "src/auth/token-manager.ts",
       "symbol": "HostedTokenManager.#performRefresh",
-      "summary": "Hands out a valid access token, refreshing when it is about to expire. Rotation happens at most once per generation across processes, so parallel commands don't burn the refresh token.",
+      "summary": "Hands out a valid access token, refreshing when it is about to expire. Rotation happens at most once per generation across processes. A login issued for a different API address is refused, naming --api-url or a fresh login, never the addresses.",
       "calls": [
         "credential-store"
       ],
-      "lines": "315-371",
+      "lines": "323-379",
       "area": "auth"
     },
     {

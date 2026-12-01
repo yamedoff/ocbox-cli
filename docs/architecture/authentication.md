@@ -53,3 +53,7 @@ Verified against ocbox-cli @ 872e6f2 plus the status-refresh change.
 The auth-state lock gets a brief second acquisition attempt; a lock that stays held returns retryable `OPERATION_CONFLICT` with a next step to wait and rerun.
 
 Verified against ocbox-cli @ 3f83349 plus the K5-4 lock retry.
+
+A configured API address that differs from the address a stored login was issued for is refused with a message that names the mismatch and offers the matching `--api-url` or a fresh `ocbox auth login`; neither address is echoed. A credential minted for a different client or account keeps its own message.
+
+Verified against ocbox-cli @ 00aed4b plus the K5-P1 address-mismatch message.
