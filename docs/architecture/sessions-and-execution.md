@@ -70,4 +70,4 @@ Verified against ocbox-cli @ 00aed4b plus the K5-P1 MCP-name rewrite.
 
 One Session resolver accepts a local UUID/ULID, a hosted `ses_` id and a hosted `bnd_` box id in every Session-taking command; a refused create that the server kept stays in state error; `ls --json` prints the hosted operation id and names the local one; destroy's pre-wait calls obey its deadline; snapshot delete confirms and checks the id, and snapshot save prints the id that appeared.
 
-Verified against ocbox-cli @ 5e93fbb plus the K5-P2 session-state, refusal, operation-id and snapshot changes.
+Verified against ocbox-cli @ 85fcf0b plus the K5-P2 session-state, refusal, operation-id, snapshot and selection changes.
