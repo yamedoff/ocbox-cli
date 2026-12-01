@@ -825,7 +825,7 @@
       "path": "src/sync/service.ts",
       "symbol": "runSyncDiff",
       "lines": "823-832",
-      "summary": "Builds a read-only comparison against manifests and the verified baseline; hosted capability checks can refuse unsupported operations."
+      "summary": "Read-only: a hosted box compares a fresh snapshot with the local scan (three ways when a baseline exists), the fake provider plans against manifests and the verified baseline; nothing is written either way."
     },
     {
       "id": "sync-recover",
@@ -1496,7 +1496,7 @@
       "path": "src/commands/sync/diff.ts",
       "symbol": "SyncDiff.run",
       "lines": "24-30",
-      "summary": "Resolves roots and Session, parses include/exclude rules and emits runSyncDiff output; hosted diff is refused and local trees are not modified."
+      "summary": "Resolves the Session and local root, parses include/exclude rules and emits runSyncDiff output; a hosted box takes the snapshot diff path and neither side is modified."
     },
     {
       "id": "command-sync-index",
@@ -1518,7 +1518,7 @@
       "path": "src/commands/sync/pull.ts",
       "symbol": "SyncPull.run",
       "lines": "42-56",
-      "summary": "Resolves the selected Session and roots, then runs local pull with ignore rules and deletion approval; hosted pull is unsupported."
+      "summary": "Resolves the Session and local root, then runs pull with ignore rules and deletion approval; a hosted box downloads changed files from a fresh snapshot and offers --keep-local/--overwrite-local on a conflict."
     },
     {
       "id": "command-sync-push",
@@ -4161,7 +4161,7 @@
       "path": "src/commands/snapshot/restore.ts",
       "symbol": "SnapshotRestore.run",
       "lines": "30-54",
-      "summary": "Starts a restore of one snapshot under an idempotency key and waits for the durable operation; a running box is refused by the server."
+      "summary": "Starts a restore of one snapshot under an idempotency key and waits for the durable operation; a refusal prints the API reason and next step."
     },
     {
       "id": "snapshot-wait",

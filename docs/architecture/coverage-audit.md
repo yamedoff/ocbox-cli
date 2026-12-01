@@ -4,12 +4,12 @@ This file records the last full rebuild of `map.json` and the guides at a fixed 
 
 ## Result at `cc1dace17f122022f48ff912edbbc2ae5e8305ab`
 
-- Map: 4 buildings (1 application, 2 outside systems/callers, 1 deprecated historical grouping), 37 connections, 363 code entries, 46 journeys, 8 guides.
+- Map: 4 buildings (1 application, 2 outside systems/callers, 1 deprecated historical grouping), 38 connections, 363 code entries, 46 journeys, 8 guides.
 - `node tools/map/cli.mjs check`: 0 errors, 4 documented warnings (below).
 - `git diff --check`: clean.
 - All 10 `tools/map/dependencies.test.mjs` tests pass.
 - Every code entry's `lines` were re-anchored to the symbol's definition at this commit; one remaining anchor warning is a checker limitation, described below.
-- No building or journey id was renamed. Four retired code ids and four retired connection ids were removed because the legacy hosted upload path they described no longer exists in the code (see "Dropped ids").
+- No building or journey id was renamed. Six code ids and four connection ids were removed: four code ids and the four connections described the legacy hosted upload path, which no longer exists in the code, and two duplicate code entries were folded into the entries that already covered the same definitions (see "Dropped ids").
 
 ## What changed in this refresh
 
@@ -28,6 +28,11 @@ Removed because the code they described was deleted from the repository:
 - code `sync-hosted-limits` (`HOSTED_SOURCE_LIMITS`, `src/sync/service.ts`)
 - code `provider-upload-source` (`OcboxSandboxProvider.uploadSource`, `src/providers/ocbox/provider.ts`)
 - connections `cli-source-manifest`, `cli-source-chunks`, `cli-verify-checksum`, `cli-list-manifests` (the manifest/chunk/verify upload routes the CLI no longer calls)
+
+Removed as duplicates, with the surviving entry unchanged in id, path and symbol:
+
+- code `exec-command-result` (`runExecutionCommandResult`, `src/execution/command-runner.ts`); `exec-runner` already covered the same definition.
+- code `cas-context` (`resolveSyncContext`, `src/sync/command.ts`); `sync-command-context` already covered the same definition.
 
 `provider-upload-source` was replaced by `cas-mapping`, which points at `OcboxSandboxProvider.sourceCasTransport` and keeps the same responsibility (resolve the owned running mapping before source work). The connection `cli-cas-upload` is kept as `deprecated`: the v3 fast apply carries its blob PUTs in the same exchange, and the v2 cycle uses the plan/apply connections.
 
