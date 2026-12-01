@@ -10,12 +10,12 @@
       "kind": "app",
       "zone": "public",
       "path": "src",
-      "summary": "The ocbox command on a developer's machine. Signs in with OAuth, starts and destroys boxes, syncs local files and runs commands through the hosted API, and can route a coding agent's shell commands into the box.",
+      "summary": "The ocbox command on a developer's machine. Signs in with OAuth, starts and destroys boxes, syncs local source and runs commands through the public OpenAPI API, and can route a coding agent's shell commands into the box.",
       "areas": [
         {
           "id": "commands",
           "name": "Commands and configuration",
-          "summary": "Command entry points, project selection, output and runtime composition.",
+          "summary": "Command entry points, the update flow, the startup version gate, project selection, output and runtime composition.",
           "path": "src/commands"
         },
         {
@@ -33,13 +33,13 @@
         {
           "id": "execution",
           "name": "Command execution",
-          "summary": "Helper protocol, cancellation, output and command exit codes.",
+          "summary": "Exec grammar, streaming output, Ctrl-C cancellation, exit codes, the warm-session daemon and the fake provider helper protocol.",
           "path": "src/execution"
         },
         {
           "id": "sync",
           "name": "Source synchronization",
-          "summary": "Manifest scanning, planning, archives, hosted push and local recovery.",
+          "summary": "Manifest scanning, the v3 check and fast apply, the paged v2 cycle, snapshot/diff/pull and local transfer recovery.",
           "path": "src/sync"
         },
         {
@@ -57,7 +57,7 @@
         {
           "id": "hosted-api",
           "name": "Public API client",
-          "summary": "Generated OpenAPI calls, hosted provider, polling and metadata.",
+          "summary": "Generated OpenAPI calls, the handwritten client boundary, hosted provider, polling, hosted readers and metadata.",
           "path": "src/providers/ocbox"
         },
         {
@@ -117,7 +117,8 @@
       "id": "source-upload-endpoints",
       "name": "Source upload endpoints",
       "kind": "outside",
-      "summary": "Opaque upload URLs returned by the public source plan. The CLI sends blob bytes by credential-free PUT; this repo does not identify their infrastructure."
+      "summary": "Opaque credential-free PUT and GET capability URLs returned by the public source plan, snapshot and pull operations. The CLI sends and fetches blob bytes there and does not identify their infrastructure.",
+      "zone": "outside"
     }
   ],
   "connections": [
@@ -147,7 +148,7 @@
       "from": "cli",
       "to": "openapi:getOperation",
       "kind": "request",
-      "label": "polls the create, destroy and upload operations"
+      "label": "polls a create/destroy/source operation to a terminal state"
     },
     {
       "id": "cli-create-execution",
@@ -169,27 +170,6 @@
       "to": "openapi:cancelExecution",
       "kind": "request",
       "label": "cancels a running command on Ctrl-C"
-    },
-    {
-      "id": "cli-source-manifest",
-      "from": "cli",
-      "to": "openapi:createSourceManifest",
-      "kind": "request",
-      "label": "announces a source upload"
-    },
-    {
-      "id": "cli-source-chunks",
-      "from": "cli",
-      "to": "openapi:uploadSourceChunk",
-      "kind": "request",
-      "label": "uploads source chunks"
-    },
-    {
-      "id": "cli-verify-checksum",
-      "from": "cli",
-      "to": "openapi:verifySourceChecksum",
-      "kind": "request",
-      "label": "verifies the upload and starts applying it"
     },
     {
       "id": "cli-destroy-session",
@@ -225,7 +205,7 @@
       "from": "cli",
       "to": "openapi:getSession",
       "kind": "request",
-      "label": "observes hosted Session state"
+      "label": "observes hosted Session state and its primary binding"
     },
     {
       "id": "cli-start-session",
@@ -247,13 +227,6 @@
       "to": "openapi:stopSession",
       "kind": "request",
       "label": "stops a hosted Session"
-    },
-    {
-      "id": "cli-list-manifests",
-      "from": "cli",
-      "to": "openapi:listSourceManifests",
-      "kind": "request",
-      "label": "checks verified source receipts"
     },
     {
       "id": "cli-execution-result",
@@ -330,7 +303,7 @@
       "from": "cli",
       "to": "openapi:cancelOperation",
       "kind": "request",
-      "label": "calls public cancelOperation"
+      "label": "embedded cancel helper; no CLI command calls it"
     },
     {
       "id": "api-list-sessions",
@@ -344,21 +317,21 @@
       "from": "cli",
       "to": "openapi:createPreview",
       "kind": "request",
-      "label": "calls public createPreview"
+      "label": "embedded preview create, with no CLI command"
     },
     {
       "id": "api-delete-preview",
       "from": "cli",
       "to": "openapi:deletePreview",
       "kind": "request",
-      "label": "calls public deletePreview"
+      "label": "embedded preview revoke, with no CLI command"
     },
     {
       "id": "cli-agent-settings",
       "from": "cli",
       "to": "coding-agents",
       "kind": "request",
-      "label": "reads agent --version and edits their hook settings"
+      "label": "reads the agent --version and edits its owned hook settings"
     },
     {
       "id": "cli-cas-plan",
@@ -379,7 +352,8 @@
       "from": "cli",
       "to": "source-upload-endpoints",
       "kind": "request",
-      "label": "PUT missing source blobs through opaque upload capabilities"
+      "label": "carries the v2 blob PUTs; the v3 fast apply sends its own in the same exchange",
+      "status": "deprecated"
     },
     {
       "id": "cli-cas-snapshot",
@@ -401,6 +375,20 @@
       "to": "openapi:createSourcePull",
       "kind": "request",
       "label": "requests box-changed files and follows GET capabilities page by page"
+    },
+    {
+      "id": "cli-cas-check",
+      "from": "cli",
+      "to": "openapi:checkSourceCas",
+      "kind": "request",
+      "label": "v3 check and fast apply: tree fingerprint in, delta applied or box edits named"
+    },
+    {
+      "id": "cli-cas-upload-target",
+      "from": "cli",
+      "to": "source-upload-endpoints",
+      "kind": "request",
+      "label": "PUTs a missing v2 blob through its opaque capability, without credentials"
     }
   ],
   "code": [
@@ -570,7 +558,7 @@
       "kind": "function",
       "path": "src/providers/ocbox/provider.ts",
       "symbol": "OcboxSandboxProvider.create",
-      "lines": "920-921",
+      "lines": "930-1085",
       "summary": "Hosted create: sends createSession (only the requested resources, with the idempotency key), turns admission denials into plain errors, waits for the operation and for a running primary binding, and saves the local-to-hosted mapping.",
       "calls": [
         "api-generated-client",
@@ -614,12 +602,11 @@
       "kind": "function",
       "path": "src/sync/service.ts",
       "symbol": "runSyncApply",
-      "summary": "Serializes Session sync; routes mapped fast-path pushes to CAS v2, older hosted Sessions to archive upload, and fake/local transfers to baseline planning and recovery.",
+      "summary": "Serializes Session sync and routes by provider: a hosted pull runs the snapshot/pull path, a hosted push requires the CAS v3/v2 transport, and fake/local transfers use baseline planning, the journalled swap and recovery.",
       "calls": [
         "scan-manifest",
         "sync-plan",
         "sync-archive",
-        "upload-source",
         "cas-push"
       ],
       "lines": "902-1016",
@@ -657,20 +644,6 @@
       "summary": "Encodes a canonical snapshot as an OCBOXA1 header and per-entry metadata/content records; verifies each opened file against its declared size and SHA-256 while streaming.",
       "lines": "144-196",
       "area": "sync"
-    },
-    {
-      "id": "upload-source",
-      "building": "cli",
-      "name": "uploadPreparedSource",
-      "kind": "function",
-      "path": "src/providers/ocbox/source.ts",
-      "symbol": "uploadPreparedSource",
-      "summary": "Reuses a matching verified manifest if one exists, otherwise creates a manifest, uploads each chunk, verifies the checksum and polls the apply operation.",
-      "calls": [
-        "api-client"
-      ],
-      "lines": "131-348",
-      "area": "hosted-api"
     },
     {
       "id": "api-client",
@@ -786,7 +759,7 @@
       "path": "src/providers/ocbox/executions.ts",
       "symbol": "collectExecutionEvents",
       "lines": "104-483",
-      "summary": "One 331-line event-collection state machine: orders/deduplicates output, checkpoints cursors and falls back to polling after bounded stream failures. Its stage closures share cursor/deadline state."
+      "summary": "Polls execution event pages of 100 by cursor, drops duplicate sequences, resets a stale cursor and falls back to state/result polling after 3 consecutive retryable failures. Its three readers are closures under one deadline, so the function is the unit."
     },
     {
       "id": "hosted-mutate",
@@ -844,17 +817,6 @@
       "summary": "Selects an existing Session after validating it belongs to the current local project."
     },
     {
-      "id": "sync-hosted",
-      "building": "cli",
-      "area": "sync",
-      "name": "runHostedPush",
-      "kind": "function",
-      "path": "src/sync/service.ts",
-      "symbol": "runHostedPush",
-      "lines": "679-777",
-      "summary": "Hosted push refuses remote deletion; scans at most 100 files, 64 KiB each and 512 KiB total, then sends an archive capped at 1 MiB."
-    },
-    {
       "id": "sync-diff",
       "building": "cli",
       "area": "sync",
@@ -896,7 +858,7 @@
       "path": "src/agents/codex/planner.ts",
       "symbol": "planCodexSetup",
       "lines": "452-768",
-      "summary": "One 317-line pure setup planner: checks trust/ownership, computes expected file hashes and emits an atomic change plan. Its branches share the prospective documents; apply is a separate mapped method."
+      "summary": "Builds the owned Codex PreToolUse hook fragment for one Session and edits config.toml or hooks.json without touching other settings. Every parse and drift step is a local branch of one plan, so the planner is the unit."
     },
     {
       "id": "agent-codex-apply",
@@ -2083,7 +2045,7 @@
       "kind": "function",
       "path": "src/agents/codex/planner.ts",
       "symbol": "codexDoctor",
-      "lines": "1324-1571",
+      "lines": "1329-1571",
       "summary": "Checks version, config and hooks parsing, one representation per layer, schema, orphaned hooks, owned entries and drift, selected Session, hook contract, recursion guard and project trust. Each is ok, warning or fail with a remediation."
     },
     {
@@ -2193,7 +2155,7 @@
       "kind": "file",
       "path": "src/index.ts",
       "lines": "1-155",
-      "summary": "Entry of the ocbox and opencloudbox binaries. Sets a Windows SHELL from COMSPEC when absent. Answers a bare invocation, --help, --version and auth status from local files via cli/fast-help and cli/fast-auth-status without loading @oclif/core, zod or the API client; everything else falls through…"
+      "summary": "Entry of the ocbox and opencloudbox binaries. Sets a Windows SHELL from COMSPEC when absent. Answers a bare invocation, --help, --version and auth status from local files without loading @oclif/core, zod or the API client; everything else falls through to oclif and races one bounded version check."
     },
     {
       "id": "package-contracts-entry",
@@ -2687,17 +2649,6 @@
       "summary": "Pulls events one at a time and awaits the sink (back-pressure). Requires sequence 0, 1, 2… in order, started first, non-decreasing timestamps and one completed event; a gap raises ExecutionStreamError. Keeps the first 64 KiB per stream (limit 1 MiB); a truncated result marks both streams."
     },
     {
-      "id": "exec-command-result",
-      "building": "cli",
-      "area": "execution",
-      "name": "runExecutionCommandResult",
-      "kind": "function",
-      "path": "src/execution/command-runner.ts",
-      "symbol": "runExecutionCommandResult",
-      "lines": "159-304",
-      "summary": "Whole exec flow: parse, resolve the target, start, stream, then race completion against a second Ctrl-C (which forces exit as cancelled). Writes the final envelope and returns the exit code; started=false marks failures before the remote run began."
-    },
-    {
       "id": "exec-helper-main",
       "building": "cli",
       "area": "execution",
@@ -2873,17 +2824,6 @@
       "summary": "After a crash between commit and baseline write: if the target matches the pending snapshot hash the baseline is promoted, otherwise the intent is discarded and the old baseline stays. The intent and baseline are those of this local root."
     },
     {
-      "id": "sync-hosted-limits",
-      "building": "cli",
-      "area": "sync",
-      "name": "HOSTED_SOURCE_LIMITS",
-      "kind": "config",
-      "path": "src/sync/service.ts",
-      "symbol": "HOSTED_SOURCE_LIMITS",
-      "lines": "665-670",
-      "summary": "Hosted upload caps: 1 MiB archive, 100 files, 64 KiB per file, 512 KiB in total."
-    },
-    {
       "id": "sync-first-plan",
       "building": "cli",
       "area": "sync",
@@ -3036,17 +2976,6 @@
       "symbol": "executionWaitDeadlineMilliseconds",
       "lines": "167-176",
       "summary": "How long the CLI collects output: the requested timeout, else the provider maximum (3 600 000 ms), else 5 min, plus 30 s of grace so a long command is not cut off while running."
-    },
-    {
-      "id": "provider-upload-source",
-      "building": "cli",
-      "area": "hosted-api",
-      "name": "OcboxSandboxProvider.uploadSource",
-      "kind": "function",
-      "path": "src/providers/ocbox/provider.ts",
-      "symbol": "OcboxSandboxProvider.uploadSource",
-      "lines": "448-469",
-      "summary": "Source upload entry: the mapped hosted Session must still exist and its primary binding must match the stored sandbox and be running, else INVALID_STATE \"run ocbox start\". Then uploadPreparedSource runs with deduplication."
     },
     {
       "id": "provider-save-mapping",
@@ -3322,17 +3251,6 @@
       "summary": "Extracts only code/message from normalized OcboxError or its immediate wrapped cause and known argument/context errors. Unknown errors have no optional detail; raw causes, paths and output are not serialized."
     },
     {
-      "id": "cas-context",
-      "building": "cli",
-      "area": "sync",
-      "name": "resolveSyncContext",
-      "kind": "function",
-      "path": "src/sync/command.ts",
-      "symbol": "resolveSyncContext",
-      "lines": "32-93",
-      "summary": "Resolve selected Session, running sandbox and hosted mapping before selecting v2 or legacy upload."
-    },
-    {
       "id": "cas-mapping",
       "building": "cli",
       "area": "hosted-api",
@@ -3341,7 +3259,7 @@
       "path": "src/providers/ocbox/provider.ts",
       "symbol": "OcboxSandboxProvider.sourceCasTransport",
       "lines": "875-893",
-      "summary": "Only an owned running sandbox mapped to a sesdo_ Session gets a v2 transport; older Sessions keep legacy upload."
+      "summary": "Resolves the source-sync transport through the login-scoped mapping: the local record must exist, its hosted Session must still be owned and its primary binding running; otherwise INVALID_STATE (\"run ocbox start\") before any source is read."
     },
     {
       "id": "cas-control",
@@ -3363,7 +3281,7 @@
       "path": "src/sync/cas-push.ts",
       "symbol": "runCasPush",
       "lines": "395-712",
-      "summary": "Scan safely under the Session lock, scope unsigned pending/success state by API/Session/root, require deletion approval and preserve resumable identity only for unchanged pages younger than 45 minutes."
+      "summary": "Hosted push entry: the v3 check, fast apply and v2 plan/apply fallback are branches of one decision read in order. Scan, refuse both-changed paths, gate deletions, build pages, upload and save the baseline."
     },
     {
       "id": "cas-build",
@@ -3947,6 +3865,567 @@
       "symbol": "identifySaved",
       "lines": "40-49",
       "summary": "Turns the before/after id sets into one saved snapshot id; zero new ids or a failed read is undetermined, two new ids are ambiguous, and the message says which."
+    },
+    {
+      "id": "sync-fast-apply",
+      "building": "cli",
+      "area": "sync",
+      "name": "fastApplyCasSnapshot",
+      "kind": "function",
+      "path": "src/sync/cas-transfer.ts",
+      "symbol": "fastApplyCasSnapshot",
+      "lines": "192-313",
+      "summary": "Sends a local delta of at most 512 entries, 1024 deleted paths and 4096 blobs as one v3 request, uploads only missing blobs through opaque PUT capabilities (4 workers, 120 s each, 3 attempts) and replays the key until applied; a changed receipt is a SYNC_CONFLICT naming the box edits."
+    },
+    {
+      "id": "sync-both-changed",
+      "building": "cli",
+      "area": "sync",
+      "name": "bothChangedError",
+      "kind": "function",
+      "path": "src/sync/cas-push.ts",
+      "symbol": "bothChangedError",
+      "lines": "135-164",
+      "summary": "Refuses a push where the box also edited a locally changed path, naming both sets and offering ocbox sync pull --keep-local or an --exclude of each path, so the box copy is never overwritten silently."
+    },
+    {
+      "id": "sync-hosted-baseline-save",
+      "building": "cli",
+      "area": "sync",
+      "name": "saveHostedBaseline",
+      "kind": "function",
+      "path": "src/sync/cas-push.ts",
+      "symbol": "saveHostedBaseline",
+      "lines": "171-202",
+      "summary": "Persists the verified three-way baseline (mode-normalized, path-sorted entries) that a later pull compares against, so a local edit newer than the box copy is proven instead of overwritten."
+    },
+    {
+      "id": "sync-pull-blobs",
+      "building": "cli",
+      "area": "sync",
+      "name": "pullBlobs",
+      "kind": "function",
+      "path": "src/sync/cas-pull.ts",
+      "symbol": "pullBlobs",
+      "lines": "589-633",
+      "summary": "Requests the selected files, replays pending receipts at 1 s intervals inside the 15-minute deadline and follows nextCursor across at most 512 capability pages; a receipt whose snapshot or pull id changed fails SYNC_INTEGRITY."
+    },
+    {
+      "id": "sync-pull-download",
+      "building": "cli",
+      "area": "sync",
+      "name": "downloadBlob",
+      "kind": "function",
+      "path": "src/sync/cas-pull.ts",
+      "symbol": "downloadBlob",
+      "lines": "552-588",
+      "summary": "Fetches a blob through its opaque GET capability with credentials omitted and redirects refused, 120 s per attempt and at most 3 attempts after 1 s/2 s; a size or SHA-256 mismatch is SYNC_INTEGRITY and writes nothing."
+    },
+    {
+      "id": "warm-session-client",
+      "building": "cli",
+      "area": "execution",
+      "name": "WarmSessionClient",
+      "kind": "class",
+      "path": "src/warm/client.ts",
+      "symbol": "WarmSessionClient",
+      "lines": "105-325",
+      "summary": "Best-effort client for the optional warm-session daemon: 200 ms connect and 2 s request timeouts, a private owner-only socket with a connection secret, and every miss returns null so exec falls back to its direct API read."
+    },
+    {
+      "id": "warm-session-enabled",
+      "building": "cli",
+      "area": "execution",
+      "name": "warmSessionsEnabled",
+      "kind": "function",
+      "path": "src/warm/client.ts",
+      "symbol": "warmSessionsEnabled",
+      "lines": "76-80",
+      "summary": "OCBOX_WARM=0 turns the optional warm-session daemon off everywhere; any other value leaves it available."
+    },
+    {
+      "id": "warm-session-listen",
+      "building": "cli",
+      "area": "execution",
+      "name": "WarmSessionServer.listen",
+      "kind": "function",
+      "path": "src/warm/daemon.ts",
+      "symbol": "WarmSessionServer.listen",
+      "lines": "145-198",
+      "summary": "Binds the socket 0600 inside a 0700 directory it owns (a connection file on Windows) and refuses when another daemon already answers on that path."
+    },
+    {
+      "id": "warm-session-idle",
+      "building": "cli",
+      "area": "execution",
+      "name": "WarmSessionServer.#idle",
+      "kind": "function",
+      "path": "src/warm/daemon.ts",
+      "symbol": "WarmSessionServer.#idle",
+      "lines": "307-315",
+      "summary": "Shuts the daemon down once no connection or request is in flight at the end of the idle period; live work resets the timer instead."
+    },
+    {
+      "id": "version-gate",
+      "building": "cli",
+      "area": "commands",
+      "name": "checkCliVersionGate",
+      "kind": "function",
+      "path": "src/version/gate.ts",
+      "symbol": "checkCliVersionGate",
+      "lines": "71-124",
+      "summary": "One bounded GET /v1/meta (500 ms) compares minCliVersion; only a well-formed answer naming an older CLI produces the stderr notice, and any failure leaves the gate open."
+    },
+    {
+      "id": "version-gate-startup",
+      "building": "cli",
+      "area": "commands",
+      "name": "startStartupVersionGate",
+      "kind": "function",
+      "path": "src/version/startup.ts",
+      "symbol": "startStartupVersionGate",
+      "lines": "62-71",
+      "summary": "Races the meta check beside the command instead of before it; help, --version and OCBOX_DISABLE_VERSION_GATE=1 skip it, and the answer is only printed after the command finishes."
+    },
+    {
+      "id": "version-gate-cache",
+      "building": "cli",
+      "area": "commands",
+      "name": "checkCliVersionGateCached",
+      "kind": "function",
+      "path": "src/version/gate.ts",
+      "symbol": "checkCliVersionGateCached",
+      "lines": "194-251",
+      "summary": "Caches a successful meta answer in <cache>/version-gate.json so repeated invocations do not repeat the bounded request; a missing or stale cache falls back to one live check."
+    },
+    {
+      "id": "release-update-flow",
+      "building": "cli",
+      "area": "commands",
+      "name": "runUpdate",
+      "kind": "function",
+      "path": "src/release/update.ts",
+      "symbol": "runUpdate",
+      "lines": "52-123",
+      "summary": "Resolves the latest release (a 404 is \"no release published yet\"), reports it with --check, or downloads the tarball and SHA256SUMS, verifies the checksum before npm reads the tarball, then stages and swaps; a pinned OCBOX_VERSION may downgrade."
+    },
+    {
+      "id": "release-source",
+      "building": "cli",
+      "area": "commands",
+      "name": "latestReleaseVersion",
+      "kind": "function",
+      "path": "src/release/release.ts",
+      "symbol": "latestReleaseVersion",
+      "lines": "86-150",
+      "summary": "Reads the latest version from OCBOX_VERSION, a local release directory (exactly one ocbox-*.tgz), a mirror LATEST file, or the default release API; each asset request has a 5-minute timeout."
+    },
+    {
+      "id": "release-install",
+      "building": "cli",
+      "area": "commands",
+      "name": "installReleaseTarball",
+      "kind": "function",
+      "path": "src/release/install.ts",
+      "symbol": "installReleaseTarball",
+      "lines": "153-176",
+      "summary": "Replaces only a global npm install: npm install into a temporary prefix (5-minute limit), verify the staged package version and command (30 s), then swap by rename with a backup; a checkout or pnpm store is refused."
+    },
+    {
+      "id": "release-checksum",
+      "building": "cli",
+      "area": "commands",
+      "name": "verifyReleaseChecksum",
+      "kind": "function",
+      "path": "src/release/release.ts",
+      "symbol": "verifyReleaseChecksum",
+      "lines": "203-213",
+      "summary": "Recomputes the tarball SHA-256 against the first lowercase 64-hex entry listed for it in SHA256SUMS and refuses the install on any mismatch."
+    },
+    {
+      "id": "command-update",
+      "building": "cli",
+      "area": "commands",
+      "name": "Update.run",
+      "kind": "function",
+      "path": "src/commands/update.ts",
+      "symbol": "Update.run",
+      "lines": "41-56",
+      "summary": "Runs the update flow, or only reports the latest release with --check; an empty release channel becomes the \"install from npm\" next step instead of a dead end."
+    },
+    {
+      "id": "command-sizes",
+      "building": "cli",
+      "area": "commands",
+      "name": "Sizes.run",
+      "kind": "function",
+      "path": "src/commands/sizes.ts",
+      "symbol": "Sizes.run",
+      "lines": "12-28",
+      "summary": "Lists the plan sizes with CPU, memory, disk, maximum lifetime and the hourly rate; `ocbox start --size` takes any listed id."
+    },
+    {
+      "id": "command-gpu-check",
+      "building": "cli",
+      "area": "commands",
+      "name": "GpuCheck.run",
+      "kind": "function",
+      "path": "src/commands/gpu/check.ts",
+      "symbol": "GpuCheck.run",
+      "lines": "36-63",
+      "summary": "Asks whether a GPU box can be created now without creating one; the answer lists each problem and the plan alternatives, and exits 1 when the answer is \"not possible\"."
+    },
+    {
+      "id": "command-session-list",
+      "building": "cli",
+      "area": "commands",
+      "name": "SessionList.run",
+      "kind": "function",
+      "path": "src/commands/session/list.ts",
+      "symbol": "SessionList.run",
+      "lines": "36-72",
+      "summary": "Reads one page of hosted Sessions for a project, or every Session the account owns when --project-id is omitted; --include-destroyed and a 1–100 --limit are opt-in and a nextCursor prints the follow-up command."
+    },
+    {
+      "id": "command-session-get",
+      "building": "cli",
+      "area": "commands",
+      "name": "SessionGet.run",
+      "kind": "function",
+      "path": "src/commands/session/get.ts",
+      "symbol": "SessionGet.run",
+      "lines": "25-45",
+      "summary": "Reads one hosted Session; a ses_ id is sent as-is, while a local or bnd_ id goes through the shared Session resolver first."
+    },
+    {
+      "id": "command-execution-get",
+      "building": "cli",
+      "area": "commands",
+      "name": "ExecutionGet.run",
+      "kind": "function",
+      "path": "src/commands/execution/get.ts",
+      "symbol": "ExecutionGet.run",
+      "lines": "18-28",
+      "summary": "Reads one hosted execution and its result when terminal; a running execution is reported by state, not as an error."
+    },
+    {
+      "id": "command-logs",
+      "building": "cli",
+      "area": "commands",
+      "name": "Logs.run",
+      "kind": "function",
+      "path": "src/commands/logs.ts",
+      "symbol": "Logs.run",
+      "lines": "51-74",
+      "summary": "Re-reads a finished execution's stored stdout and stderr and writes them unchanged; a pending or running execution is refused with its state, and --json/--jsonl carry the same base64 stream shape as exec."
+    },
+    {
+      "id": "command-operation-get",
+      "building": "cli",
+      "area": "commands",
+      "name": "OperationGet.run",
+      "kind": "function",
+      "path": "src/commands/operation/get.ts",
+      "symbol": "OperationGet.run",
+      "lines": "18-31",
+      "summary": "Reads one durable hosted Operation and prints its state, kind, progress and the stored failure reason."
+    },
+    {
+      "id": "command-operation-cancel",
+      "building": "cli",
+      "area": "commands",
+      "name": "OperationCancel.run",
+      "kind": "function",
+      "path": "src/commands/operation/cancel.ts",
+      "symbol": "OperationCancel.run",
+      "lines": "22-41",
+      "summary": "Requests cancellation of a cancellable hosted Operation with an idempotency key and returns the new state; a non-cancellable Operation is refused by the server."
+    },
+    {
+      "id": "command-snapshot-list",
+      "building": "cli",
+      "area": "commands",
+      "name": "SnapshotList.run",
+      "kind": "function",
+      "path": "src/commands/snapshot/list.ts",
+      "symbol": "SnapshotList.run",
+      "lines": "16-33",
+      "summary": "Lists the snapshots a Session keeps, newest first, through the shared Session resolver."
+    },
+    {
+      "id": "command-snapshot-restore",
+      "building": "cli",
+      "area": "commands",
+      "name": "SnapshotRestore.run",
+      "kind": "function",
+      "path": "src/commands/snapshot/restore.ts",
+      "symbol": "SnapshotRestore.run",
+      "lines": "30-54",
+      "summary": "Starts a restore of one snapshot under an idempotency key and waits for the durable operation; a running box is refused by the server."
+    },
+    {
+      "id": "snapshot-wait",
+      "building": "cli",
+      "area": "commands",
+      "name": "waitForSnapshotOperation",
+      "kind": "function",
+      "path": "src/commands/snapshot/index.ts",
+      "symbol": "waitForSnapshotOperation",
+      "lines": "287-319",
+      "summary": "Polls the snapshot operation every 250 ms growing to 1 s on a healthy answer inside the default 5-minute deadline; a failed operation surfaces its stored reason."
+    },
+    {
+      "id": "snapshot-session-resolve",
+      "building": "cli",
+      "area": "commands",
+      "name": "resolveSnapshotSession",
+      "kind": "function",
+      "path": "src/commands/snapshot/index.ts",
+      "symbol": "resolveSnapshotSession",
+      "lines": "158-164",
+      "summary": "Resolves a local id, a hosted ses_ id or a bnd_ box id to the hosted Session id the snapshot routes take."
+    },
+    {
+      "id": "command-project-delete",
+      "building": "cli",
+      "area": "commands",
+      "name": "ProjectDelete.run",
+      "kind": "function",
+      "path": "src/commands/project/delete.ts",
+      "symbol": "ProjectDelete.run",
+      "lines": "36-79",
+      "summary": "Deletes a hosted project only after --yes or an interactive y; a non-terminal stream answers no, and a missing project id fails CONFIG_INVALID before any request."
+    },
+    {
+      "id": "command-preview-create",
+      "building": "cli",
+      "area": "commands",
+      "name": "PreviewCreate.run",
+      "kind": "function",
+      "path": "src/commands/preview/create.ts",
+      "symbol": "PreviewCreate.run",
+      "lines": "31-39",
+      "summary": "Hidden command: refuses locally with CAPABILITY_UNSUPPORTED because the hosted service does not serve previews yet, so nothing is sent."
+    },
+    {
+      "id": "command-wallet-get",
+      "building": "cli",
+      "area": "commands",
+      "name": "WalletGet.run",
+      "kind": "function",
+      "path": "src/commands/wallet/get.ts",
+      "symbol": "WalletGet.run",
+      "lines": "12-20",
+      "summary": "Hidden command: refuses locally with CAPABILITY_UNSUPPORTED because the hosted billing wallet is not served yet."
+    },
+    {
+      "id": "command-usage-list",
+      "building": "cli",
+      "area": "commands",
+      "name": "UsageList.run",
+      "kind": "function",
+      "path": "src/commands/usage/list.ts",
+      "symbol": "UsageList.run",
+      "lines": "17-25",
+      "summary": "Hidden command: refuses locally with CAPABILITY_UNSUPPORTED because hosted billing usage is not served yet."
+    },
+    {
+      "id": "hosted-feature-unavailable",
+      "building": "cli",
+      "area": "hosted-api",
+      "name": "hostedFeatureUnavailable",
+      "kind": "function",
+      "path": "src/hosted/unavailable.ts",
+      "symbol": "hostedFeatureUnavailable",
+      "lines": "10-16",
+      "summary": "The shared local refusal for a feature the CLI knows the shape of but the hosted service does not serve yet; it names the cause and sends nothing."
+    },
+    {
+      "id": "api-client-get-me",
+      "building": "cli",
+      "area": "hosted-api",
+      "name": "OcboxApiClient.getMe",
+      "kind": "function",
+      "path": "src/api/client/client.ts",
+      "symbol": "OcboxApiClient.getMe",
+      "lines": "161-181",
+      "summary": "GET /v1/me through the authenticated transport; the caller validates {actor:{userId,scopes,expiresAt?}} and a non-JSON body is judged by status only."
+    },
+    {
+      "id": "api-client-sizes",
+      "building": "cli",
+      "area": "hosted-api",
+      "name": "OcboxApiClient.listSizes",
+      "kind": "function",
+      "path": "src/api/client/client.ts",
+      "symbol": "OcboxApiClient.listSizes",
+      "lines": "133-153",
+      "summary": "GET /v1/sizes through the same authenticated transport and failure mapping as the generated client, because the pinned generated client predates the route."
+    },
+    {
+      "id": "api-client-gpu-check",
+      "building": "cli",
+      "area": "hosted-api",
+      "name": "OcboxApiClient.checkGpuSpec",
+      "kind": "function",
+      "path": "src/api/client/client.ts",
+      "symbol": "OcboxApiClient.checkGpuSpec",
+      "lines": "188-216",
+      "summary": "GET /v1/gpu-check with gpuType, gpuCount and optional lifetime/CPU/memory/disk query values; it reserves nothing and reads through the authenticated transport."
+    },
+    {
+      "id": "api-client-sessions",
+      "building": "cli",
+      "area": "hosted-api",
+      "name": "OcboxApiClient.listProjectSessions",
+      "kind": "function",
+      "path": "src/api/client/client.ts",
+      "symbol": "OcboxApiClient.listProjectSessions",
+      "lines": "223-251",
+      "summary": "GET /v1/projects/{id}/sessions with cursor, limit and the CLI's boolean includeDestroyed, through the authenticated transport."
+    },
+    {
+      "id": "api-client-snapshots",
+      "building": "cli",
+      "area": "hosted-api",
+      "name": "OcboxApiClient.createSnapshot",
+      "kind": "function",
+      "path": "src/api/client/client.ts",
+      "symbol": "OcboxApiClient.createSnapshot",
+      "lines": "258-287",
+      "summary": "POST /v1/sessions/{id}/snapshots with an idempotency key; the sibling list/restore/delete methods reach the other snapshot routes the generated client predates."
+    },
+    {
+      "id": "hosted-session-list",
+      "building": "cli",
+      "area": "hosted-api",
+      "name": "listSessions",
+      "kind": "function",
+      "path": "src/hosted/session.ts",
+      "symbol": "listSessions",
+      "lines": "51-74",
+      "summary": "One strict-schema page of hosted Sessions for a project; destroyed rows are opt-in and a newer server state string is shown as-is instead of failing the read."
+    },
+    {
+      "id": "hosted-session-get",
+      "building": "cli",
+      "area": "hosted-api",
+      "name": "getSession",
+      "kind": "function",
+      "path": "src/hosted/session.ts",
+      "symbol": "getSession",
+      "lines": "77-95",
+      "summary": "Reads one hosted Session with its primary binding and optional failure (reasonCode, nextStep, limit) and validates the strict public shape."
+    },
+    {
+      "id": "hosted-execution-get",
+      "building": "cli",
+      "area": "hosted-api",
+      "name": "getExecution",
+      "kind": "function",
+      "path": "src/hosted/execution.ts",
+      "symbol": "getExecution",
+      "lines": "77-119",
+      "summary": "Reads one hosted execution and, when it is terminal, its stored result, validating both public shapes."
+    },
+    {
+      "id": "hosted-execution-logs",
+      "building": "cli",
+      "area": "hosted-api",
+      "name": "getExecutionLogs",
+      "kind": "function",
+      "path": "src/hosted/execution.ts",
+      "symbol": "getExecutionLogs",
+      "lines": "125-148",
+      "summary": "Reads a terminal execution's stored result for ocbox logs; a pending or running execution is refused with its state."
+    },
+    {
+      "id": "hosted-gpu-check",
+      "building": "cli",
+      "area": "hosted-api",
+      "name": "checkGpu",
+      "kind": "function",
+      "path": "src/hosted/gpu.ts",
+      "symbol": "checkGpu",
+      "lines": "54-69",
+      "summary": "Validates the gpu-check answer (ok with a size and lifetime, or problems and plan alternatives) against its strict discriminated schema."
+    },
+    {
+      "id": "hosted-operation-get",
+      "building": "cli",
+      "area": "hosted-api",
+      "name": "getOperation",
+      "kind": "function",
+      "path": "src/hosted/operation.ts",
+      "symbol": "getOperation",
+      "lines": "14-32",
+      "summary": "Reads one durable hosted Operation and its stored failure; pending/running is in progress and every other state is terminal."
+    },
+    {
+      "id": "hosted-operation-cancel",
+      "building": "cli",
+      "area": "hosted-api",
+      "name": "cancelOperation",
+      "kind": "function",
+      "path": "src/hosted/operation.ts",
+      "symbol": "cancelOperation",
+      "lines": "35-55",
+      "summary": "Requests cancellation with an idempotency key and requires HTTP 202; the returned Operation is the durable answer and is not waited on."
+    },
+    {
+      "id": "cli-trace",
+      "building": "cli",
+      "area": "output",
+      "name": "trace / installHttpTrace",
+      "kind": "function",
+      "path": "src/cli/trace.ts",
+      "symbol": "installHttpTrace",
+      "lines": "230-274",
+      "summary": "OCBOX_TRACE=1 prints one timing line per startup phase and per API request, labelling any host outside the configured API origin as :external and never printing a URL or token."
+    },
+    {
+      "id": "install-http-trace",
+      "building": "cli",
+      "area": "output",
+      "name": "createTracer",
+      "kind": "function",
+      "path": "src/cli/trace.ts",
+      "symbol": "createTracer",
+      "lines": "203-205",
+      "summary": "Creates the process tracer only when OCBOX_TRACE=1; the default path never loads the tracing module."
+    },
+    {
+      "id": "command-snapshot-topic",
+      "building": "cli",
+      "area": "commands",
+      "name": "SnapshotTopic.run",
+      "kind": "function",
+      "path": "src/commands/snapshot/index.ts",
+      "symbol": "SnapshotTopic.run",
+      "lines": "46-48",
+      "summary": "Bare `ocbox snapshot` prints the save/list/restore/delete usage and the one resolver every subcommand shares."
+    },
+    {
+      "id": "warm-session-get",
+      "building": "cli",
+      "area": "execution",
+      "name": "WarmSessionServer.#get",
+      "kind": "function",
+      "path": "src/warm/daemon.ts",
+      "symbol": "WarmSessionServer.#get",
+      "lines": "402-418",
+      "summary": "Serves one cached Session when its 10-minute TTL has not passed, joins an in-flight read instead of starting a second one, otherwise reads the owned Session through the provider and remembers it."
+    },
+    {
+      "id": "warm-session-dispatch",
+      "building": "cli",
+      "area": "execution",
+      "name": "WarmSessionServer.#dispatch",
+      "kind": "function",
+      "path": "src/warm/daemon.ts",
+      "symbol": "WarmSessionServer.#dispatch",
+      "lines": "385-393",
+      "summary": "Answers the protocol version 1 operations: ping, remember (a Session observation supplied by the CLI) and get (a cached or freshly read owned Session)."
     }
   ],
   "journeys": [
@@ -4024,7 +4503,7 @@
           "connection": "cli-create-session"
         },
         {
-          "story": "Poll the operation with Retry-After and a default 5-minute deadline; terminal success is checked against the hosted Session before local state becomes active.",
+          "story": "Poll the operation with its server hint and a growing 125 ms–1 s healthy cadence inside a 5-minute deadline; terminal success is checked again against the hosted Session before local state becomes active.",
           "building": "cli",
           "code": [
             "provider-create",
@@ -4048,73 +4527,110 @@
     {
       "id": "cli-sync-push",
       "name": "Push local files to the box",
-      "summary": "Select CAS v2 for mapped sesdo_ Sessions or legacy hosted archive delivery; fake-provider push uses the separate local transfer journey.",
+      "summary": "Hosted push is content-addressed: the v3 check stops an unchanged tree, a small delta takes the fast apply, and a larger change falls back to the v2 plan/upload/apply cycle. Fake-provider push uses the separate local transfer journey.",
       "steps": [
         {
           "building": "cli",
           "code": [
             "sync-apply",
-            "cas-context",
+            "sync-command-context",
             "cas-mapping"
           ],
-          "story": "Select the transport through the persisted hosted Session mapping: sesdo_ follows the content-addressed resume journey; older hosted Sessions follow the bounded archive steps below, refusing files over 64 KiB."
+          "story": "Resolve the selected Session and take its sync lock (5 s wait, then OPERATION_CONFLICT). A hosted push requires the mapped hosted Session with a running primary binding; a missing mapping fails before any source work."
         },
         {
-          "story": "Legacy hosted push scans the folder, excluding sensitive/unsafe paths; refuses remote deletion, files over 64 KiB, more than 100 files or more than 512 KiB total.",
           "building": "cli",
           "code": [
-            "sync-hosted",
-            "scan-manifest"
-          ]
-        },
-        {
-          "story": "Encode and hash an archive capped at 1 MiB; list verified receipts to avoid replaying an obsolete snapshot after an A→B→A change.",
-          "building": "cli",
-          "code": [
-            "sync-archive",
-            "upload-source"
+            "scan-manifest",
+            "cas-blob-read"
           ],
-          "connection": "cli-list-manifests"
+          "story": "Scan the local tree in path order with the built-in exclusions and ignore chain, leaving out the CLI state subtree, and hash every file. Unsafe or colliding paths, more than 100000 entries, more than 1 GiB or a file over 256 MiB fail SYNC_TOO_LARGE or SYNC_CONFLICT with nothing transferred."
         },
         {
-          "story": "Create a `source manifest` with content and lineage-derived idempotency keys; the hosted Session must still accept source work.",
-          "building": "cli",
-          "code": "upload-source",
-          "connection": "cli-source-manifest"
-        },
-        {
-          "story": "Upload checksum-verified chunks, retrying a retryable failure at most 3 times; a 409 is accepted only when the returned chunk checksum matches.",
-          "building": "cli",
-          "code": "upload-source",
-          "connection": "cli-source-chunks",
+          "connection": "cli-cas-check",
           "repeat": true,
+          "code": [
+            "cas-push",
+            "cas-control"
+          ],
+          "story": "Send the v3 tree fingerprint and, when it fits, up to 1024 changed paths. An \"unchanged\" answer saves the baseline and returns with 0 uploads; a server without the route falls back to v2 with no error.",
           "on_failure": [
             {
-              "building": "cli",
-              "code": "upload-source",
-              "story": "A chunk with the wrong local SHA-256 or a conflicting server checksum fails SYNC_INTEGRITY; a retryable upload error is retried at most 3 times with the same idempotency key."
-            }
-          ]
-        },
-        {
-          "story": "Verify the complete source and poll a returned apply operation on a 1-second healthy interval within a default 5-minute deadline.",
-          "building": "cli",
-          "code": [
-            "upload-source",
-            "hosted-operations"
-          ],
-          "connection": "cli-verify-checksum",
-          "repeat": true,
-          "on_failure": [
-            {
-              "story": "Incomplete source or checksum mismatch returns a typed integrity failure. Success requires a matching manifest, checksum and chunk count.",
               "building": "cli",
               "code": [
-                "upload-source",
-                "hosted-operations"
-              ]
+                "sync-both-changed",
+                "cas-refusal"
+              ],
+              "story": "A path the box edited that this push also changed makes the push fail with SYNC_CONFLICT before any upload: the message names the count, the paths and the next step, and the box copy is never overwritten."
             }
           ]
+        },
+        {
+          "connection": "cli-cas-check",
+          "repeat": true,
+          "code": [
+            "sync-fast-apply",
+            "cas-upload-target"
+          ],
+          "story": "When at most 512 entries, 1024 deleted paths and 4096 blobs fit one request under 512 KiB, send only the delta, upload the missing blobs through opaque PUT capabilities (4 workers, 120 s each, 3 attempts after 1 s/2 s) and replay the same key until the receipt is \"applied\" within 15 minutes.",
+          "on_failure": [
+            {
+              "building": "cli",
+              "code": "sync-fast-apply",
+              "story": "A \"changed\" receipt means nothing was applied: the refusal names the edited count and the next step (ocbox sync diff, then sync pull), and a manifest_invalid answer falls back to the v2 cycle."
+            }
+          ]
+        },
+        {
+          "building": "cli",
+          "code": [
+            "cas-build",
+            "cas-pack"
+          ],
+          "story": "A larger change falls back to v2: reuse cached slices whose bytes still hash to their names, pack dirty small files into 8 MiB bundles or large files into 16 MiB parts, and build pages of at most 512 entries/512 KiB. A local deletion needs --delete plus confirmation or --yes before the plan is sent."
+        },
+        {
+          "connection": "cli-cas-plan",
+          "repeat": true,
+          "code": [
+            "cas-transfer",
+            "cas-control"
+          ],
+          "story": "Send each canonical page with a stable idempotency key; every missing blob is checked against the page that declared it and against an uncredentialed https capability before its PUT.",
+          "on_failure": [
+            {
+              "building": "cli",
+              "code": "cas-refusal",
+              "story": "A control refusal maps to a closed public code (409/410/422 end the plan, 429 is PROVIDER_RATE_LIMIT, 404 is CAPABILITY_UNSUPPORTED) and a retryable one gets 3 attempts at 1 s/2 s; the pending identity is cleared so a rerun builds a fresh plan."
+            }
+          ]
+        },
+        {
+          "connection": "cli-cas-apply",
+          "repeat": true,
+          "code": [
+            "cas-transfer",
+            "cas-state-read"
+          ],
+          "story": "Replay the same apply key at 1 s intervals and check the 15-minute loop deadline before each call; only a receipt with the matching planId and state \"succeeded\" finishes the push.",
+          "on_failure": [
+            {
+              "building": "cli",
+              "code": [
+                "cas-transfer"
+              ],
+              "story": "A failed receipt becomes its mapped typed error; an elapsed deadline is OPERATION_TIMEOUT with the pending pages kept for a rerun within 45 minutes."
+            }
+          ]
+        },
+        {
+          "building": "cli",
+          "code": [
+            "cas-state-write",
+            "sync-hosted-baseline-save",
+            "command-sync-push"
+          ],
+          "story": "Atomically save the success metadata, clear the pending identity and persist this root's verified baseline; JSONL emits sync.progress phase counts then sync.pushed, and human output adds the left-out caches, .env count and install command."
         }
       ]
     },
@@ -4151,7 +4667,7 @@
           "building": "cli",
           "code": [
             "provider-execute",
-            "exec-command-result",
+            "exec-runner",
             "exec-safe-error"
           ],
           "connection": "cli-execution-result",
@@ -4252,6 +4768,14 @@
               "code": "hosted-mutate"
             }
           ]
+        },
+        {
+          "building": "cli",
+          "code": [
+            "lifecycle-service",
+            "lifecycle-create-left-nothing-behind"
+          ],
+          "story": "A Session with no hosted mapping is removed locally in one step (no API call) and the result says so; a Session already in state destroyed returns its kept history unchanged."
         }
       ]
     },
@@ -4291,7 +4815,7 @@
       "summary": "Report whether the CLI is logged in, from local metadata and the protected credential only; --verify additionally asks the API.",
       "steps": [
         {
-          "story": "A plain local login, or no login at all, is answered without loading oclif: the fast entry reads auth.json and the protected credential file and prints the same line and envelope.",
+          "story": "A plain local login, or no login at all, is answered without loading oclif: the fast entry reads auth.json and the protected credential file and prints the same line and envelope. Anything else (--verify, an expired token, an unknown flag) returns undefined and the real command runs.",
           "building": "cli",
           "code": [
             "fast-auth-status"
@@ -4557,19 +5081,18 @@
     {
       "id": "cli-sync-diff",
       "name": "Inspect source differences",
-      "summary": "ocbox sync diff shows what a push or pull would change, without writing anything (fake provider only).",
+      "summary": "ocbox sync diff prints what a push or pull would change without writing anything: on a hosted box it compares local files with a fresh box snapshot, and on the fake provider it plans three ways against the last verified baseline.",
       "steps": [
         {
-          "story": "diff resolves the selected Session, the local folder and the remote workspace. For the hosted ocbox provider it stops with CAPABILITY_UNSUPPORTED \"sync diff is not supported for hosted sandboxes yet\".",
           "building": "cli",
           "code": [
             "command-sync-diff",
             "sync-command-context",
-            "sync-diff"
-          ]
+            "cas-hosted-diff"
+          ],
+          "story": "Resolve the selected Session, the local folder (default: the current directory) and the remote workspace. A hosted box reads a fresh snapshot (15-minute deadline) and compares it with the local scan; the fake provider takes the local three-way plan path below."
         },
         {
-          "story": "It refuses while a transfer journal or pending baseline needs recovery, then scans both sides: built-in exclusions first, then .gitignore, .opencloudboxignore and --exclude/--include. Paths that collide or are unsafe are reported as blocked.",
           "building": "cli",
           "code": [
             "sync-builtin-exclusions",
@@ -4577,15 +5100,17 @@
             "sync-ignore-parse",
             "sync-path-policy",
             "scan-manifest"
-          ]
+          ],
+          "story": "It refuses while a transfer journal or pending baseline needs recovery, then scans both sides with the built-in exclusions and the ignore chain; unsafe or colliding paths are reported as blocked, and on a hosted box a page failing its hash check is SYNC_INTEGRITY."
         },
         {
-          "story": "planSync compares local, remote and the last verified baseline into additions, modifications, deletions, renames and conflicts. With no baseline, files on both sides give a first-sync conflict. Nothing is written and the baseline state is unchanged.",
           "building": "cli",
           "code": [
             "sync-plan",
-            "sync-first-plan"
-          ]
+            "sync-first-plan",
+            "cas-hosted-diff"
+          ],
+          "story": "planSync compares local, remote and the last verified baseline into additions, modifications, deletions, renames and conflicts; with no baseline, files on both sides give a first-sync conflict (409). Nothing is written and the baseline stays unchanged."
         }
       ]
     },
@@ -4914,7 +5439,7 @@
     {
       "id": "public-api-calls",
       "name": "Embedded public API capabilities",
-      "summary": "Alternative public client/provider entry points, not one ordered request sequence. Normal CLI flows are separate; list/preview/operation-cancel ports are callable by embedding but have no CLI command.",
+      "summary": "Alternative public client/provider entry points, not one ordered request sequence. Normal CLI flows are separate; list/preview/operation-cancel ports are callable by embedding but have no CLI command, and previews, wallet and usage refuse locally.",
       "steps": [
         {
           "story": "Alternative project list: request one page with cursor/limit (1–100), require 200 and validate ProjectPageSchema. CLI project list and init use this dispatch.",
@@ -5064,33 +5589,6 @@
           "building": "cli",
           "code": "provider-revoke-preview",
           "connection": "api-delete-preview"
-        },
-        {
-          "story": "Legacy push lists receipt pages (limit 100, maximum 100 pages), rejects repeated cursors and uses the latest verified receipt to derive replay lineage.",
-          "building": "cli",
-          "code": "upload-source",
-          "connection": "cli-list-manifests",
-          "repeat": true
-        },
-        {
-          "story": "Legacy push announces content hash, total bytes, chunk count and an identity derived from source plus predecessor receipt; a verified matching receipt avoids repeat upload. Failed status becomes a typed error.",
-          "building": "cli",
-          "code": "upload-source",
-          "connection": "cli-source-manifest"
-        },
-        {
-          "story": "Legacy push checks each local chunk hash and uploads with stable keys; at most 3 retryable attempts, with 409 accepted only for a matching chunk checksum.",
-          "building": "cli",
-          "code": "upload-source",
-          "connection": "cli-source-chunks",
-          "repeat": true
-        },
-        {
-          "story": "Legacy verification may return an apply Operation: poll every 1 second when healthy, then re-verify matching manifest ID, checksum and chunk count before success.",
-          "building": "cli",
-          "code": "upload-source",
-          "connection": "cli-verify-checksum",
-          "repeat": true
         }
       ]
     },
@@ -5105,8 +5603,7 @@
           "code": [
             "command-agent-setup",
             "claude-version-probe",
-            "claude-version-gate",
-            "command-agent-setup"
+            "claude-version-gate"
           ],
           "connection": "cli-agent-settings"
         },
@@ -5212,7 +5709,7 @@
           "story": "The hook runs the normal `ocbox exec` flow with its output sent to stderr: the Session must be active with a running Sandbox. The 570 s remote deadline sits inside the 600 s hook timeout, leaving a 30 s margin for the decision.",
           "building": "cli",
           "code": [
-            "exec-command-result",
+            "exec-runner",
             "lifecycle-execution-target",
             "codex-hook-timeouts"
           ]
@@ -5238,18 +5735,18 @@
     {
       "id": "cli-sync-pull",
       "name": "Pull workspace changes to the local folder",
-      "summary": "ocbox sync pull applies Session-workspace-only changes to the local folder (fake provider only), with a transfer journal and a verified baseline.",
+      "summary": "ocbox sync pull applies remote changes to the local folder: on a hosted box it downloads the files the box changed since this root's verified baseline, and on the fake provider it swaps in a journalled local transfer.",
       "steps": [
         {
-          "story": "The command resolves the selected Session, the local folder (default: current directory) and the remote workspace under the state directory. For the hosted ocbox provider pull is refused with CAPABILITY_UNSUPPORTED before any scan.",
           "building": "cli",
           "code": [
             "command-sync-pull",
-            "sync-command-context"
-          ]
+            "sync-command-context",
+            "sync-apply"
+          ],
+          "story": "The command resolves the selected Session, the local folder (default: the current directory) and the remote workspace. A hosted pull takes the snapshot/pull route and requires an existing local target directory; --remote-dir is CAPABILITY_UNSUPPORTED for it."
         },
         {
-          "story": "Under a per-Session lock (5 s wait, then OPERATION_CONFLICT) it refuses an unresolved transfer journal, scans both sides with the built-in exclusions plus .gitignore, .opencloudboxignore and flags, and plans against the last verified baseline. A conflict stops the pull.",
           "building": "cli",
           "code": [
             "sync-apply",
@@ -5257,35 +5754,27 @@
             "sync-builtin-exclusions",
             "sync-ignore-order",
             "sync-plan"
-          ]
+          ],
+          "story": "Under a per-Session lock (5 s wait, then OPERATION_CONFLICT) it refuses an unresolved transfer journal and scans both sides with the built-in exclusions plus .gitignore, .opencloudboxignore and flags, then plans against the last verified baseline; a conflict returns 409."
         },
         {
-          "story": "Deletions need --delete plus --yes or a typed y (a terminal without --json/--jsonl). The intent is saved as pending-baseline.json before the local folder changes; excluded local files (secrets, caches) are carried over so a pull never deletes them.",
           "building": "cli",
           "code": [
             "sync-deletion-confirm",
             "sync-baseline-store",
-            "sync-baseline"
-          ]
+            "sync-baseline",
+            "cas-pull-conflict"
+          ],
+          "story": "Deletions need --delete plus --yes or a typed y (not --json/--jsonl). The intent is saved as pending-baseline.json before the folder changes, and excluded local files are carried over so a pull never deletes them. A hosted conflict names each path and offers --keep-local or --overwrite-local."
         },
         {
-          "story": "Entries are copied from an archive into a prepared folder and swapped in with a journal (target-moving, target-moved, committed). The pending baseline is promoted only after the commit; if the copy or the swap fails it is rolled back and the old baseline stays.",
           "building": "cli",
           "code": [
             "sync-archive",
             "sync-transaction-commit",
             "sync-transfer-port"
           ],
-          "on_failure": [
-            {
-              "story": "A crash leaves a journal. The next sync refuses with RECOVERY_REQUIRED until `ocbox sync recover` restores the original target and reconciles the pending baseline.",
-              "building": "cli",
-              "code": [
-                "sync-recover",
-                "sync-reconcile-pending"
-              ]
-            }
-          ]
+          "story": "The fake provider copies entries from an archive into a prepared folder and swaps it in with a journal (target-moving, target-moved, committed); the baseline is promoted only after the commit, and a failed copy or swap is rolled back with the old baseline kept."
         }
       ]
     },
@@ -5527,7 +6016,7 @@
           "building": "cli",
           "code": [
             "exec-exit-codes",
-            "exec-command-result"
+            "exec-runner"
           ]
         }
       ]
@@ -5570,7 +6059,7 @@
       "summary": "Without a login, ocbox init selects the fake provider, which keeps sandboxes in a local file and runs commands as host processes for validation.",
       "steps": [
         {
-          "story": "`ocbox init` without a login writes the starter opencloudbox.toml (provider fake: 1 CPU, 2 GiB memory, 10 GiB disk, idle timeout 15 min, maximum runtime 2 h) with mode 0600, creating it exclusively; an existing file is only edited to add flags. After login it defaults to the hosted provider.",
+          "story": "`ocbox init` without a login writes the starter opencloudbox.toml (provider fake: 1 CPU, 2 GiB memory, 10 GiB disk, open egress, image fake-node-24) with mode 0600, creating it exclusively; an existing file is only edited to add flags. After login it defaults to the hosted provider.",
           "building": "cli",
           "code": [
             "command-init",
@@ -5650,16 +6139,16 @@
     {
       "id": "cli-cas-sync",
       "name": "Push content-addressed source with resume",
-      "summary": "Mapped sesdo_ Sessions use paged source plans, bounded capability uploads and terminal apply receipts; unsigned local checkpoints support retries.",
+      "summary": "Hosted pushes bigger than one v3 delta use paged source plans, bounded capability uploads and terminal apply receipts; unsigned local checkpoints support retries.",
       "steps": [
         {
           "building": "cli",
           "code": [
             "sync-push-command",
-            "cas-context",
+            "sync-command-context",
             "cas-mapping"
           ],
-          "story": "Resolve the owned running hosted Session. sesdo_ selects v2; older hosted Sessions keep the legacy push journey. Missing or foreign mappings fail before source upload."
+          "story": "Resolve the owned running hosted Session through its login-scoped mapping: a missing, foreign or stale mapping, or a primary binding that is not running, fails INVALID_STATE before any source is read."
         },
         {
           "building": "cli",
@@ -5678,7 +6167,7 @@
             "cas-pack",
             "cas-blob-read"
           ],
-          "story": "Validate unsigned pages and cached bytes. Reuse unchanged slices, otherwise pack 8 MiB bundles or 16 MiB parts; previous state with at most 512 dirty files selects standalone small blobs. Pages are capped at 512 entries/512 KiB."
+          "story": "Validate unsigned pages and cached bytes. Reuse unchanged slices, otherwise pack 8 MiB bundles or 16 MiB parts; previous state with at most 512 dirty files selects standalone small blobs. Pages are capped at 512 entries/512 KiB and 4096 blobs."
         },
         {
           "building": "cli",
@@ -5700,7 +6189,7 @@
         },
         {
           "building": "cli",
-          "connection": "cli-cas-upload",
+          "connection": "cli-cas-upload-target",
           "code": [
             "cas-transfer",
             "cas-blob-read",
@@ -5754,7 +6243,7 @@
     {
       "id": "cli-local-sync-push",
       "name": "Push into the fake Session workspace",
-      "summary": "Fake-provider push uses three-way planning, deletion approval and a journalled local directory swap; hosted pushes use the legacy or CAS journeys instead.",
+      "summary": "Fake-provider push uses three-way planning, deletion approval and a journalled local directory swap; hosted pushes use the content-addressed journey instead.",
       "steps": [
         {
           "building": "cli",
@@ -5816,7 +6305,7 @@
           "building": "cli",
           "code": [
             "sync-apply",
-            "cas-context",
+            "sync-command-context",
             "sync-lock"
           ]
         },
@@ -5916,16 +6405,16 @@
       "summary": "Every snapshot command resolves the box through the one Session resolver, then starts a durable snapshot Operation on the hosted routes and waits for it; delete and save learn the snapshot id from the box list.",
       "steps": [
         {
-          "story": "`ocbox snapshot save|list|restore|delete [<box>]` resolves <box> through the one resolver (local id, ses_ id, or bnd_ box id) and turns it into the hosted ses_ id the snapshot routes take; with no box it uses the selected Session.",
+          "story": "`ocbox snapshot save|list|restore|delete [<box>]` resolves <box> through the one resolver (local id, ses_ id, or bnd_ box id) to the hosted Session id the snapshot routes take; with no box it uses the selected Session.",
           "building": "cli",
           "code": [
             "command-snapshot-save",
-            "module-hosted-session-ref",
-            "lifecycle-resolve-session"
+            "snapshot-session-resolve",
+            "module-hosted-session-ref"
           ]
         },
         {
-          "story": "Save reads the box snapshot list, starts snapshot_create under an idempotency key and waits; it then re-reads the list and prints the id that appeared, or says the id could not be determined. --json carries snapshotId.",
+          "story": "Save reads the box snapshot list before the create and after the wait, starts the snapshot operation under an idempotency key and polls it until terminal (250 ms growing to 1 s, 5-minute deadline); it prints the one new id, or says why it is undetermined (null snapshotId).",
           "building": "cli",
           "code": [
             "command-snapshot-save",
@@ -5959,6 +6448,119 @@
           ]
         }
       ]
+    },
+    {
+      "id": "cli-update",
+      "name": "Update the ocbox CLI",
+      "summary": "ocbox update resolves the latest release, verifies the checksum and swaps a global npm install; --check only reports, and an empty release channel names npm as the way to install.",
+      "steps": [
+        {
+          "building": "cli",
+          "code": [
+            "command-update",
+            "release-update-flow",
+            "release-source"
+          ],
+          "story": "OCBOX_VERSION pins a version exactly; otherwise a local release directory must hold one ocbox-*.tgz, a mirror is read from its LATEST file, and the default release API answers tag_name. A 404 is \"no ocbox release is published yet\" with `npm i -g opencloudbox` as the next step."
+        },
+        {
+          "building": "cli",
+          "code": [
+            "release-checksum",
+            "release-install"
+          ],
+          "story": "Download ocbox-<version>.tgz and SHA256SUMS (5-minute timeout each), verify the tarball SHA-256 before npm reads it, npm install into a temporary prefix (5-minute limit), check the staged version (30 s), then swap by rename with a backup. A checkout or pnpm store is refused."
+        },
+        {
+          "building": "cli",
+          "code": "release-update-flow",
+          "story": "If the latest version equals the current one, or is older without an explicit OCBOX_VERSION pin, nothing is installed and exit code 0 reports the current version; --check stops after the comparison in every case."
+        }
+      ]
+    },
+    {
+      "id": "cli-inspect-runs",
+      "name": "Inspect a hosted run",
+      "summary": "ocbox execution get, ocbox logs and ocbox operation get/cancel read back what exec and the lifecycle commands started, without a selected Session.",
+      "steps": [
+        {
+          "building": "cli",
+          "code": [
+            "command-execution-get",
+            "hosted-execution-get"
+          ],
+          "story": "execution get reads one hosted execution and its stored result when terminal; a running execution is reported by state, not as an error."
+        },
+        {
+          "building": "cli",
+          "code": [
+            "command-logs",
+            "hosted-execution-logs"
+          ],
+          "story": "logs re-reads a finished execution's stored stdout and stderr and writes them unchanged; a pending or running execution is refused with its state, and --json/--jsonl carry the same base64 stream shape as exec."
+        },
+        {
+          "building": "cli",
+          "code": [
+            "command-operation-get",
+            "hosted-operation-get"
+          ],
+          "story": "operation get prints a durable Operation's state, kind, progress and stored failure reason; pending and running mean the work is still in progress."
+        },
+        {
+          "connection": "api-cancel-operation",
+          "repeat": true,
+          "code": [
+            "command-operation-cancel",
+            "hosted-operation-cancel"
+          ],
+          "story": "operation cancel posts one idempotency key and requires HTTP 202; a retryable refusal is retried inside a 5-minute deadline, a non-cancellable state fails fast as INVALID_STATE, and no command waits for the terminal state.",
+          "on_failure": [
+            {
+              "building": "cli",
+              "code": "hosted-operation-cancel",
+              "story": "A non-cancellable Operation fails immediately as INVALID_STATE; an elapsed 5-minute deadline is OPERATION_TIMEOUT, and neither claims the work stopped."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "cli-hidden-capabilities",
+      "name": "Run a command the hosted service does not serve yet",
+      "summary": "ocbox preview create, ocbox wallet get and ocbox usage list are hidden commands that refuse locally with CAPABILITY_UNSUPPORTED, because the hosted service does not serve those routes.",
+      "steps": [
+        {
+          "building": "cli",
+          "code": [
+            "command-preview-create",
+            "command-wallet-get",
+            "command-usage-list",
+            "hosted-feature-unavailable"
+          ],
+          "story": "Each hidden command validates its flags (a preview port 1–65535, a 60–86400 s TTL) and then throws CAPABILITY_UNSUPPORTED before any request, so nothing is sent and no Session is touched."
+        }
+      ]
+    },
+    {
+      "id": "cli-versions",
+      "name": "Check the CLI against the hosted minimum version",
+      "summary": "Every networked command races one bounded meta request; only a well-formed answer naming an older CLI prints a notice, and help, --version and the explicit opt-out skip it.",
+      "steps": [
+        {
+          "building": "cli",
+          "code": [
+            "version-gate-startup",
+            "version-gate-cache"
+          ],
+          "story": "The check starts beside the command and is cached in version-gate.json; help, --version and OCBOX_DISABLE_VERSION_GATE=1 skip it, and the process only waits for the answer once the command has finished."
+        },
+        {
+          "building": "cli",
+          "code": "version-gate",
+          "story": "GET /v1/meta has its own 500 ms timeout; a status, a missing field or a timeout leaves the gate open, while a minimum version above the running CLI prints one line naming `ocbox update`."
+        }
+      ]
     }
   ],
   "guides": [
@@ -5972,44 +6574,12 @@
       "journeys": [
         "cli-login",
         "cli-start-box",
-        "cli-sync-push",
         "cli-exec",
-        "agent-routed-command",
-        "cli-destroy",
-        "cli-token-refresh",
-        "cli-auth-status",
-        "cli-auth-logout",
-        "cli-resume",
-        "cli-pause",
-        "cli-stop",
-        "cli-status",
-        "cli-list",
-        "cli-use",
-        "cli-sync-diff",
-        "cli-sync-recover",
-        "cli-cancel",
-        "agent-setup",
-        "agent-doctor",
-        "agent-remove",
-        "project-metadata",
-        "environment-metadata",
-        "cli-init",
-        "public-api-calls",
-        "agent-claude-code-setup",
-        "agent-codex-setup",
-        "agent-codex-routed-command",
-        "cli-sync-pull",
-        "cli-config-load",
-        "cli-providers",
-        "credential-protect",
-        "local-state-update",
-        "operation-resume",
-        "cli-exec-output",
-        "error-redaction",
-        "fake-provider-lifecycle",
-        "cli-start-denied",
-        "cli-cas-sync",
-        "cli-local-sync-push"
+        "cli-sync-push",
+        "cli-hosted-pull",
+        "cli-update",
+        "cli-versions",
+        "cli-inspect-runs"
       ]
     },
     {
@@ -6036,16 +6606,17 @@
       ],
       "journeys": [
         "cli-start-box",
+        "cli-start-denied",
+        "cli-exec",
+        "cli-cancel",
         "cli-resume",
         "cli-pause",
         "cli-stop",
         "cli-destroy",
-        "cli-exec",
-        "cli-cancel",
-        "cli-exec-output",
-        "cli-start-denied",
-        "operation-resume",
-        "cli-snapshots"
+        "cli-status",
+        "cli-use",
+        "cli-snapshots",
+        "operation-resume"
       ]
     },
     {
@@ -6058,12 +6629,12 @@
       ],
       "journeys": [
         "cli-sync-push",
-        "cli-sync-diff",
-        "cli-sync-recover",
-        "cli-sync-pull",
         "cli-cas-sync",
+        "cli-hosted-pull",
+        "cli-sync-diff",
         "cli-local-sync-push",
-        "cli-hosted-pull"
+        "cli-sync-pull",
+        "cli-sync-recover"
       ]
     },
     {
@@ -6074,12 +6645,12 @@
         "cli"
       ],
       "journeys": [
-        "agent-routed-command",
         "agent-setup",
-        "agent-doctor",
-        "agent-remove",
         "agent-claude-code-setup",
         "agent-codex-setup",
+        "agent-doctor",
+        "agent-remove",
+        "agent-routed-command",
         "agent-codex-routed-command"
       ]
     },
@@ -6091,13 +6662,10 @@
         "cli"
       ],
       "journeys": [
-        "cli-login",
-        "cli-use",
-        "cli-destroy",
-        "credential-protect",
         "local-state-update",
+        "credential-protect",
         "operation-resume",
-        "cli-cas-sync"
+        "cli-config-load"
       ]
     },
     {
@@ -6111,9 +6679,8 @@
         "project-metadata",
         "environment-metadata",
         "cli-init",
-        "cli-config-load",
-        "cli-providers",
-        "fake-provider-lifecycle"
+        "cli-inspect-runs",
+        "cli-hidden-capabilities"
       ]
     },
     {

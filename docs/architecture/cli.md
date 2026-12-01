@@ -2,25 +2,44 @@
 
 ## What it does
 
-The CLI is an application on the developer's machine. It authenticates, keeps a local project/Session selection, uploads source and runs commands through the public API. It also installs owned coding-agent hooks. It contains client orchestration, not the hosted service implementation.
+The CLI is an application on the developer's machine. It signs in to OpenCloudBox, keeps a local project/Session selection, pushes source and runs commands in a hosted box, and can install owned coding-agent hooks that route a shell command into the box. It contains client orchestration, not the service implementation. Its only network dependency for product work is the public OpenCloudBox API at the base URL it ships; it also reads its own npm release for updates.
 
-## Installing the CLI
+## Installing and updating the CLI
 
-`install.sh` and `install.ps1` install a published release into `~/.ocbox` (`%LOCALAPPDATA%\ocbox` on Windows). They resolve the version from `OCBOX_VERSION`, a local `OCBOX_RELEASE_BASE`, or the base's `LATEST` file (the GitHub release API is used only for the default base), then download `ocbox-<version>.tgz` and `SHA256SUMS` and refuse a checksum mismatch. `pnpm run pack:release` builds the CLI and writes that tarball, `SHA256SUMS` and `LATEST` under `dist/release`.
+`install.sh` and `install.ps1` install a published release into `~/.ocbox` (`%LOCALAPPDATA%\ocbox` on Windows). They resolve the version from `OCBOX_VERSION`, a local `OCBOX_RELEASE_BASE`, or the base's `LATEST` file (the release source is used only for the default base), then download `ocbox-<version>.tgz` and `SHA256SUMS` and refuse a checksum mismatch. `pnpm run pack:release` builds the CLI and writes that tarball, `SHA256SUMS` and `LATEST` under `dist/release`.
 
-Verified against ocbox-cli @ 23d094b
+`ocbox update` does the same from inside the installed CLI: it resolves the latest version, downloads the tarball and `SHA256SUMS` (5-minute timeout per request), verifies the SHA-256 before npm reads the tarball, installs into a temporary prefix beside the real one, verifies the staged version and that the command runs (30 s), then swaps the package directory by rename with a backup. Only a global npm layout is replaced: a checkout or a pnpm store is refused. `--check` reports the comparison without installing, and an empty release channel names `npm i -g opencloudbox` as the way to install. A pinned `OCBOX_VERSION` may move to an older version on purpose; without a pin an older release is never installed.
+
+## Entry and startup
+
+`src/index.ts` is the process entry for both binary names. It answers a bare invocation, `--help`, `--version` and the plain `auth status` from local files without loading @oclif/core, zod or the API client; everything else falls through to oclif, which owns flag parsing, help and exit codes. Every other invocation also starts one bounded `GET /v1/meta` (500 ms) beside the command to learn the minimum supported CLI version; only a well-formed answer naming an older CLI prints one stderr line, and help, `--version` and `OCBOX_DISABLE_VERSION_GATE=1` skip it. `OCBOX_TRACE=1` prints one timing line per startup phase and API request without printing URLs or tokens.
 
 ## Inside
 
-The map has one active application building with fourteen areas: commands, auth, lifecycle, execution, sync, agents, state, hosted API, provider contract, domain validation, project configuration, output, typed errors, and redaction with path safety. The old Local state building is deprecated and kept for its human notes. Coding agents remain an outside caller.
+One active application building (`cli`, `src/`) with fourteen areas. The old Local state building is deprecated and kept for its human notes; coding agents remain an outside caller.
 
-The command runtime builds a LifecycleService, an authenticated generated client and the selected provider. The registry wires the hosted ocbox provider and a fake provider used for local validation. Provider interfaces describe capabilities; having a method in an interface does not prove that staging supports it.
+- **Commands and configuration** (`src/commands/`): every `ocbox` command, the shared output/error boundary, project selection and runtime composition.
+- **Authentication** (`src/auth/`): browser PKCE login, credential-bound HTTP transport and serialized token rotation.
+- **Session lifecycle** (`src/lifecycle/`): local Session state, the one Session resolver and reconciliation with the hosted Session.
+- **Command execution** (`src/execution/`): the exec grammar, target validation, streaming, Ctrl-C and exit codes, plus the helper protocol for the fake provider.
+- **Source synchronization** (`src/sync/`): manifest scanning, the v3 check/fast apply, the paged v2 cycle, hosted snapshot/diff/pull and the local transfer journal.
+- **Coding-agent adapters** (`src/agents/`): owned settings, version gates, setup/doctor/remove plans and command hooks.
+- **Local state and credentials** (`src/state/`, `src/credentials/`, `src/platform/`): platform paths, file locks, atomic replace and protected credential files.
+- **Public API client** (`src/api/`, `src/providers/ocbox/`, `src/hosted/`, `src/metadata/`): the generated client, the handwritten boundary, the hosted provider, polling and hosted read helpers.
+- **Provider contract and fixtures** (`src/providers/contract/`, `src/providers/fake/`): the capability interface plus the contract and fake providers used for local validation.
+- **Domain and validation** (`src/domain/`): local specification, Session state, Operation transitions and branded identifiers.
+- **Project configuration** (`src/config/`): `opencloudbox.toml` schema, parsing, migration and value precedence.
+- **Output envelopes** (`src/output/`): one writer for human, JSON and JSON-lines output with redaction.
+- **Typed errors** (`src/errors/`): the public error catalogue with codes, retryability and redacted details.
+- **Redaction and path safety** (`src/security/`): secret and host-path redaction, sensitive-material scans and the symlink-escape path boundary.
 
-`init` checks a saved hosted project against the signed-in account before reporting the config as validated. A project the account cannot see fails with the reset step instead of letting `start` fail later. New hosted configs omit image, region and resource overrides so the server chooses its free default; the fake placeholders remain for the offline provider and its tests only.
+The command runtime builds a LifecycleService, an authenticated client and the selected provider. The registry wires the hosted ocbox provider and a fake provider used for local validation. Provider interfaces describe capabilities; having a method in an interface does not prove the service serves it. The hosted provider advertises streaming, cancellable execution, no memory pause and one Sandbox per Session, so `ocbox pause` refuses before sending anything.
+
+The CLI is a client, not a server: it registers no HTTP routes. Its request surface is the public OpenCloudBox API, reached through a generated client built from the vendored `openapi/openapi.yaml` plus a small handwritten boundary for routes the pinned generated client predates (sizes, `/v1/me`, the GPU check, project sessions, snapshots). Every request goes through one authenticated transport that attaches the bearer only to the configured API origin and deployment subpath, never follows redirects, and maps failures to the typed error catalogue.
 
 ## Warm session cache
 
-`ocbox exec` may start one optional local daemon on first use. On Unix it listens on an owner-only socket in the user's runtime directory; on Windows it listens on a named pipe whose name includes 128 random bits and publishes that pipe name plus a random connection secret in an owner-only file under the per-user state directory. The first client message must carry that secret; a missing or wrong secret closes the connection without a reply, so the command falls back to the direct API path. It keeps one owned hosted Session observation and its authenticated API client warm, and exits after an idle timeout. The first command reads the Session once; a later command reuses the observation, so it makes no extra box read. If the socket is absent, stale, or slow, or `OCBOX_WARM=0` is set, the command falls back to the direct API path. A cached observation is advisory: the execution start remains authoritative for a state change the daemon has not seen. The daemon never writes session state or credentials to disk. `scripts/measure-cli-latency.mjs` runs the same command repeatedly and reports p50/p95 of CLI wall time minus the product's recorded execution window.
+`ocbox exec` may start one optional local daemon on first use. On Unix it listens on an owner-only socket in the user's runtime directory; on Windows it listens on a named pipe whose name includes 128 random bits and publishes that pipe name plus a random connection secret in an owner-only file under the per-user state directory. The first client message must carry that secret; a missing or wrong secret closes the connection without a reply, so the command falls back to the direct API path. It keeps one owned hosted Session observation and its authenticated client warm, and exits after a 10-minute idle period. The first command reads the Session once; a later command reuses the observation. If the socket is absent, stale, or slow (200 ms connect, 2 s request), or `OCBOX_WARM=0` is set, the command falls back to the direct API path. A cached observation is advisory: the execution start remains authoritative for a state change the daemon has not seen. The daemon never writes session state or credentials to disk.
 
 ## Data it keeps
 
@@ -32,68 +51,22 @@ Login establishes an issuer/client/audience-bound credential generation. A selec
 
 ## Limits and config
 
-The vendored OpenAPI file and generated client define the server contract; provenance and api:check detect drift. Runtime configuration selects API base, hosted project, state directory and resource request. Source push uses v2 for mapped `sesdo_` Sessions: hash/bundle/page, up to four concurrent capability PUTs, then apply polling with unsigned local resume state. Legacy Sessions retain archive upload. Caps and refusals are detailed in Source and sync. The shared map engine has no vendor catalogue; repository-owned dependency declarations classify all imported packages.
+The vendored OpenAPI file and generated client define the server contract; provenance and `api:check` detect drift. Runtime configuration selects API base, hosted project, state directory and resource request. Source push uses the v3 check and fast apply for a small delta and the paged v2 cycle otherwise, including its fallback when the server lacks the newer routes. Caps and refusals are detailed in Source and sync. The shared map engine has no vendor catalogue; repository-owned dependency declarations classify every imported package.
 
 ## When it fails
 
-Invalid configuration, unsupported capabilities, stale credentials, an absent Session and incomplete remote work have distinct typed errors. General command envelopes are redacted. Exec separately streams command bytes, or base64 in JSON/JSONL, and includes only curated error details. The public repo explains what its client sends and observes; the private repo explains how the server performs that work.
+Invalid configuration, unsupported capabilities, stale credentials, an absent Session and incomplete remote work have distinct typed errors. General command envelopes are redacted. Exec separately streams command bytes, or base64 in JSON/JSONL, and includes only curated error details. A hidden command for a feature the service does not serve yet (`preview create`, `wallet get`, `usage list`) refuses locally with `CAPABILITY_UNSUPPORTED` and sends nothing. The public repo explains what its client sends and observes; the service implementation is not described here.
 
-Opaque source upload endpoints are an outside building: their capability URLs prove a direct PUT path, without identifying infrastructure or another repository's implementation.
+Opaque source upload and download endpoints are an outside building: their capability URLs prove a direct PUT/GET path, without identifying infrastructure.
 
 `ocbox logs <execution-id>` re-reads a terminal execution's stored result and writes stdout and stderr to the terminal unchanged, so an agent that lost the live stream still sees the run's output. Human output bypasses the general redactor like `ocbox exec`. `--json`/`--jsonl` carry each stream in the same base64 shape `exec --json` uses (`encoding`, `data`, `retainedBytes`, `totalBytes`, `truncated`); only secret-shaped values inside the decoded stream are redacted, not the whole stream. A pending or running execution is refused with its state.
 
-Verified against ocbox-cli @ 758212a plus the logs command.
-
 ## Read and play
 
-Start with Sign in from the CLI, Start a box from the CLI, Push local files to the box and Run a command from the CLI. Public API connection IDs bridge these client stories to server journeys in Notion. This guide describes source behavior at the commit below; it is not a new live product acceptance report.
-
-Execution failures after an accepted start use the same safe typed code/message as failures before start. Human output prints the safe message; JSON and JSONL include the existing optional error detail. Infrastructure failure still exits 125 and remains distinct from a command whose own exit code is 125. Unknown error causes keep the generic envelope and are not serialized. This also applies to errors while collecting events or reading a final result; the event collector still has a separate best-effort tail drain after fallback, which can complete without recovering every output event.
+Start with Sign in from the CLI, Start a box from the CLI, Push local files to the box and Run a command from the CLI. Public API connection IDs bridge these client stories to server journeys. This guide describes source behavior at the commit below; it is not a live product acceptance report.
 
 ## Code evidence
 
-Composition and entry points: `src/cli/runtime.ts:117–280`, `src/commands/exec.ts:59–71`, `src/execution/service.ts:58–214`, `src/execution/command-runner.ts:118–230`, `src/providers/ocbox/provider.ts:427–470,507–616,1096–1223`.
+Entry and startup: `src/index.ts:1–156`, `src/cli/fast-help.ts:243–346`, `src/cli/fast-auth-status.ts:303–392`, `src/version/startup.ts:62–71`, `src/version/gate.ts:71–124,194–251`, `src/cli/trace.ts:230–274`. Composition: `src/cli/runtime.ts:172–301`, `src/commands/exec.ts:169–218`. Update: `src/release/update.ts:52–123`, `src/release/release.ts:86–213`, `src/release/install.ts:153–176`. Warm session cache: `src/warm/client.ts:105–325`, `src/warm/daemon.ts:93–434`. Client boundary: `src/api/client/client.ts:98–439`, `src/auth/authenticated-client.ts:230–288`, `src/api/client/errors.ts:258–425`.
 
-Warm session cache: `src/warm/paths.ts`, `src/warm/protocol.ts`, `src/warm/daemon.ts`, `src/warm/daemon-main.ts`, `src/warm/client.ts`; measurement: `scripts/measure-cli-latency.mjs`.
-
-Verified against ocbox-cli @ 06da359
-
-Sign-in errors map closed public server reasons to static text and retain the server reference. The five-minute loopback deadline reports when the browser never returned. Local status errors distinguish missing metadata, unreadable state and mismatched identity/generation; the fix is logout then login using the same state directory. Logout returns revocationReason, including missing/unreadable state and invalid endpoint cases. The auth command boundary stores the last 100 failure references (at most seven days) in auth-failures.json through the atomic store; it stores no error text or sign-in material. Look up a local reference in that file; server references belong to the public API support flow.
-
-Verified against ocbox-cli @ cd231a4 plus auth failure reporting changes.
-
-`init` verifies a saved hosted project against the signed-in account, and hosted configs omit the offline image/region placeholders so status shows the server's observed default.
-
-Verified against ocbox-cli @ 872e6f2 plus the init project-check and hosted-default changes.
-
-On Windows, the warm daemon's random pipe name and per-user connection-secret file replace the Unix owner-only directory and socket checks; Unix behavior is unchanged.
-
-Verified against ocbox-cli @ 9523af1 plus the Windows named-pipe handshake.
-
-`logs --json`/`--jsonl` carry stored stdout and stderr as base64 streams in the `exec --json` shape; the redactor decodes them and removes only secret-shaped values, leaving the rest of the run's output readable.
-
-Verified against ocbox-cli @ 3f83349 plus the K5-4 logs change.
-
-`ocbox gpu check` exits 0 when the box can be created now and 1 when it cannot; the read itself still succeeds and the answer is printed in both cases.
-
-Verified against ocbox-cli @ 00aed4b plus the K5-P1 gpu exit code.
-
-`ocbox execution get` points human readers at `ocbox logs <execution-id>` when the result produced output, because its own envelope redacts command output.
-
-Verified against ocbox-cli @ 00aed4b plus the K5-P1 execution-get pointer.
-
-Every Session-taking command resolves its selector through one lifecycle resolver (local UUID/ULID, hosted `ses_` id, or hosted `bnd_` box id); a definite create refusal deletes the local Session only when the server proves it holds none; `ls --json` prints the hosted operation id as `operation` and the local one as `localOperationId`; and snapshot delete confirms and checks the id while snapshot save prints the new snapshot id.
-
-Verified against ocbox-cli @ 85fcf0b plus the K5-P2 session-state, refusal, operation-id, snapshot and selection changes.
-
-## Fast entry and local status
-
-A zero-framework fast path answers the most frequent invocations before `@oclif/core`, `zod` or the API client load. `--version`, a bare `ocbox`, a bare `--help` and `auth status` are rendered from local files: the committed `oclif.manifest.json`, `package.json`, `auth.json` and the protected credential. Help matches oclif byte for byte (summary, VERSION, USAGE, TOPICS, COMMANDS at the terminal width, colour only on a TTY), and `auth status` prints the same line and JSON envelope through the command's own writer. Every other invocation falls through to oclif, which alone parses flags, reports errors and sets exit codes; so does any state the fast path will not interpret — stale or mismatched metadata, an expired token that needs a refresh, an unreadable credential, `--verify` — and a missing manifest.
-
-`auth status` is local by default and makes no network call; it grants no server access, so every real API call is still checked by the hosted service. `--verify` asks `GET /v1/me` and uses the actor's `expiresAt` when the server names one.
-
-The startup version gate runs beside the command rather than before it: it is one bounded request whose answer only ever produces a stderr notice, so it never delays a command, and its abort runs when the command finishes. A slow or failed answer leaves the gate open, as before.
-
-Operation polling starts fast on a clean answer — a create used to poll about 63 times at a fixed interval — and grows by 1.6× to a 1-second ceiling; a server `pollAfterMilliseconds` hint or `Retry-After` wins over that cadence, and the total-wait deadline is unchanged.
-
-Verified against ocbox-cli @ 8d78bb8 plus the S12 1C fast-entry, local-status, poll backoff and parallel-gate changes.
+Verified against yamedoff/ocbox-cli @ cc1dace17f122022f48ff912edbbc2ae5e8305ab
