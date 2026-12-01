@@ -2,7 +2,7 @@
 
 ## What it does
 
-AuthSessionService implements browser authorization-code login with S256 PKCE. CliOAuthClient exchanges and rotates credentials; HostedTokenManager coordinates credential generations. AuthenticatedHttpClient attaches bearer material only to the configured API origin and deployment subpath. `GET /v1/auth/me` names the token's subject, audience, scopes and real expiry; `auth status` prefers that expiry over the local cache, and local Session state is keyed by the subject.
+AuthSessionService implements browser authorization-code login with S256 PKCE. CliOAuthClient exchanges and rotates credentials; HostedTokenManager coordinates credential generations. AuthenticatedHttpClient attaches bearer material only to the configured API origin and deployment subpath. `GET /v1/me` answers `{actor: {userId, …}}`; `actor.userId` is the subject, and `auth status` uses the actor's `expiresAt` for expiry when the server sends one, falling back to the local `expires_in` derivation. Local Session state is keyed by the subject.
 
 ## Inside
 
@@ -12,15 +12,15 @@ createSessionGate uses auth.state.lock across processes. Login holds it for the 
 
 ## Data it keeps
 
-CredentialStore holds token pairs. auth.json holds the credential reference, issuer, client, audience, scopes and expiry, never the token pair. Once read, the `/auth/me` subject is also cached there so later commands can select the account directory without another network call; a new login writes metadata without a subject, so a different account cannot inherit the previous one. The default runtime supplies an unavailable OS-adapter port and selects ProtectedFileCredentialStore; the interface supports a real OS adapter if one is wired. An available adapter failure never silently downgrades to a file.
+CredentialStore holds token pairs. auth.json holds the credential reference, issuer, client, scopes and expiry, never the token pair. Once read, the `/v1/me` subject is also cached there so later commands can select the account directory without another network call; a new login writes metadata without a subject, so a different account cannot inherit the previous one. The default runtime supplies an unavailable OS-adapter port and selects ProtectedFileCredentialStore; the interface supports a real OS adapter if one is wired. An available adapter failure never silently downgrades to a file.
 
 ## States
 
-Signed out → browser authorization pending → validated credential generation → rotated generation or signed out. Status checks both stores and asks `/auth/me` for the live expiry; when that call is unavailable it keeps the stored facts. Logout attempts server revocation and still clears local material if that network call fails; local cleanup failure remains an error.
+Signed out → browser authorization pending → validated credential generation → rotated generation or signed out. Status checks both stores and asks `/v1/me` for the live expiry; when that call is unavailable it keeps the stored facts. Logout revokes the refresh token and the access token as two best-effort calls and still clears local material if either call fails; local cleanup failure remains an error.
 
 ## Limits and config
 
-Source defaults: client ocb_cli, audience cli, scopes source:read/product:read/product:edit/product:run; callback /callback on loopback. Login deadline 5 minutes, HTTP deadline 30 seconds, proactive refresh skew 30 seconds. OAuth response reads are bounded at 64 KiB. HTTP redirects are disabled; cleartext transport is limited to loopback.
+Source defaults: client ocb_cli; requested scopes source:read/product:read/product:edit/product:run/offline_access (the last is not required of a credential); callback /callback on loopback. Token, refresh and revoke are RFC 6749 form posts to `/v1/auth/oauth2/{token,revoke}`; the token answer is snake_case and `refresh_token` is optional. Login deadline 5 minutes, HTTP deadline 30 seconds, proactive refresh skew 30 seconds. OAuth response reads are bounded at 64 KiB. HTTP redirects are disabled; cleartext transport is limited to loopback.
 
 ## When it fails
 
@@ -42,7 +42,7 @@ A sign-in started from another site has a distinct public reason and asks the us
 
 Verified against ocbox-cli @ 59510fc plus the public reason addition.
 
-Status reads the token's live expiry from `/auth/me`, and lifecycle state is selected by the cached subject. A new login clears the cached subject so a second account starts in its own directory.
+Status reads the token's live expiry from `/v1/me` when the actor names one, and lifecycle state is selected by the cached subject. A new login clears the cached subject so a second account starts in its own directory.
 
 Verified against ocbox-cli @ b604910 plus the identity and subject-scoping change.
 

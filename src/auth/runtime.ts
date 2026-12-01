@@ -23,8 +23,8 @@ import {
   DEFAULT_EXPIRY_SKEW_MILLISECONDS,
   DEFAULT_HTTP_TIMEOUT_MILLISECONDS,
   DEFAULT_LOGIN_TIMEOUT_MILLISECONDS,
-  DEFAULT_SCOPES,
   type HostedProtocolEndpoints,
+  REQUIRED_SCOPES,
 } from './config.js'
 import { type EntropyPort, SystemEntropy } from './entropy.js'
 import { newRequestId } from './errors.js'
@@ -77,9 +77,9 @@ function configError(message: string): OcboxError {
 /**
  * Resolves the hosted API endpoints from flags/environment or the hosted default.
  *
- * The browser authorization page defaults to the canonical T16 consent
- * surface under the configured deployment base
- * (`/v1/auth/cli/authorize`, preserving subpaths). An explicit
+ * The browser authorization page defaults to the OAuth authorization
+ * endpoint under the configured deployment base
+ * (`/v1/auth/oauth2/authorize`, preserving subpaths). An explicit
  * `--authorize-url` (or `OCBOX_AUTHORIZE_URL`) may still name a separate
  * browser origin; protocol endpoints always stay under the API base.
  */
@@ -274,7 +274,9 @@ export function createHostedTokenManager(
     expirySkewMilliseconds: options.expirySkewMilliseconds ?? DEFAULT_EXPIRY_SKEW_MILLISECONDS,
     refreshGate: createRefreshGate(options.stateDirectory),
     ...(options.onRefreshed === undefined ? {} : { onRefreshed: options.onRefreshed }),
-    requiredScopes: options.requiredScopes ?? [...DEFAULT_SCOPES],
+    // `offline_access` is requested so the server issues a refresh token, but a
+    // credential stays usable without it; only the permission scopes are enforced.
+    requiredScopes: options.requiredScopes ?? [...REQUIRED_SCOPES],
     refresh: (input) => oauth.refresh(input),
   })
 }

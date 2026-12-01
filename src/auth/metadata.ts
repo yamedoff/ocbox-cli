@@ -6,14 +6,15 @@ import { findSensitiveMaterial } from '../security/redaction.js'
 
 /**
  * Non-secret hosted-auth metadata. It may retain only the credential
- * reference plus expiry/scope/audience facts; never a token, code, or verifier.
+ * reference plus expiry/scope facts; never a token, code, or verifier.
+ * The OAuth audience is no longer part of the protocol (the server never reads
+ * it and tokens are scoped, not audienced), so it is not stored.
  */
 export const AuthMetadataSchema = z.strictObject({
   schemaVersion: z.literal(1),
   issuer: z.string().min(1).max(512),
   clientId: z.string().min(1).max(128),
-  audience: z.literal('cli'),
-  /** The token's `/auth/me` subject; absent until the first identity read. */
+  /** The token's `/v1/me` subject; absent until the first identity read. */
   subject: z.string().min(1).max(128).optional(),
   scopes: z.array(z.string().min(1).max(256)).max(256).readonly(),
   expiresAt: UtcTimestampSchema.nullable(),

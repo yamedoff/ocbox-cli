@@ -21,7 +21,7 @@ export class LoginRequiredError extends OcboxError {
 export class AuthBindingError extends OcboxError {
   constructor(
     requestId: RequestId = newRequestId(),
-    message = 'The stored credential is not valid for this client, audience, or scope',
+    message = 'The stored credential is not valid for this client or scope',
   ) {
     super({ code: 'AUTH_FORBIDDEN', message, requestId })
     this.name = 'AuthBindingError'

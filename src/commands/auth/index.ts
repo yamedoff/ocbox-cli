@@ -10,7 +10,7 @@ const USAGE = [
   '',
   'COMMANDS',
   '  login   Authorize the public CLI client with S256 PKCE over a loopback callback',
-  '  status  Report login, expiry, scope, and audience facts (never secret values)',
+  '  status  Report login, expiry and scope facts (never secret values)',
   '  logout  Revoke the hosted credential when possible and clear local material',
 ].join('\n')
 

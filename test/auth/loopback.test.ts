@@ -255,16 +255,18 @@ describe('loopback callback listener', () => {
     }
   })
 
-  it('refuses authorization codes shorter than the pinned contract minimum', async () => {
+  it('accepts any code over the unreserved alphabet within the length bound', async () => {
     await withListener(async (listener) => {
       const pending = listener.waitForCallback()
-      expect((await send(`${listener.redirectUri}?code=short&state=${STATE}`)).status).toBe(400)
+      // The authorization server mints 32-character alphanumeric codes; the CLI must not pin
+      // a narrower alphabet than the RFC 3986 unreserved set.
+      expect((await send(`${listener.redirectUri}?code=bad+code&state=${STATE}`)).status).toBe(400)
       expect(
-        (await send(`${listener.redirectUri}?code=${'e'.repeat(31)}&state=${STATE}`)).status,
+        (await send(`${listener.redirectUri}?code=${'e'.repeat(513)}&state=${STATE}`)).status,
       ).toBe(400)
-      const accepted = await send(`${listener.redirectUri}?code=${'e'.repeat(32)}&state=${STATE}`)
+      const accepted = await send(`${listener.redirectUri}?code=${'a'.repeat(32)}&state=${STATE}`)
       expect(accepted.status).toBe(200)
-      await expect(pending).resolves.toEqual({ code: 'e'.repeat(32) })
+      await expect(pending).resolves.toEqual({ code: 'a'.repeat(32) })
     })
   })
 })
@@ -283,12 +285,23 @@ it('explains that an abandoned browser flow never returned, with an advancing re
 it('surfaces only a closed server reason from an error callback', async () => {
   await withListener(async (listener) => {
     const pending = expect(listener.waitForCallback()).rejects.toMatchObject({
-      details: { reasonCode: 'auth_browser_binding_missing' },
+      details: { reasonCode: 'auth_session_required' },
       message: expect.stringContaining('req_123456abcdef'),
     })
     await send(
-      `${listener.redirectUri}?error=access_denied&state=${STATE}&reason_code=auth_browser_binding_missing&request_id=req_123456abcdef&error_description=private-canary`,
+      `${listener.redirectUri}?error=access_denied&state=${STATE}&reason_code=auth_session_required&request_id=req_123456abcdef&error_description=private-canary`,
     )
+    await pending
+  })
+})
+
+it('names a bare access_denied denial as the consent refusal', async () => {
+  await withListener(async (listener) => {
+    const pending = expect(listener.waitForCallback()).rejects.toMatchObject({
+      details: { reasonCode: 'auth_consent_denied' },
+    })
+    // A denial arrives with no reason code; it must still be classified, not shown as generic.
+    await send(`${listener.redirectUri}?error=access_denied&state=${STATE}`)
     await pending
   })
 })

@@ -3,6 +3,15 @@ import { CliOAuthClient, withRedirectDisabled } from '../../src/auth/oauth-clien
 import type { FetchPort } from '../../src/auth/ports.js'
 import { OcboxError } from '../../src/errors/index.js'
 
+// The wire response exactly as the authorization server sends it (RFC 6749 snake_case).
+const SERVER_RESPONSE = {
+  access_token: 'a'.repeat(48),
+  expires_in: 900,
+  refresh_token: 'r'.repeat(48),
+  scope: 'source:read',
+  token_type: 'Bearer',
+}
+// What the CLI keeps internally after mapping the wire response.
 const VALID_PAIR = {
   accessToken: 'a'.repeat(48),
   expiresIn: 900,
@@ -16,9 +25,9 @@ function clientWith(fetchImpl: FetchPort, timeoutMilliseconds = 1_000): CliOAuth
     apiBase: 'https://api.test',
     clientId: 'ocb_cli',
     fetch: fetchImpl,
-    revocationEndpoint: 'https://api.test/auth/revoke',
+    revocationEndpoint: 'https://api.test/auth/oauth2/revoke',
     timeoutMilliseconds,
-    tokenEndpoint: 'https://api.test/auth/cli/token',
+    tokenEndpoint: 'https://api.test/auth/oauth2/token',
   })
 }
 
@@ -37,12 +46,14 @@ const EXCHANGE = {
 
 describe('CLI OAuth client', () => {
   it('validates and returns the documented token pair', async () => {
-    const client = clientWith(() => Promise.resolve(json(VALID_PAIR)))
+    const client = clientWith(() => Promise.resolve(json(SERVER_RESPONSE)))
     await expect(client.exchangeAuthorizationCode(EXCHANGE)).resolves.toEqual(VALID_PAIR)
   })
 
   it('rejects a malformed token response without echoing it', async () => {
-    const client = clientWith(() => Promise.resolve(json({ ...VALID_PAIR, accessToken: 'short' })))
+    const client = clientWith(() =>
+      Promise.resolve(json({ ...SERVER_RESPONSE, access_token: 'short' })),
+    )
     const error = await client.exchangeAuthorizationCode(EXCHANGE).catch((value: unknown) => value)
     expect(error).toBeInstanceOf(OcboxError)
     expect((error as OcboxError).code).toBe('PROVIDER_AUTH')
@@ -52,7 +63,11 @@ describe('CLI OAuth client', () => {
   it('maps invalid grant to a typed login-required error', async () => {
     const client = clientWith(() =>
       Promise.resolve(
-        json({ error: { code: 'INVALID_GRANT' } }, 400, { 'x-request-id': 'req_srv' }),
+        json(
+          { error: 'invalid_grant', code: 'AUTH_REFUSED', reasonCode: 'auth_grant_invalid' },
+          400,
+          { 'x-request-id': 'req_srv' },
+        ),
       ),
     )
     const error = await client
@@ -60,7 +75,7 @@ describe('CLI OAuth client', () => {
       .catch((value: unknown) => value)
     expect(error).toBeInstanceOf(OcboxError)
     expect((error as OcboxError).code).toBe('AUTH_REQUIRED')
-    expect((error as OcboxError).providerCode).toBe('INVALID_GRANT')
+    expect((error as OcboxError).providerCode).toBe('invalid_grant')
     // biome-ignore lint/complexity/useLiteralKeys: redacted details are an index signature
     expect((error as OcboxError).details?.['providerRequestId']).toBe('req_srv')
   })
@@ -124,9 +139,9 @@ describe('CLI OAuth client', () => {
           apiBase: 'https://api.test/deploy',
           clientId: 'ocb_cli',
           fetch: () => Promise.reject(new Error('must not run')),
-          revocationEndpoint: 'https://api.test/deploy/v1/auth/revoke',
+          revocationEndpoint: 'https://api.test/deploy/v1/auth/oauth2/revoke',
           timeoutMilliseconds: 1_000,
-          tokenEndpoint: 'https://api.test/other/v1/auth/cli/token',
+          tokenEndpoint: 'https://api.test/other/v1/auth/oauth2/token',
         }),
     ).toThrow(/configured hosted API base/)
   })
@@ -173,11 +188,16 @@ describe('CLI OAuth client', () => {
     let captured = ''
     const client = clientWith((_input, init) => {
       captured = String(init?.body ?? '')
-      return Promise.resolve(json(VALID_PAIR))
+      return Promise.resolve(json(SERVER_RESPONSE))
     })
     await client.exchangeAuthorizationCode(EXCHANGE)
     expect(captured.toLowerCase()).not.toContain('secret')
-    expect(captured).toContain('"grantType":"authorization_code"')
+    const body = new URLSearchParams(captured)
+    expect(body.get('grant_type')).toBe('authorization_code')
+    expect(body.get('client_id')).toBe('ocb_cli')
+    expect(body.get('code')).toBe(EXCHANGE.code)
+    expect(body.get('code_verifier')).toBe(EXCHANGE.codeVerifier)
+    expect(body.get('redirect_uri')).toBe(EXCHANGE.redirectUri)
   })
 
   it('revokes successfully and reports failures', async () => {
@@ -192,7 +212,7 @@ describe('CLI OAuth client', () => {
     const redirects: Array<unknown> = []
     const client = clientWith((_input, init) => {
       redirects.push(init?.redirect)
-      return Promise.resolve(json(VALID_PAIR))
+      return Promise.resolve(json(SERVER_RESPONSE))
     })
     await client.exchangeAuthorizationCode(EXCHANGE)
     await client.revoke({ token: 'r'.repeat(48) })
@@ -203,7 +223,7 @@ describe('CLI OAuth client', () => {
     const client = clientWith(() =>
       Promise.resolve(
         json({
-          ...VALID_PAIR,
+          ...SERVER_RESPONSE,
           scope: encodeURIComponent('SOURCE:read;cd $(whoami)'),
         }),
       ),
@@ -261,7 +281,7 @@ describe('CLI OAuth client', () => {
     alreadyCancelled.abort()
     const ignoring = clientWith(() => {
       called = true
-      return Promise.resolve(json(VALID_PAIR))
+      return Promise.resolve(json(SERVER_RESPONSE))
     })
     await expect(
       ignoring.exchangeAuthorizationCode({ ...EXCHANGE, signal: alreadyCancelled.signal }),

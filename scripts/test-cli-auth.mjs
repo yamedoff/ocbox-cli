@@ -13,6 +13,9 @@ const cli = join(repositoryRoot, 'dist', 'index.js')
 const bootstrap = join(repositoryRoot, 'scripts', 'cli-auth-bootstrap.mjs')
 const jsonHeaders = { 'content-type': 'application/json; charset=utf-8' }
 const requiredScopes = ['source:read', 'product:read', 'product:edit', 'product:run']
+// The authorization server needs `offline_access` in the requested scope to issue a refresh
+// token, so the CLI requests it alongside the permission scopes.
+const requestedScopes = [...requiredScopes, 'offline_access']
 
 const root = await mkdtemp(join(tmpdir(), 'ocbox-auth-e2e-'))
 const stateRoot = join(root, 'state')
@@ -23,13 +26,14 @@ function s256(verifier) {
   return createHash('sha256').update(verifier, 'ascii').digest('base64url')
 }
 
+/** The token answer in the server's RFC 6749 snake_case. */
 function tokenPair(counter) {
   return {
-    accessToken: `access_${counter}`.padEnd(48, 'a'),
-    expiresIn: 900,
-    refreshToken: `refresh_${counter}`.padEnd(48, 'r'),
-    scope: requiredScopes.join(' '),
-    tokenType: 'Bearer',
+    access_token: `access_${counter}`.padEnd(48, 'a'),
+    expires_in: 900,
+    refresh_token: `refresh_${counter}`.padEnd(48, 'r'),
+    scope: requestedScopes.join(' '),
+    token_type: 'Bearer',
   }
 }
 
@@ -92,69 +96,60 @@ function startMockAuthApi() {
     const chunks = []
     request.on('data', (chunk) => chunks.push(chunk))
     request.on('end', () => {
-      let body
-      try {
-        body = JSON.parse(Buffer.concat(chunks).toString('utf8'))
-      } catch {
+      // The protocol endpoints take RFC 6749 form bodies.
+      const body = Object.fromEntries(new URLSearchParams(Buffer.concat(chunks).toString('utf8')))
+      const refuse = (error, reasonCode, status = 400) =>
         response
-          .writeHead(400, jsonHeaders)
-          .end(JSON.stringify({ error: { code: 'INVALID_REQUEST' } }))
-        return
-      }
-      if (url.pathname === '/v1/auth/cli/token') {
-        if (body.grantType === 'authorization_code') {
+          .writeHead(status, jsonHeaders)
+          .end(JSON.stringify({ error, code: 'AUTH_REFUSED', reasonCode }))
+      if (url.pathname === '/v1/auth/oauth2/token') {
+        if (body.grant_type === 'authorization_code') {
           calls.exchange += 1
           const record = codes.get(body.code)
           const valid =
             !exchangeFails &&
             record !== undefined &&
-            record.challenge === s256(body.codeVerifier) &&
-            record.redirectUri === body.redirectUri
+            record.challenge === s256(body.code_verifier) &&
+            record.redirectUri === body.redirect_uri
           if (!valid) {
-            response
-              .writeHead(400, jsonHeaders)
-              .end(JSON.stringify({ error: { code: 'INVALID_GRANT' } }))
+            refuse('invalid_grant', 'auth_grant_invalid')
             return
           }
           codes.delete(body.code)
           counter += 1
           const pair = tokenPair(counter)
           lastPair = pair
-          refreshTokens.add(pair.refreshToken)
+          refreshTokens.add(pair.refresh_token)
           response.writeHead(200, jsonHeaders).end(JSON.stringify(pair))
           return
         }
-        if (body.grantType === 'refresh_token') {
+        if (body.grant_type === 'refresh_token') {
           calls.refresh += 1
-          if (!refreshTokens.has(body.refreshToken)) {
-            response
-              .writeHead(400, jsonHeaders)
-              .end(JSON.stringify({ error: { code: 'INVALID_GRANT' } }))
+          if (!refreshTokens.has(body.refresh_token)) {
+            refuse('invalid_grant', 'auth_grant_invalid')
             return
           }
-          refreshTokens.delete(body.refreshToken)
+          refreshTokens.delete(body.refresh_token)
           counter += 1
           const pair = tokenPair(counter)
           lastPair = pair
-          refreshTokens.add(pair.refreshToken)
+          refreshTokens.add(pair.refresh_token)
           response.writeHead(200, jsonHeaders).end(JSON.stringify(pair))
           return
         }
       }
-      if (url.pathname === '/v1/auth/revoke') {
+      if (url.pathname === '/v1/auth/oauth2/revoke') {
         calls.revoke += 1
         calls.revoked.push(body.token)
         if (revokeFails) {
-          response
-            .writeHead(500, jsonHeaders)
-            .end(JSON.stringify({ error: { code: 'INTERNAL_ERROR' } }))
+          refuse('server_error', 'auth_unavailable', 500)
           return
         }
         refreshTokens.delete(body.token)
-        response.writeHead(204).end()
+        response.writeHead(200, jsonHeaders).end('{}')
         return
       }
-      response.writeHead(404, jsonHeaders).end(JSON.stringify({ error: { code: 'NOT_FOUND' } }))
+      response.writeHead(404, jsonHeaders).end(JSON.stringify({ error: 'not_found' }))
     })
   })
 
@@ -375,9 +370,9 @@ try {
   mock = await startMockAuthApi()
 
   // 0. Login defaults to the canonical T16 consent page under the API base
-  // (`/v1/auth/cli/authorize`, preserving subpaths) when no explicit browser
+  // (`/v1/auth/oauth2/authorize`, preserving subpaths) when no explicit browser
   // page is supplied.
-  const derivedAuthorizeUrl = `${mock.url}/v1/auth/cli/authorize`
+  const derivedAuthorizeUrl = `${mock.url}/v1/auth/oauth2/authorize`
   const derived = await run(
     ['auth', 'login', '--api-url', mock.url, '--no-browser', '--json', '--state-dir', stateRoot],
     {
@@ -403,9 +398,9 @@ try {
   assert.equal(derivedLogout.code, 0)
 
   // 1. Successful manual-open login completed by a mock-loopback callback.
-  // The mock token server doubles as the browser page here (harness-only);
-  // the real hosted browser page does not exist yet (see docs/auth.md).
-  const authorizeUrl = `${mock.url}/v1/auth/cli/authorize`
+  // The mock token server doubles as the browser page here (harness-only); the
+  // real page is the OAuth authorization endpoint under the API base (docs/auth.md).
+  const authorizeUrl = `${mock.url}/v1/auth/oauth2/authorize`
   let loginCode
   const login = await run(
     [
@@ -426,8 +421,8 @@ try {
         const authorizationUrl = new URL(envelope.data.url)
         assert.equal(authorizationUrl.origin + authorizationUrl.pathname, authorizeUrl)
         assert.equal(authorizationUrl.searchParams.get('response_type'), 'code')
-        assert.equal(authorizationUrl.searchParams.get('audience'), 'cli')
-        assert.equal(authorizationUrl.searchParams.get('scope'), requiredScopes.join(' '))
+        assert.equal(authorizationUrl.searchParams.has('audience'), false)
+        assert.equal(authorizationUrl.searchParams.get('scope'), requestedScopes.join(' '))
         assert.equal(authorizationUrl.searchParams.get('code_challenge_method'), 'S256')
         const redirectUri = authorizationUrl.searchParams.get('redirect_uri')
         const state = authorizationUrl.searchParams.get('state')
@@ -443,11 +438,10 @@ try {
   assert.equal(loginResult.data.loggedIn, true)
   assert.equal(loginResult.data.browserOpened, false)
   assert.equal(loginResult.data.issuer, mock.url)
-  assert.equal(loginResult.data.audience, 'cli')
-  assert.deepEqual(loginResult.data.scopes, requiredScopes)
+  assert.deepEqual(loginResult.data.scopes, requestedScopes)
   assert.equal(mock.calls.exchange, 2)
   const issued = mock.lastPair()
-  assertPurity(login, [loginCode, issued.accessToken, issued.refreshToken])
+  assertPurity(login, [loginCode, issued.access_token, issued.refresh_token])
   assert.equal(existsSync(join(stateRoot, 'auth.json')), true)
   assert.equal(hasCredentialFile(), true)
   const metadataText = readFileSync(join(stateRoot, 'auth.json'), 'utf8')
@@ -459,8 +453,8 @@ try {
   assert.equal(status.code, 0)
   const statusResult = parseResultEnvelope(status, 'auth.status')
   assert.equal(statusResult.data.loggedIn, true)
-  assert.deepEqual(statusResult.data.scopes, requiredScopes)
-  assertPurity(status, [issued.accessToken, issued.refreshToken])
+  assert.deepEqual(statusResult.data.scopes, requestedScopes)
+  assertPurity(status, [issued.access_token, issued.refresh_token])
 
   // 3. No out-of-band/pasted-code fallback exists.
   const help = await run(['auth', 'login', '--help'])
@@ -478,7 +472,9 @@ try {
     revoked: true,
     revocationReason: 'revoked',
   })
-  assert.equal(mock.calls.revoke, 2)
+  // Logout revokes the refresh token and the access token as two calls (four in total:
+  // the derived-flow logout above and this one).
+  assert.equal(mock.calls.revoke, 4)
   assert.equal(hasCredentialFile(), false)
   assert.equal(existsSync(join(stateRoot, 'auth.json')), false)
   const loggedOutStatus = await run(['auth', 'status', '--json', '--state-dir', stateRoot])

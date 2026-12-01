@@ -10,7 +10,7 @@ export function authStatusLine(view: AuthStatusView): string {
     if (view.reasonCode !== undefined) return `Not logged in (Reason ${view.reasonCode})`
     return view.expired ? 'Not logged in (stored credential has expired)' : 'Not logged in'
   }
-  return `Logged in issuer=${view.issuer} audience=${view.audience} scopes=${scopesOf(view)} expires=${view.expiresAt ?? 'unknown'}`
+  return `Logged in issuer=${view.issuer} scopes=${scopesOf(view)} expires=${view.expiresAt ?? 'unknown'}`
 }
 
 export function authLoginLine(view: AuthLoginView): string {

@@ -23,7 +23,7 @@ function output(spy: ReturnType<typeof vi.spyOn>): string {
 
 async function serve(handler: (response: ServerResponse) => void): Promise<string> {
   const server = createServer((request, response) => {
-    if (request.url === '/v1/auth/me') return handler(response)
+    if (request.url === '/v1/me') return handler(response)
     response.writeHead(404, { 'content-type': 'application/json' })
     response.end(JSON.stringify({ error: { code: 'NOT_FOUND', message: 'not found' } }))
   })
@@ -66,15 +66,20 @@ afterEach(async () => {
 })
 
 describe('auth status identity', () => {
-  it('prints the real expiresAt from /auth/me instead of unknown', async () => {
+  it('prints the live expiresAt from /v1/me instead of unknown', async () => {
     const origin = await serve((response) => {
       response.writeHead(200, { 'content-type': 'application/json' })
       response.end(
         JSON.stringify({
-          subject: 'user-a',
-          audience: 'cli',
-          scopes: [...DEFAULT_SCOPES],
-          expiresAt: '2026-11-08T12:00:00.000Z',
+          actor: {
+            userId: 'user-a',
+            email: 'user-a@example.test',
+            role: 'user',
+            via: 'bearer',
+            clientId: 'ocb_cli',
+            scopes: [...DEFAULT_SCOPES],
+            expiresAt: Date.parse('2026-11-08T12:00:00.000Z') / 1_000,
+          },
         }),
       )
     })
@@ -90,7 +95,6 @@ describe('auth status identity', () => {
       schemaVersion: 1,
       issuer: origin,
       clientId: 'ocb_cli',
-      audience: 'cli',
       scopes: [...DEFAULT_SCOPES],
       expiresAt: null,
       identity: key,

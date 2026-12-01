@@ -6,9 +6,11 @@ import { LOOPBACK_HOST, LOOPBACK_PATH } from './config.js'
 import { newRequestId } from './errors.js'
 import { timingSafeEqualText } from './pkce.js'
 
-// Authorization codes are pinned by the hosted contract schema: 32-256 chars
-// of unreserved base64url alphabet.
-const CODE_PATTERN = /^[A-Za-z0-9_-]{32,256}$/
+// Authorization codes are opaque to the CLI. The authorization server mints
+// them from the RFC 3986 unreserved alphabet, so that whole set is accepted over
+// the bounded length; a narrower pattern would reject a server-side change
+// before the token exchange could report the real cause.
+const CODE_PATTERN = /^[A-Za-z0-9._~-]{1,512}$/
 const MAX_REQUEST_TARGET_LENGTH = 2_048
 // Security-relevant callback parameters: any duplicated occurrence leaves
 // which copy governs undefined, so the request is refused before parsing.
@@ -227,7 +229,12 @@ export class LoopbackCallbackListener implements LoopbackListener {
         return
       }
       respond(response, 200, FAILURE_BODY)
-      const reason = serverAuthReason(url.searchParams.get('reason_code'))
+      // A denial comes back as RFC 6749 `error=access_denied` with no reason code; treat
+      // it as the catalogue's consent-refused reason so the wording is the same wherever
+      // the refusal was decided.
+      const reason =
+        serverAuthReason(url.searchParams.get('reason_code')) ??
+        (providerError === 'access_denied' ? serverAuthReason('auth_consent_denied') : null)
       const ref = url.searchParams.get('request_id')
       const reference = ref !== null && /^req_[a-f0-9]{12}$/.test(ref) ? ` Reference ${ref}.` : ''
       this.#fail(

@@ -19,7 +19,6 @@ afterEach(async () => {
 
 function metadata(issuer = 'https://api.example.test') {
   return AuthMetadataSchema.parse({
-    audience: 'cli',
     clientId: 'ocb_cli',
     expiresAt: null,
     identity: { accountId: 'default', kind: 'hosted-oauth', provider: 'ocbox' },

@@ -79,8 +79,10 @@ export function failureEvidence(error) {
 }
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+// The CLI's own version, so the mock's unauthenticated `/v1/meta` answer never gates it out.
+const { version: cliVersion } = JSON.parse(await readFile(join(repo, 'package.json'), 'utf8'))
 const limits = { command: 120_000, login: 240_000, build: 180_000, body: 2 * 1024 * 1024 }
-const scopes = ['source:read', 'product:read', 'product:edit', 'product:run']
+const scopes = ['source:read', 'product:read', 'product:edit', 'product:run', 'offline_access']
 const expected = 'installed acceptance a\n'
 const children = new Set()
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex')
@@ -436,7 +438,7 @@ async function request(url, init = {}, onTrace) {
 // Trace route templates only; resource identifiers and query values stay private.
 export function safeHttpPath(path) {
   if (
-    /^\/v1\/auth\/(?:magic-links|browser\/magic-links\/consume|sessions\/current|cli\/(?:authorize|token)|revoke)$/.test(
+    /^\/v1\/auth\/(?:magic-links|browser\/magic-links\/consume|sessions\/current|oauth2\/(?:authorize|token|revoke))$/.test(
       path,
     )
   )
@@ -502,12 +504,11 @@ export function validateAuthorization(raw, apiOrigin) {
     throw new CheckFailure('authorization_url')
   }
   assert.equal(url.origin, apiOrigin, 'authorization_origin')
-  assert.equal(url.pathname, '/v1/auth/cli/authorize', 'authorization_path')
+  assert.equal(url.pathname, '/v1/auth/oauth2/authorize', 'authorization_path')
   assert(!url.username && !url.password && !url.hash, 'authorization_url')
   assert.deepEqual(
     [...url.searchParams.keys()].sort(),
     [
-      'audience',
       'client_id',
       'code_challenge',
       'code_challenge_method',
@@ -520,7 +521,6 @@ export function validateAuthorization(raw, apiOrigin) {
   )
   assert.equal(url.searchParams.get('response_type'), 'code', 'authorization_binding')
   assert.equal(url.searchParams.get('client_id'), 'ocb_cli', 'authorization_binding')
-  assert.equal(url.searchParams.get('audience'), 'cli', 'authorization_binding')
   assert.equal(url.searchParams.get('code_challenge_method'), 'S256', 'authorization_binding')
   assert.match(
     url.searchParams.get('code_challenge'),
@@ -797,18 +797,17 @@ export async function browserLogin(
       redirectUri: params.get('redirect_uri'),
       codeChallenge: params.get('code_challenge'),
       codeChallengeMethod: params.get('code_challenge_method'),
-      audience: params.get('audience'),
       scope: params.get('scope'),
       state: params.get('state'),
     }
-    let response = await browser('/v1/auth/cli/authorize', 'POST', binding)
+    let response = await browser('/v1/auth/oauth2/authorize', 'POST', binding)
     checkStatus(response, 'authorize_status')
     let consent = response.json
     if (consent?.status === 'consent_required') {
       assert(Array.isArray(consent.scopes), 'consent_scopes')
       assert.deepEqual([...consent.scopes].sort(), [...scopes].sort(), 'consent_scopes')
       assert(typeof consent.consentId === 'string' && consent.consentId.length > 0, 'consent_id')
-      response = await browser('/v1/auth/cli/authorize', 'POST', {
+      response = await browser('/v1/auth/oauth2/authorize', 'POST', {
         ...binding,
         consent: { consentId: consent.consentId, approve: true },
       })
@@ -1387,7 +1386,15 @@ export async function mockHosted({
       const rawBytes = Buffer.concat(chunks)
       const blobUpload = path.startsWith('/blobs/')
       const raw = blobUpload ? '' : rawBytes.toString()
-      const body = raw ? JSON.parse(raw) : undefined
+      // The OAuth token and revocation endpoints take RFC 6749 form bodies; every other
+      // route carries JSON (the browser authorize step included).
+      const formBody =
+        path.endsWith('/v1/auth/oauth2/token') || path.endsWith('/v1/auth/oauth2/revoke')
+      const body = !raw
+        ? undefined
+        : formBody
+          ? Object.fromEntries(new URLSearchParams(raw))
+          : JSON.parse(raw)
       const send = (value, status = 200, headers = {}) =>
         res
           .writeHead(status, {
@@ -1471,12 +1478,11 @@ export async function mockHosted({
           })
           .end()
       }
-      if (path === '/v1/auth/cli/authorize') {
+      if (path === '/v1/auth/oauth2/authorize') {
         assert.equal(req.headers.origin, web.origin)
         assert(req.headers.cookie.includes('ocb_session=mock_web'))
         assert.equal(req.headers['x-csrf-token'], csrf)
         assert.equal(body.codeChallengeMethod, 'S256')
-        assert.equal(body.audience, 'cli')
         assert.equal(body.clientId, 'ocb_cli')
         assert.equal(body.scope, scopes.join(' '))
         counts.authorize++
@@ -1487,7 +1493,6 @@ export async function mockHosted({
             status: 'consent_required',
             consentId,
             clientId: body.clientId,
-            audience: body.audience,
             scopes: loginFault === 'widened_consent' ? [...scopes, 'mcp:execute'] : scopes,
           })
         }
@@ -1554,27 +1559,27 @@ export async function mockHosted({
         }
         assert.equal(req.method, 'GET')
       }
-      if (path === '/v1/auth/cli/token') {
-        assert.equal(body.grantType, 'authorization_code')
+      if (path === '/v1/auth/oauth2/token') {
+        assert.equal(body.grant_type, 'authorization_code')
         const binding = codes.get(body.code)
         assert(binding)
         assert.equal(
-          createHash('sha256').update(body.codeVerifier, 'ascii').digest('base64url'),
+          createHash('sha256').update(body.code_verifier, 'ascii').digest('base64url'),
           binding.codeChallenge,
         )
-        assert.equal(body.redirectUri, binding.redirectUri)
-        assert.equal(body.clientId, binding.clientId)
+        assert.equal(body.redirect_uri, binding.redirectUri)
+        assert.equal(body.client_id, binding.clientId)
         codes.delete(body.code)
         counts.token++
         return send({
-          accessToken: access,
-          refreshToken: refresh,
-          tokenType: 'Bearer',
-          expiresIn: 900,
+          access_token: access,
+          refresh_token: refresh,
+          token_type: 'Bearer',
+          expires_in: 900,
           scope: scopes.join(' '),
         })
       }
-      if (path === '/v1/auth/revoke') {
+      if (path === '/v1/auth/oauth2/revoke') {
         assert([access, refresh].includes(body.token))
         counts.revoke++
         return send(undefined, 204)
@@ -1588,7 +1593,29 @@ export async function mockHosted({
         casBlobs.set(hash, rawBytes)
         return send(undefined, 200)
       }
+      // The startup version gate asks `/v1/meta` before any credential is loaded, so it
+      // is answered above the bearer check and unauthenticated, exactly like the API Worker.
+      if (path === '/v1/meta' && req.method === 'GET') return send({ minCliVersion: cliVersion })
       assert.equal(req.headers.authorization, `Bearer ${access}`, 'bearer_required')
+      // The CLI reads who it is signed in as (`GET /v1/me`) to key per-account state; the
+      // mock answers the same `{actor}` shape the API Worker does. `expiresAt` is left out,
+      // as the server does today, so the CLI's local `expires_in` derivation is exercised.
+      if (path === '/v1/me') {
+        return send({
+          actor: {
+            userId: 'mock_user',
+            email: 'mock@example.test',
+            role: 'user',
+            via: 'bearer',
+            clientId: 'ocb_cli',
+            scopes,
+          },
+        })
+      }
+      // This mock implements the v2 plan/apply cycle; the v3 check/fast probe is answered
+      // 404 (as test-cli-cas-sync does) so the CLI falls back to that cycle.
+      if (path.endsWith('/source/cas/check') || path.endsWith('/source/cas/fast'))
+        return send({ error: { code: 'NOT_FOUND', message: 'not found' }, requestId }, 404)
       if (path === '/v1/sessions/hosted_session/source/cas/plan') {
         assert.equal(req.method, 'POST')
         assert.equal(body.version, 2)

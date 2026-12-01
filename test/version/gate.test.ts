@@ -314,8 +314,8 @@ describe('API minimum version gate', () => {
     const fetch = vi.fn()
     const client = new CliOAuthClient({
       apiBase: 'https://api.example.test',
-      tokenEndpoint: 'https://api.example.test/v1/auth/cli/token',
-      revocationEndpoint: 'https://api.example.test/v1/auth/cli/revoke',
+      tokenEndpoint: 'https://api.example.test/v1/auth/oauth2/token',
+      revocationEndpoint: 'https://api.example.test/v1/auth/oauth2/revoke',
       clientId: 'ocb_cli',
       fetch,
       timeoutMilliseconds: 1_000,

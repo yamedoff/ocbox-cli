@@ -51,7 +51,6 @@ describe('streaming requests release the authentication gate before response wai
     await createCredentialStore(environment).set(identity, credential)
     const metadata = AuthMetadataSchema.parse({
       schemaVersion: 1 as const,
-      audience: 'cli' as const,
       identity,
       issuer: endpoints.issuer,
       clientId: endpoints.clientId,

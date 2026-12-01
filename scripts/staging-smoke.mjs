@@ -449,7 +449,6 @@ async function installCredential({ apiUrl, token, env, home, state, packageRoot 
   const metadata = new infrastructure.AuthMetadataStore(join(state, 'auth.json'))
   await metadata.save({
     schemaVersion: 1,
-    audience: 'cli',
     clientId: endpoints.clientId,
     expiresAt: null,
     identity: key,

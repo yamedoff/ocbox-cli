@@ -1,7 +1,6 @@
-import { serverAuthReason } from './server-reasons.js'
 import { z } from 'zod'
-import type { CliTokenPair } from '../api/generated/client.js'
 import { OcboxError } from '../errors/index.js'
+import { serverAuthReason } from './server-reasons.js'
 import { assertCliVersionSupported } from '../version/gate.js'
 import { normalizeIssuer, validateEndpointOverride } from './config.js'
 import { newRequestId } from './errors.js'
@@ -14,49 +13,99 @@ const MAX_RESPONSE_BYTES = 64 * 1024
  * bound) and a successful revocation response carries no meaningful content, so
  * anything above 64 KiB is detected and discarded (stopped mid-stream) instead
  * of trickling through the socket or being mistaken for success.
+ *
+ * The server's own error field (`invalid_grant`, `invalid_client`, ...) is an
+ * RFC 6749 token; anything outside this alphabet is dropped rather than echoed.
  */
-const PROVIDER_CODE_PATTERN = /^[A-Za-z0-9_]{1,64}$/
+const PROVIDER_CODE_PATTERN = /^[A-Za-z0-9._~:-]{1,64}$/
 
-/** Strict runtime shape of the documented CLI token pair. */
-export const CliTokenPairSchema = z.strictObject({
-  accessToken: z
+/**
+ * The authorization server's token response, before mapping. The server answers
+ * RFC 6749 snake_case; `refresh_token` is optional (it is absent when the client
+ * did not ask for `offline_access`), and unknown fields are ignored so a future
+ * server addition cannot break an older CLI. Numeric fields accept a string of
+ * digits because RFC 6749 says all token-response values are strings; this
+ * server sends numbers, and both forms are accepted.
+ *
+ * Tokens are opaque, but a floor on their length still catches a truncated or
+ * nonsense body before it is stored, and the scope vocabulary is closed and
+ * lowercase, so a value outside that alphabet is refused rather than carried
+ * into status output or scope comparisons.
+ */
+const OPAQUE_TOKEN = z
+  .string()
+  .min(16)
+  .max(16_384)
+  .regex(/^[\x21-\x7e]+$/)
+const SCOPE_LIST_PATTERN = /^[a-z0-9._:-]+(?: [a-z0-9._:-]+)*$/
+const digitString = z.union([
+  z.number(),
+  z
     .string()
-    .min(32)
-    .max(256)
-    .regex(/^[A-Za-z0-9_-]+$/),
-  tokenType: z.literal('Bearer'),
-  expiresIn: z.number().int().min(1).max(3600),
+    .regex(/^[0-9]{1,10}$/)
+    .transform((value) => Number(value)),
+])
+export const ServerTokenResponseSchema = z.object({
+  access_token: OPAQUE_TOKEN,
+  token_type: z.string().max(32),
+  expires_in: digitString.pipe(z.number().int().min(1).max(86_400)),
   scope: z
     .string()
-    .min(1)
-    .max(256)
-    .regex(/^[a-z0-9._:-]+(?: [a-z0-9._:-]+)*$/),
-  refreshToken: z
-    .string()
-    .min(32)
-    .max(256)
-    .regex(/^[A-Za-z0-9_-]+$/),
+    .max(2_048)
+    .refine((value) => value === '' || SCOPE_LIST_PATTERN.test(value))
+    .optional(),
+  refresh_token: OPAQUE_TOKEN.optional(),
 })
+export type ServerTokenResponse = z.infer<typeof ServerTokenResponseSchema>
 
-export type { CliTokenPair }
+/** The CLI's internal token pair; orchestration and storage use this shape only. */
+export interface CliTokenPair {
+  readonly accessToken: string
+  readonly tokenType: 'Bearer'
+  readonly expiresIn: number
+  readonly scope: string
+  readonly refreshToken?: string | undefined
+}
+
+/**
+ * Maps the snake_case wire response onto the internal pair. The bearer type is
+ * normalized (`token_type` is case-insensitive per RFC 6749); any other scheme
+ * is refused because the CLI can only ever present `Bearer`.
+ */
+export function tokenPairFromServer(response: ServerTokenResponse): CliTokenPair {
+  if (response.token_type.trim().toLowerCase() !== 'bearer') {
+    throw unsafeMessage('The authentication response named an unsupported token type')
+  }
+  return {
+    accessToken: response.access_token,
+    expiresIn: response.expires_in,
+    ...(response.refresh_token === undefined ? {} : { refreshToken: response.refresh_token }),
+    scope: response.scope ?? '',
+    tokenType: 'Bearer',
+  }
+}
 
 interface ErrorEnvelope {
+  readonly error?: unknown
   readonly code?: unknown
   readonly reasonCode?: unknown
   readonly requestId?: unknown
 }
 
+/**
+ * Reads the server's refusal envelope: `error` is a top-level RFC 6749 string,
+ * with `reasonCode`, `message`, `nextStep` and `requestId` beside it.
+ */
 function errorFromBody(text: string): ErrorEnvelope {
   if (text.length === 0 || text.length > MAX_RESPONSE_BYTES) return {}
   try {
     const parsed: unknown = JSON.parse(text)
     if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
-    const error = (parsed as { error?: unknown }).error
-    if (error === null || typeof error !== 'object' || Array.isArray(error)) return {}
+    const body = parsed as Record<string, unknown>
     return {
-      code: (error as { code?: unknown }).code,
-      reasonCode: (error as { reasonCode?: unknown }).reasonCode,
-      requestId: (parsed as { requestId?: unknown }).requestId,
+      code: body['error'],
+      reasonCode: body['reasonCode'],
+      requestId: body['requestId'],
     }
   } catch {
     return {}
@@ -124,6 +173,21 @@ class OversizedResponseError extends Error {
     super('Authentication response exceeded the bounded read size')
     this.name = 'OversizedResponseError'
   }
+}
+
+const FORM_HEADERS = {
+  accept: 'application/json',
+  'content-type': 'application/x-www-form-urlencoded',
+} as const
+
+/**
+ * The token and revocation endpoints take RFC 6749 form bodies. Values that
+ * carry protocol material are already validated before they reach this point,
+ * and `URLSearchParams` percent-encodes every field, so no value can inject a
+ * field separator.
+ */
+function formBody(fields: Readonly<Record<string, string>>): string {
+  return new URLSearchParams(fields).toString()
 }
 
 /**
@@ -258,11 +322,11 @@ export class CliOAuthClient implements CliOAuthClientPort {
   async exchangeAuthorizationCode(input: ExchangeAuthorizationCodeInput): Promise<CliTokenPair> {
     return this.#postToken(
       {
-        clientId: this.#options.clientId,
+        client_id: this.#options.clientId,
         code: input.code,
-        codeVerifier: input.codeVerifier,
-        grantType: 'authorization_code',
-        redirectUri: input.redirectUri,
+        code_verifier: input.codeVerifier,
+        grant_type: 'authorization_code',
+        redirect_uri: input.redirectUri,
       },
       input.signal,
     )
@@ -271,9 +335,9 @@ export class CliOAuthClient implements CliOAuthClientPort {
   async refresh(input: RefreshInput): Promise<CliTokenPair> {
     return this.#postToken(
       {
-        clientId: this.#options.clientId,
-        grantType: 'refresh_token',
-        refreshToken: input.refreshToken,
+        client_id: this.#options.clientId,
+        grant_type: 'refresh_token',
+        refresh_token: input.refreshToken,
       },
       input.signal,
     )
@@ -287,8 +351,8 @@ export class CliOAuthClient implements CliOAuthClientPort {
       const response = await this.#options.fetch(
         this.#options.revocationEndpoint,
         withRedirectDisabled({
-          body: JSON.stringify({ clientId: this.#options.clientId, token: input.token }),
-          headers: { accept: 'application/json', 'content-type': 'application/json' },
+          body: formBody({ client_id: this.#options.clientId, token: input.token }),
+          headers: FORM_HEADERS,
           method: 'POST',
           signal: timeout.signal,
         }),
@@ -325,8 +389,8 @@ export class CliOAuthClient implements CliOAuthClientPort {
       const response = await this.#options.fetch(
         this.#options.tokenEndpoint,
         withRedirectDisabled({
-          body: JSON.stringify(body),
-          headers: { accept: 'application/json', 'content-type': 'application/json' },
+          body: formBody(body),
+          headers: FORM_HEADERS,
           method: 'POST',
           signal: timeout.signal,
         }),
@@ -351,9 +415,9 @@ export class CliOAuthClient implements CliOAuthClientPort {
       } catch {
         throw unsafeMessage('The authentication response was not understood')
       }
-      const result = CliTokenPairSchema.safeParse(parsed)
+      const result = ServerTokenResponseSchema.safeParse(parsed)
       if (!result.success) throw unsafeMessage('The authentication response was not understood')
-      return result.data
+      return tokenPairFromServer(result.data)
     } catch (error) {
       if (error instanceof OcboxError) throw error
       throw this.#transportError(timeout)

@@ -28,7 +28,6 @@ describe('auth secret boundaries', () => {
 
   it('finds no sensitive material in auth metadata', () => {
     const metadata = AuthMetadataSchema.parse({
-      audience: 'cli',
       clientId: 'ocb_cli',
       expiresAt: new Date(TEST_NOW + 900_000).toISOString(),
       identity: TEST_KEY,

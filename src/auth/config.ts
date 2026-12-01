@@ -1,8 +1,20 @@
 /** Registered public CLI OAuth client and the fixed loopback callback shape. */
 export const DEFAULT_CLIENT_ID = 'ocb_cli'
-export const DEFAULT_AUDIENCE = 'cli' as const
-/** Explicit, independently enforced repository and product permissions requested at consent. */
+/**
+ * Requested permissions: the product scopes the CLI enforces locally at use
+ * time, plus `offline_access`, which the authorization server needs to issue a
+ * refresh token. `offline_access` is never required of a credential; only the
+ * permission scopes above are (see `REQUIRED_SCOPES`).
+ */
 export const DEFAULT_SCOPES = [
+  'source:read',
+  'product:read',
+  'product:edit',
+  'product:run',
+  'offline_access',
+] as const
+/** Permissions a usable credential must attest; `offline_access` is not one. */
+export const REQUIRED_SCOPES = [
   'source:read',
   'product:read',
   'product:edit',
@@ -30,7 +42,6 @@ export interface HostedProtocolEndpoints {
   readonly tokenEndpoint: string
   readonly revocationEndpoint: string
   readonly clientId: string
-  readonly audience: typeof DEFAULT_AUDIENCE
   readonly scopes: readonly string[]
 }
 
@@ -149,12 +160,13 @@ export function validateEndpointOverride(
 export const HOSTED_API_VERSION_SEGMENT = 'v1'
 
 /**
- * Canonical browser consent surface path (T16). The HTML consent page shares
- * the `POST /v1/auth/cli/authorize` JSON route path via method/content-type
- * dispatch and stays outside the JSON OpenAPI contract, so no YAML/client
- * drift is possible. `apps/web` owns the same subpath-preserving builder.
+ * Canonical browser consent surface path (S12-5). The OAuth authorization
+ * endpoint serves the browser page itself: a request without a browser session
+ * is sent on to the product's sign-in page and resumes here, so the CLI opens
+ * this address exactly as a standard OAuth client would. The version segment is
+ * appended to the deployment base like every other protocol endpoint.
  */
-export const BROWSER_AUTHORIZE_PATH = '/v1/auth/cli/authorize' as const
+export const BROWSER_AUTHORIZE_PATH = '/v1/auth/oauth2/authorize' as const
 
 function versionedApiBase(normalizedIssuer: string): string {
   return `${normalizedIssuer.replace(/\/v1\/?$/, '')}/${HOSTED_API_VERSION_SEGMENT}`
@@ -190,19 +202,18 @@ export function protocolEndpointsFromIssuer(
     validateEndpointOverride(name, value, { expectedApiBase: normalized })
   }
   return {
-    audience: DEFAULT_AUDIENCE,
     clientId: overrides.clientId ?? DEFAULT_CLIENT_ID,
     issuer: normalized,
-    revocationEndpoint: overrides.revocationEndpoint ?? joinEndpoint(apiBase, 'auth/revoke'),
+    revocationEndpoint: overrides.revocationEndpoint ?? joinEndpoint(apiBase, 'auth/oauth2/revoke'),
     scopes: overrides.scopes ?? [...DEFAULT_SCOPES],
-    tokenEndpoint: overrides.tokenEndpoint ?? joinEndpoint(apiBase, 'auth/cli/token'),
+    tokenEndpoint: overrides.tokenEndpoint ?? joinEndpoint(apiBase, 'auth/oauth2/token'),
   }
 }
 
 /**
  * Resolves the full login endpoints. The browser authorization page defaults
- * to the canonical T16 consent surface under the configured deployment base
- * (`/v1/auth/cli/authorize`, preserving subpaths); an explicit override may
+ * to the OAuth authorization endpoint under the configured deployment base
+ * (`/v1/auth/oauth2/authorize`, preserving subpaths); an explicit override may
  * name a separate browser origin because only public parameters travel there.
  */
 export function authEndpointsFromIssuer(
@@ -240,7 +251,6 @@ export function buildAuthorizationUrl(
   query.set('client_id', endpoints.clientId)
   query.set('redirect_uri', input.redirectUri)
   query.set('scope', endpoints.scopes.join(' '))
-  query.set('audience', endpoints.audience)
   query.set('state', input.state)
   query.set('code_challenge', input.codeChallenge)
   query.set('code_challenge_method', 'S256')

@@ -23,7 +23,7 @@ const credential = {
   accessToken: 'fixture-access-'.padEnd(48, 'a'),
   refreshToken: 'fixture-refresh-'.padEnd(48, 'r'),
   expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
-  scopes: ['source:read', 'product:read', 'product:edit', 'product:run'],
+  scopes: [...infra.DEFAULT_SCOPES],
   tokenType: 'Bearer',
 }
 const launchNames = new Set([
@@ -413,7 +413,6 @@ try {
     schemaVersion: 1,
     issuer,
     clientId: infra.protocolEndpointsFromIssuer(issuer).clientId,
-    audience: 'cli',
     scopes: credential.scopes,
     expiresAt: credential.expiresAt,
     identity: key,

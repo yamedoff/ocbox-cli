@@ -240,7 +240,6 @@ describe('authenticated HTTP client', () => {
     const metadata = new MemoryMetadataRepository()
     await store.set(TEST_KEY, credentialFromTokenPair(tokenPair('a'), TEST_NOW))
     metadata.value = AuthMetadataSchema.parse({
-      audience: 'cli',
       clientId: 'ocb_cli',
       expiresAt: new Date(TEST_NOW + 900_000).toISOString(),
       identity: TEST_KEY,
