@@ -415,7 +415,7 @@
       "calls": [
         "lifecycle-service"
       ],
-      "lines": "6-39",
+      "lines": "21-83",
       "area": "commands"
     },
     {
@@ -429,7 +429,7 @@
       "calls": [
         "exec-runner"
       ],
-      "lines": "46-72",
+      "lines": "140-219",
       "area": "commands"
     },
     {
@@ -443,7 +443,7 @@
       "calls": [
         "sync-apply"
       ],
-      "lines": "12-54",
+      "lines": "12-59",
       "area": "commands"
     },
     {
@@ -457,7 +457,7 @@
       "calls": [
         "lifecycle-service"
       ],
-      "lines": "24-64",
+      "lines": "9-60",
       "area": "commands"
     },
     {
@@ -481,7 +481,7 @@
       "kind": "function",
       "path": "src/auth/service.ts",
       "symbol": "AuthSessionService.login",
-      "lines": "142-194",
+      "lines": "166-218",
       "summary": "Binds a loopback listener, opens the authorize URL with a PKCE challenge, waits for the callback, exchanges the code and commits the token pair under the auth gate. Always closes the listener.",
       "calls": [
         "loopback-listener",
@@ -560,7 +560,7 @@
         "provider-create",
         "lifecycle-store"
       ],
-      "lines": "84-111",
+      "lines": "113-168",
       "area": "lifecycle"
     },
     {
@@ -570,7 +570,7 @@
       "kind": "function",
       "path": "src/providers/ocbox/provider.ts",
       "symbol": "OcboxSandboxProvider.create",
-      "lines": "506-615",
+      "lines": "913-914",
       "summary": "Hosted create: sends createSession (only the requested resources, with the idempotency key), turns admission denials into plain errors, waits for the operation and for a running primary binding, and saves the local-to-hosted mapping.",
       "calls": [
         "api-generated-client",
@@ -585,7 +585,7 @@
       "kind": "function",
       "path": "src/providers/ocbox/provider.ts",
       "symbol": "OcboxSandboxProvider.#execute",
-      "lines": "1095-1222",
+      "lines": "1673-1814",
       "summary": "Calls createExecution with an idempotency key. A 404 marks the local mapping stale. Then polls events until the command finishes or the deadline passes.",
       "calls": [
         "api-client"
@@ -604,7 +604,7 @@
         "provider-execute",
         "exec-safe-error"
       ],
-      "lines": "154-230",
+      "lines": "159-304",
       "area": "execution"
     },
     {
@@ -622,7 +622,7 @@
         "upload-source",
         "cas-push"
       ],
-      "lines": "783-887",
+      "lines": "902-1016",
       "area": "sync"
     },
     {
@@ -633,7 +633,7 @@
       "path": "src/sync/manifest.ts",
       "symbol": "scanSourceManifest",
       "summary": "Walks the project folder with ignore rules and path policy, recording each file's size, mode and SHA-256. Blocks symlinks and paths that escape the root.",
-      "lines": "311-474",
+      "lines": "312-477",
       "area": "sync"
     },
     {
@@ -683,7 +683,7 @@
       "calls": [
         "token-manager"
       ],
-      "lines": "303-324",
+      "lines": "307-328",
       "area": "auth"
     },
     {
@@ -730,7 +730,7 @@
       "kind": "function",
       "path": "src/auth/service.ts",
       "symbol": "AuthSessionService.status",
-      "lines": "252-319",
+      "lines": "276-383",
       "summary": "Checks credential identity, canonical issuer, client and scopes under the auth state lock. Missing credentials clear stale metadata; inconsistent stores raise INVALID_STATE."
     },
     {
@@ -741,7 +741,7 @@
       "kind": "function",
       "path": "src/auth/service.ts",
       "symbol": "AuthSessionService.logout",
-      "lines": "321-404",
+      "lines": "385-468",
       "summary": "Attempts token revocation, then clears local credentials and metadata even when the network fails; local cleanup failures are reported."
     },
     {
@@ -763,7 +763,7 @@
       "kind": "function",
       "path": "src/auth/session-gate.ts",
       "symbol": "createSessionGate",
-      "lines": "30-62",
+      "lines": "35-93",
       "summary": "Serializes login commits, logout, credential reads and refresh across CLI processes using auth.state.lock."
     },
     {
@@ -774,7 +774,7 @@
       "kind": "function",
       "path": "src/providers/ocbox/operations.ts",
       "symbol": "waitForHostedOperation",
-      "lines": "201-391",
+      "lines": "217-408",
       "summary": "Polls an operation with validated checkpoints, Retry-After and a default 5-minute deadline; source apply uses a 1-second healthy interval."
     },
     {
@@ -796,7 +796,7 @@
       "kind": "function",
       "path": "src/providers/ocbox/provider.ts",
       "symbol": "OcboxSandboxProvider.#mutate",
-      "lines": "821-924",
+      "lines": "1343-1452",
       "summary": "Sends start/pause/stop/destroy against the public API and reconciles the resulting hosted Session under a lifecycle deadline."
     },
     {
@@ -807,7 +807,7 @@
       "kind": "function",
       "path": "src/providers/ocbox/provider.ts",
       "symbol": "OcboxSandboxProvider.cancelSandboxExecution",
-      "lines": "1032-1093",
+      "lines": "1593-1671",
       "summary": "Finds the active hosted Execution, requests cancellation and waits for a terminal result instead of assuming cancellation succeeded."
     },
     {
@@ -818,7 +818,7 @@
       "kind": "function",
       "path": "src/lifecycle/service.ts",
       "symbol": "LifecycleService.status",
-      "lines": "138-155",
+      "lines": "357-374",
       "summary": "Refreshes the selected local Session against provider observations and updates its safe public view."
     },
     {
@@ -829,7 +829,7 @@
       "kind": "function",
       "path": "src/lifecycle/service.ts",
       "symbol": "LifecycleService.list",
-      "lines": "266-273",
+      "lines": "504-512",
       "summary": "Returns local Session views; state reads retain the project identity and selected Session."
     },
     {
@@ -840,7 +840,7 @@
       "kind": "function",
       "path": "src/lifecycle/service.ts",
       "symbol": "LifecycleService.use",
-      "lines": "129-136",
+      "lines": "280-292",
       "summary": "Selects an existing Session after validating it belongs to the current local project."
     },
     {
@@ -862,7 +862,7 @@
       "kind": "function",
       "path": "src/sync/service.ts",
       "symbol": "runSyncDiff",
-      "lines": "595-604",
+      "lines": "823-832",
       "summary": "Builds a read-only comparison against manifests and the verified baseline; hosted capability checks can refuse unsupported operations."
     },
     {
@@ -873,7 +873,7 @@
       "kind": "function",
       "path": "src/sync/service.ts",
       "symbol": "runSyncRecover",
-      "lines": "893-921",
+      "lines": "1022-1050",
       "summary": "Recovers an interrupted local transfer journal under the sync lock; hosted recovery is refused when the capability is absent."
     },
     {
@@ -906,7 +906,7 @@
       "kind": "function",
       "path": "src/agents/codex/planner.ts",
       "symbol": "applyCodexChangePlan",
-      "lines": "1227-1272",
+      "lines": "1227-1277",
       "summary": "Writes planned backups and changes in order; on failure restores completed changes in reverse order. It does not re-read target fingerprints before overwriting; incomplete rollback raises CODEX_ROLLBACK_FAILED."
     },
     {
@@ -1016,7 +1016,7 @@
       "kind": "function",
       "path": "src/auth/oauth-client.ts",
       "symbol": "CliOAuthClient.exchangeAuthorizationCode",
-      "lines": "257-268",
+      "lines": "258-269",
       "summary": "Posts the authorization code with its original verifier and redirect URI, bounds the response and validates the token pair before storage."
     },
     {
@@ -1027,7 +1027,7 @@
       "kind": "function",
       "path": "src/auth/runtime.ts",
       "symbol": "createHostedTokenManager",
-      "lines": "242-276",
+      "lines": "246-280",
       "summary": "Builds the hosted token manager: tokens are read and rotated only through the credential store, behind the cross-process refresh gate, bound to the issuer, client and credential identity recorded in auth.json."
     },
     {
@@ -1038,7 +1038,7 @@
       "kind": "function",
       "path": "src/cli/runtime.ts",
       "symbol": "createLifecycleService",
-      "lines": "167-193",
+      "lines": "251-301",
       "summary": "Builds the selected project LifecycleService, local state store and provider registry from validated configuration, flags and API credentials."
     },
     {
@@ -1148,7 +1148,7 @@
       "kind": "function",
       "path": "src/execution/service.ts",
       "symbol": "ExecutionService.start",
-      "lines": "118-214",
+      "lines": "118-241",
       "summary": "Validates selection, bindings, capabilities and deadlines before execution; explicit shell rejects a known non-Linux OS and defers an unobserved OS to the remote executor. Separates command completion from infrastructure or cancellation outcomes."
     },
     {
@@ -1159,7 +1159,7 @@
       "kind": "function",
       "path": "src/metadata/client.ts",
       "symbol": "createMetadataClient",
-      "lines": "83-94",
+      "lines": "103-114",
       "summary": "Builds an authenticated API client bound to the configured issuer (endpoints, credential store, token manager). It needs no selected hosted project or Session."
     },
     {
@@ -1203,7 +1203,7 @@
       "kind": "function",
       "path": "src/providers/ocbox/wire.ts",
       "symbol": "isTerminalOperationState",
-      "lines": "203-205",
+      "lines": "250-252",
       "summary": "Identifies terminal hosted Operation states for polling and reconciliation; pending/running states require another observation."
     },
     {
@@ -1324,7 +1324,7 @@
       "kind": "function",
       "path": "src/commands/auth/status.ts",
       "symbol": "AuthStatus.run",
-      "lines": "10-14",
+      "lines": "11-30",
       "summary": "Reads the local auth service status and emits issuer, audience, scopes and expiry facts through authStatusLine; tokens are never included."
     },
     {
@@ -1346,7 +1346,7 @@
       "kind": "function",
       "path": "src/commands/destroy.ts",
       "symbol": "Destroy.run",
-      "lines": "32-63",
+      "lines": "17-59",
       "summary": "Requires --yes or an interactive y before dispatch; shows hosted deletion progress, invokes lifecycle destroy and always disposes its interrupt subscription."
     },
     {
@@ -1380,7 +1380,7 @@
       "path": "src/commands/environment/list.ts",
       "symbol": "EnvironmentList.run",
       "lines": "17-24",
-      "summary": "Dispatches environment.list through MetadataCommand using optional cursor and limit 1–100; authenticated request and strict response validation run without a selected Session."
+      "summary": "Dispatches environment.list through MetadataCommand using optional cursor and limit 1\u2013100; authenticated request and strict response validation run without a selected Session."
     },
     {
       "id": "command-environment-update",
@@ -1401,7 +1401,7 @@
       "kind": "function",
       "path": "src/commands/exec.ts",
       "symbol": "Exec.run",
-      "lines": "59-71",
+      "lines": "169-218",
       "summary": "Passes execution tokens and the selected lifecycle target to the execution runner, subscribes to Ctrl-C and sets process.exitCode from its result."
     },
     {
@@ -1412,7 +1412,7 @@
       "kind": "function",
       "path": "src/commands/init.ts",
       "symbol": "Init.run",
-      "lines": "15-23",
+      "lines": "32-49",
       "summary": "Passes initialization flags to initializeProject and emits project.initialized with a created/validated result; existing configuration is validated before completion."
     },
     {
@@ -1423,7 +1423,7 @@
       "kind": "function",
       "path": "src/commands/ls.ts",
       "symbol": "ListSessions.run",
-      "lines": "9-17",
+      "lines": "30-44",
       "summary": "Loads the lifecycle service and prints locally recorded Session views, or No Sessions when empty; --json retains the structured views."
     },
     {
@@ -1434,7 +1434,7 @@
       "kind": "function",
       "path": "src/commands/pause.ts",
       "symbol": "Pause.run",
-      "lines": "13-23",
+      "lines": "14-24",
       "summary": "Resolves the selected or explicit Session and invokes capability-gated pause with interrupt cancellation; the hosted provider rejects unsupported memory pause."
     },
     {
@@ -1467,8 +1467,8 @@
       "kind": "function",
       "path": "src/commands/project/list.ts",
       "symbol": "ProjectList.run",
-      "lines": "11-17",
-      "summary": "Dispatches project.list through MetadataCommand using optional cursor and limit 1–100; authenticated request and strict response validation run without a selected Session."
+      "lines": "12-26",
+      "summary": "Dispatches project.list through MetadataCommand using optional cursor and limit 1\u2013100; authenticated request and strict response validation run without a selected Session."
     },
     {
       "id": "command-project-update",
@@ -1489,7 +1489,7 @@
       "kind": "function",
       "path": "src/commands/providers.ts",
       "symbol": "Providers.run",
-      "lines": "10-35",
+      "lines": "11-52",
       "summary": "Loads configuration, builds the provider registry and emits configured provider plus availability, auth and capabilities; factory failures become unavailable rows."
     },
     {
@@ -1500,7 +1500,7 @@
       "kind": "function",
       "path": "src/commands/start.ts",
       "symbol": "Start.run",
-      "lines": "13-38",
+      "lines": "28-82",
       "summary": "Invokes lifecycle start, passing --new to force a new selected Session; human hosted output displays readiness progress and interrupt listeners are disposed afterward."
     },
     {
@@ -1533,7 +1533,7 @@
       "kind": "function",
       "path": "src/commands/sync/diff.ts",
       "symbol": "SyncDiff.run",
-      "lines": "23-29",
+      "lines": "24-30",
       "summary": "Resolves roots and Session, parses include/exclude rules and emits runSyncDiff output; hosted diff is refused and local trees are not modified."
     },
     {
@@ -1544,7 +1544,7 @@
       "kind": "function",
       "path": "src/commands/sync/index.ts",
       "symbol": "SyncTopic.run",
-      "lines": "24-26",
+      "lines": "25-27",
       "summary": "Prints sync diff, push, pull and recover usage without resolving a Session, scanning source or transferring files."
     },
     {
@@ -1555,7 +1555,7 @@
       "kind": "function",
       "path": "src/commands/sync/pull.ts",
       "symbol": "SyncPull.run",
-      "lines": "32-44",
+      "lines": "42-56",
       "summary": "Resolves the selected Session and roots, then runs local pull with ignore rules and deletion approval; hosted pull is unsupported."
     },
     {
@@ -1566,7 +1566,7 @@
       "kind": "function",
       "path": "src/commands/sync/push.ts",
       "symbol": "SyncPush.run",
-      "lines": "32-53",
+      "lines": "37-58",
       "summary": "Runs push with a cancellable resolved transport and deletion approval. CAS progress becomes human stderr or sync.progress JSONL events; sync.pushed contains the terminal result."
     },
     {
@@ -1577,7 +1577,7 @@
       "kind": "function",
       "path": "src/commands/sync/recover.ts",
       "symbol": "SyncRecover.run",
-      "lines": "20-26",
+      "lines": "21-27",
       "summary": "Resolves Session and roots, runs journal/baseline recovery and emits sync.recovered; hosted recovery is refused."
     },
     {
@@ -1588,7 +1588,7 @@
       "kind": "function",
       "path": "src/commands/use.ts",
       "symbol": "Use.run",
-      "lines": "11-16",
+      "lines": "17-22",
       "summary": "Validates the required Session argument, selects it in lifecycle state and emits its public view; selection does not contact the sandbox."
     },
     {
@@ -1842,7 +1842,7 @@
       "path": "src/agents/codex/hook-helper.ts",
       "symbol": "buildRoutedExecArgv",
       "lines": "80-93",
-      "summary": "Maps a covered command to ocbox exec --session <id> --timeout 570000 --env … -- /bin/bash -lc <command>. The recursion markers and session id travel as --env before the -- terminator, so the command text itself is never rewritten."
+      "summary": "Maps a covered command to ocbox exec --session <id> --timeout 570000 --env \u2026 -- /bin/bash -lc <command>. The recursion markers and session id travel as --env before the -- terminator, so the command text itself is never rewritten."
     },
     {
       "id": "codex-hook-payload",
@@ -2006,7 +2006,7 @@
       "kind": "function",
       "path": "src/agents/codex/fs.ts",
       "symbol": "writeFileAtomic",
-      "lines": "27-43",
+      "lines": "29-56",
       "summary": "Temp file with mode 0600 beside the target, fsync, rename over it (bounded retry on Windows); the temp file is removed on failure. Used for config.toml, hooks.json, manifests and backups."
     },
     {
@@ -2028,7 +2028,7 @@
       "kind": "class",
       "path": "src/agents/codex/errors.ts",
       "symbol": "CodexAdapterError",
-      "lines": "24-50",
+      "lines": "34-60",
       "summary": "Typed failure with code, remediation and optional details: unsupported version or schema, invalid config, hooks or manifest, untrusted project, unsafe path, apply failure and rollback failure."
     },
     {
@@ -2062,7 +2062,7 @@
       "path": "src/agents/codex/planner.ts",
       "symbol": "computeThreeWayRepair",
       "lines": "194-207",
-      "summary": "Three-way choice for an owned hook: missing → recreate; equals desired → already-desired; unchanged since recorded → take-desired; anything else → preserve-both so a user edit is never overwritten."
+      "summary": "Three-way choice for an owned hook: missing \u2192 recreate; equals desired \u2192 already-desired; unchanged since recorded \u2192 take-desired; anything else \u2192 preserve-both so a user edit is never overwritten."
     },
     {
       "id": "codex-remove-apply",
@@ -2072,7 +2072,7 @@
       "kind": "function",
       "path": "src/agents/codex/planner.ts",
       "symbol": "applyCodexRemovePlan",
-      "lines": "1280-1322",
+      "lines": "1285-1327",
       "summary": "Applies a removal through the same transactional writer as setup. Every touched file (also preserved copies and the manifest) is snapshotted first, so a failure part-way restores the earlier state."
     },
     {
@@ -2116,7 +2116,7 @@
       "kind": "class",
       "path": "src/cli/base-command.ts",
       "symbol": "OcboxCommand",
-      "lines": "21-56",
+      "lines": "37-72",
       "summary": "Base of product commands. emitResult runs the action and prints the result envelope, or a redacted error with exit code 1; abortOnInterrupt turns SIGINT into an AbortSignal. Shared flags include --config, --json, --jsonl, --no-color and --state-dir."
     },
     {
@@ -2127,7 +2127,7 @@
       "kind": "function",
       "path": "src/cli/views.ts",
       "symbol": "sessionViewLine",
-      "lines": "4-10",
+      "lines": "4-11",
       "summary": "One-line human summary of a Session: * marks the selected one, then id, state, provider state, raw provider state and any running operation."
     },
     {
@@ -2138,7 +2138,7 @@
       "kind": "function",
       "path": "src/cli/runtime.ts",
       "symbol": "loadProjectConfig",
-      "lines": "136-148",
+      "lines": "172-186",
       "summary": "Reads opencloudbox.toml (or --config) relative to the working directory and validates it. A missing file raises CONFIG_INVALID \"run ocbox init\"."
     },
     {
@@ -2149,7 +2149,7 @@
       "kind": "function",
       "path": "src/cli/runtime.ts",
       "symbol": "resolveStateDirectory",
-      "lines": "117-134",
+      "lines": "137-154",
       "summary": "State directory precedence: --state-dir, then OCBOX_STATE_DIR, then the platform default. Lifecycle, sync, provider and auth files all live under it."
     },
     {
@@ -2160,7 +2160,7 @@
       "kind": "function",
       "path": "src/cli/runtime.ts",
       "symbol": "createRegistry",
-      "lines": "150-165",
+      "lines": "188-203",
       "summary": "Registers deferred factories for fake local validation and the hosted ocbox provider; LifecycleService binds its project store after provider resolution."
     },
     {
@@ -2171,7 +2171,7 @@
       "kind": "function",
       "path": "src/cli/runtime.ts",
       "symbol": "initializeProject",
-      "lines": "196-280",
+      "lines": "315-445",
       "summary": "Creates opencloudbox.toml exclusively (mode 0600) or validates and completes an existing one. Default provider is ocbox after login, otherwise fake. For ocbox it finds or creates a hosted project named after the folder, paging until a repeated cursor aborts."
     },
     {
@@ -2182,7 +2182,7 @@
       "kind": "config",
       "path": "src/cli/runtime.ts",
       "symbol": "DEFAULT_PROJECT_CONFIG",
-      "lines": "28-62",
+      "lines": "37-73",
       "summary": "Starter file: provider fake, linux x86_64, 1000 millicores, 2 GiB memory, 10 GiB disk, open egress, idle timeout 15 min, maximum runtime 2 h, auto-stop 30 min, auto-destroy 3 h."
     },
     {
@@ -2224,7 +2224,7 @@
       "path": "src/config/parse.ts",
       "symbol": "parseProjectConfig",
       "lines": "79-87",
-      "summary": "Parses opencloudbox.toml. A file over 1 MiB or invalid TOML is rejected; nine renamed fields (provider.type, version, environment…) fail with a pointer to the new name; the rest is validated by the strict ProjectConfigSchema."
+      "summary": "Parses opencloudbox.toml. A file over 1 MiB or invalid TOML is rejected; nine renamed fields (provider.type, version, environment\u2026) fail with a pointer to the new name; the rest is validated by the strict ProjectConfigSchema."
     },
     {
       "id": "config-migrate",
@@ -2245,7 +2245,7 @@
       "kind": "config",
       "path": "src/config/schema.ts",
       "symbol": "ProjectConfigSchema",
-      "lines": "144-153",
+      "lines": "177-186",
       "summary": "Strict schema of opencloudbox.toml: schemaVersion 1, provider, sandbox (OS, architecture, image, resources), network, lifecycle, source and non-secret env. Unknown keys are errors."
     },
     {
@@ -2256,8 +2256,8 @@
       "kind": "config",
       "path": "src/config/schema.ts",
       "symbol": "NetworkConfigSchema",
-      "lines": "57-86",
-      "summary": "Restricted egress needs 1 to 256 unique allowed hosts (host[:port], port ≤ 65535); other egress modes must list none. Inbound is always blocked and previews are authenticated only."
+      "lines": "90-119",
+      "summary": "Restricted egress needs 1 to 256 unique allowed hosts (host[:port], port \u2264 65535); other egress modes must list none. Inbound is always blocked and previews are authenticated only."
     },
     {
       "id": "config-lifecycle-rules",
@@ -2267,7 +2267,7 @@
       "kind": "config",
       "path": "src/config/schema.ts",
       "symbol": "LifecycleConfigSchema",
-      "lines": "90-115",
+      "lines": "123-148",
       "summary": "Timeouts in milliseconds: auto-destroy must come after auto-stop and may not precede the maximum runtime."
     },
     {
@@ -2278,8 +2278,8 @@
       "kind": "config",
       "path": "src/config/schema.ts",
       "symbol": "NonSecretEnvironmentSchema",
-      "lines": "117-141",
-      "summary": "[env] values (up to 4096 characters) may not look like credentials or contain host paths, and names that look like provider credentials (token, key, password…) are rejected."
+      "lines": "150-174",
+      "summary": "[env] values (up to 4096 characters) may not look like credentials or contain host paths, and names that look like provider credentials (token, key, password\u2026) are rejected."
     },
     {
       "id": "config-to-spec",
@@ -2289,7 +2289,7 @@
       "kind": "function",
       "path": "src/config/schema.ts",
       "symbol": "toSandboxSpec",
-      "lines": "158-182",
+      "lines": "191-215",
       "summary": "Converts the file shape into the provider-neutral sandbox spec used by lifecycle and providers. Env values are not copied, only the sorted variable names."
     },
     {
@@ -2311,7 +2311,7 @@
       "kind": "function",
       "path": "src/config/diagnostics.ts",
       "symbol": "zodIssuesToDiagnostics",
-      "lines": "90-126",
+      "lines": "97-133",
       "summary": "Turns schema issues into diagnostics with a dotted path and, for unknown keys, a \"did you mean\" suggestion by edit distance. Messages carry paths, never values."
     },
     {
@@ -2345,7 +2345,7 @@
       "path": "src/state/exclusive-file-lock.ts",
       "symbol": "replaceFileAtomically",
       "lines": "45-62",
-      "summary": "Atomic rename over the destination. On Windows it retries up to 100 times with 5–50 ms back-off when antivirus or a reader holds the file (EACCES, EBUSY, EPERM); it never falls back to delete-and-move."
+      "summary": "Atomic rename over the destination. On Windows it retries up to 100 times with 5\u201350 ms back-off when antivirus or a reader holds the file (EACCES, EBUSY, EPERM); it never falls back to delete-and-move."
     },
     {
       "id": "local-state-store",
@@ -2377,7 +2377,7 @@
       "kind": "function",
       "path": "src/credentials/protected-file.ts",
       "symbol": "ProtectedFileCredentialStore.set",
-      "lines": "93-124",
+      "lines": "219-256",
       "summary": "Writes <sha256 of kind, provider, account>.json through a temp file: opens it 0600 and verifies owner-only access on the empty file before any token byte is written, then fsyncs, renames and verifies again. A failed check removes the file."
     },
     {
@@ -2388,7 +2388,7 @@
       "kind": "function",
       "path": "src/credentials/protected-file.ts",
       "symbol": "ProtectedFileCredentialStore.get",
-      "lines": "70-91",
+      "lines": "196-217",
       "summary": "Checks the credential folder (0700, or owner-only ACL on Windows) and the file (owner-only, not a symlink), then parses it. Wrong key, bad JSON or schema gives CredentialFileCorruptionError; a failed protection check gives CredentialProtectionError."
     },
     {
@@ -2410,7 +2410,7 @@
       "kind": "class",
       "path": "src/auth/metadata.ts",
       "symbol": "AuthMetadataStore",
-      "lines": "44-69",
+      "lines": "46-71",
       "summary": "auth.json in the state directory holds only issuer, client id, audience cli, scopes, expiry and the credential key, never a token. Reads and writes go through AtomicJsonStore; secret-looking content raises UnsafeAuthMetadataError."
     },
     {
@@ -2421,7 +2421,7 @@
       "kind": "function",
       "path": "src/auth/runtime.ts",
       "symbol": "createCredentialStore",
-      "lines": "142-153",
+      "lines": "142-157",
       "summary": "Builds the credential store. The OS-keychain adapter is never available in this build (UnavailableOsCredentialAdapter), so tokens use the protected-file store under the platform credential folder; an unsafe WSL folder raises CONFIG_INVALID."
     },
     {
@@ -2443,7 +2443,7 @@
       "kind": "function",
       "path": "src/auth/runtime.ts",
       "symbol": "createRefreshGate",
-      "lines": "231-234",
+      "lines": "235-238",
       "summary": "Wraps the session gate so token refresh, login, status and logout share one cross-process lock on the state directory. Two CLI processes can never present the same rotating refresh token."
     },
     {
@@ -2465,7 +2465,7 @@
       "kind": "function",
       "path": "src/auth/views.ts",
       "symbol": "authStatusLine",
-      "lines": "8-13",
+      "lines": "8-14",
       "summary": "Human lines for auth status, login and logout, including whether server revocation succeeded; structured output keeps the full view."
     },
     {
@@ -2529,7 +2529,7 @@
       "kind": "config",
       "path": "src/lifecycle/schema.ts",
       "symbol": "LifecycleProjectStateSchema",
-      "lines": "30-43",
+      "lines": "44-57",
       "summary": "Non-secret contents of a project's lifecycle file: selected Session, Sessions, Sandboxes, Operations with attempt counts, hosted mappings per login scope, pending create specs and the last fake execution per Sandbox."
     },
     {
@@ -2540,7 +2540,7 @@
       "kind": "function",
       "path": "src/lifecycle/service.ts",
       "symbol": "projectIdForPath",
-      "lines": "772-779",
+      "lines": "1233-1240",
       "summary": "Derives a stable UUID-shaped project id from the SHA-256 of the working-directory path (lower-cased for Windows drive paths). The lifecycle file is <state>/lifecycle/<projectId>.json."
     },
     {
@@ -2552,7 +2552,7 @@
       "path": "src/lifecycle/cancellation.ts",
       "symbol": "waitForCancellation",
       "lines": "20-50",
-      "summary": "Bounds a cancellation wait to 1 ms–2147483647 ms, polling every 100 ms. Deadline expiry gives OPERATION_TIMEOUT; a caller abort gives OPERATION_CANCELLED."
+      "summary": "Bounds a cancellation wait to 1 ms\u20132147483647 ms, polling every 100 ms. Deadline expiry gives OPERATION_TIMEOUT; a caller abort gives OPERATION_CANCELLED."
     },
     {
       "id": "lifecycle-run-mutation",
@@ -2562,7 +2562,7 @@
       "kind": "function",
       "path": "src/lifecycle/service.ts",
       "symbol": "LifecycleService.#runMutation",
-      "lines": "410-526",
+      "lines": "649-780",
       "summary": "Pause, stop, resume, start, destroy: checks capability (pause needs memory_pause, stop needs filesystem_stop) and legal source states, saves a running Operation and a transitional state before calling the provider, and reuses a pending Operation of the same action; a different action conflicts."
     },
     {
@@ -2573,7 +2573,7 @@
       "kind": "function",
       "path": "src/lifecycle/service.ts",
       "symbol": "LifecycleService.#createSession",
-      "lines": "275-320",
+      "lines": "514-559",
       "summary": "Create path: saves a Session in creating, a running create Operation (key create:<session>:<operation>, attempt 1) and the pending spec before any provider call. If another process already selected a Session, it continues that one."
     },
     {
@@ -2584,7 +2584,7 @@
       "kind": "function",
       "path": "src/lifecycle/service.ts",
       "symbol": "LifecycleService.#continueCreate",
-      "lines": "322-370",
+      "lines": "561-609",
       "summary": "Sends the saved create to the provider with the stored idempotency key and bumps the attempt counter, so a restart resumes the same create. On success the Session becomes active; failures go to #recordFailure."
     },
     {
@@ -2595,7 +2595,7 @@
       "kind": "function",
       "path": "src/lifecycle/service.ts",
       "symbol": "LifecycleService.#recordFailure",
-      "lines": "604-627",
+      "lines": "859-906",
       "summary": "A timeout or cancel is ambiguous (the provider may still be creating), so state is kept for recovery. Any other create failure marks the Operation failed and moves the Session to error."
     },
     {
@@ -2606,7 +2606,7 @@
       "kind": "function",
       "path": "src/lifecycle/service.ts",
       "symbol": "LifecycleService.executionTarget",
-      "lines": "193-264",
+      "lines": "430-502",
       "summary": "Picks the Session for ocbox exec and checks it: active, exactly one active primary Sandbox binding, running locally and at the provider, and a provider that streams and cancels. It never creates or replaces a Session."
     },
     {
@@ -2617,7 +2617,7 @@
       "kind": "function",
       "path": "src/lifecycle/service.ts",
       "symbol": "LifecycleService.cancelExecution",
-      "lines": "157-185",
+      "lines": "376-412",
       "summary": "Cancels an execution from another terminal (default wait 30 s). Resolves the local Sandbox, requires the hosted or fake provider, then asks it to cancel and wait for a terminal state."
     },
     {
@@ -2628,8 +2628,8 @@
       "kind": "function",
       "path": "src/execution/cli-arguments.ts",
       "symbol": "parseExecArguments",
-      "lines": "105-179",
-      "summary": "Parses --session, --cwd, --timeout (1–2147483647 ms), non-secret --env, output mode and either -- argv or --shell. Retains argv as an array here; the hosted provider later shell-quotes it into the API command string."
+      "lines": "122-214",
+      "summary": "Parses --session, --cwd, --timeout (1\u20132147483647 ms), non-secret --env, output mode and either -- argv or --shell. Retains argv as an array here; the hosted provider later shell-quotes it into the API command string."
     },
     {
       "id": "exec-exit-codes",
@@ -2639,7 +2639,7 @@
       "kind": "function",
       "path": "src/execution/exit-policy.ts",
       "symbol": "exitCodeForExecution",
-      "lines": "49-60",
+      "lines": "50-63",
       "summary": "CLI exit codes: the remote command's own exit code for a completed run, 124 on timeout, 125 for an infrastructure failure, 130 when cancelled."
     },
     {
@@ -2684,7 +2684,7 @@
       "path": "src/execution/stream-output.ts",
       "symbol": "consumeExecutionOutput",
       "lines": "61-113",
-      "summary": "Pulls events one at a time and awaits the sink (back-pressure). Requires sequence 0, 1, 2… in order, started first, non-decreasing timestamps and one completed event; a gap raises ExecutionStreamError. Keeps the first 64 KiB per stream (limit 1 MiB); a truncated result marks both streams."
+      "summary": "Pulls events one at a time and awaits the sink (back-pressure). Requires sequence 0, 1, 2\u2026 in order, started first, non-decreasing timestamps and one completed event; a gap raises ExecutionStreamError. Keeps the first 64 KiB per stream (limit 1 MiB); a truncated result marks both streams."
     },
     {
       "id": "exec-command-result",
@@ -2694,7 +2694,7 @@
       "kind": "function",
       "path": "src/execution/command-runner.ts",
       "symbol": "runExecutionCommandResult",
-      "lines": "154-230",
+      "lines": "159-304",
       "summary": "Whole exec flow: parse, resolve the target, start, stream, then race completion against a second Ctrl-C (which forces exit as cancelled). Writes the final envelope and returns the exit code; started=false marks failures before the remote run began."
     },
     {
@@ -2760,7 +2760,7 @@
       "path": "src/sync/exclusions.ts",
       "symbol": "builtInExclusion",
       "lines": "53-75",
-      "summary": "Non-overridable exclusions checked first, case-insensitively: .git, dependency folders (node_modules, vendor…), build output, .env*, key and certificate files, .ssh-style folders, credential files (.netrc, .npmrc…), cloud CLI stores and browser stores."
+      "summary": "Non-overridable exclusions checked first, case-insensitively: .git, dependency folders (node_modules, vendor\u2026), build output, .env*, key and certificate files, .ssh-style folders, credential files (.netrc, .npmrc\u2026), cloud CLI stores and browser stores."
     },
     {
       "id": "sync-ignore-parse",
@@ -2770,7 +2770,7 @@
       "kind": "function",
       "path": "src/sync/exclusions.ts",
       "symbol": "parseIgnoreRules",
-      "lines": "90-123",
+      "lines": "98-134",
       "summary": "Parses gitignore-style lines: ! re-includes, dir/ also matches its contents, a bare name matches at any depth. Absolute, .., backslash or NUL patterns throw InvalidIgnoreRuleError with the line number."
     },
     {
@@ -2781,7 +2781,7 @@
       "kind": "function",
       "path": "src/sync/ignore-rules.ts",
       "symbol": "loadIgnoreRuleGroups",
-      "lines": "29-38",
+      "lines": "139-158",
       "summary": "Rule order: built-ins (never re-included), then .gitignore, then .opencloudboxignore, then --exclude and --include flags. A later group overrides earlier user rules; a missing file is skipped."
     },
     {
@@ -2793,7 +2793,7 @@
       "path": "src/sync/path-policy.ts",
       "symbol": "normalizeManifestPath",
       "lines": "66-92",
-      "summary": "Accepts only relative POSIX NFC paths (≤ 4096 bytes, segments ≤ 255). Rejects drive or UNC paths, backslashes, control characters, . and .., colons, trailing dot or space and Windows device names (CON, NUL, COM1…) with a ManifestPathError reason."
+      "summary": "Accepts only relative POSIX NFC paths (\u2264 4096 bytes, segments \u2264 255). Rejects drive or UNC paths, backslashes, control characters, . and .., colons, trailing dot or space and Windows device names (CON, NUL, COM1\u2026) with a ManifestPathError reason."
     },
     {
       "id": "sync-path-collisions",
@@ -2814,7 +2814,7 @@
       "kind": "function",
       "path": "src/sync/command.ts",
       "symbol": "resolveSyncContext",
-      "lines": "31-83",
+      "lines": "32-93",
       "summary": "Builds the sync context: loads config, resolves the selected Session, the local folder (default cwd) and the remote folder (default <state>/sync/<project>/<session>/remote). For provider ocbox --remote-dir is refused and a Sandbox must already exist (else INVALID_STATE, run ocbox start)."
     },
     {
@@ -2825,7 +2825,7 @@
       "kind": "function",
       "path": "src/sync/command.ts",
       "symbol": "confirmSyncDeletion",
-      "lines": "114-123",
+      "lines": "124-133",
       "summary": "Asks \"Apply destructive sync deletions? [y/N]\" on stderr. Only a terminal without --json/--jsonl may prompt; otherwise deletions need --delete plus --yes."
     },
     {
@@ -2858,7 +2858,7 @@
       "kind": "function",
       "path": "src/sync/service.ts",
       "symbol": "withSyncLock",
-      "lines": "354-382",
+      "lines": "400-428",
       "summary": "Serializes sync mutations per Session with <state>/sync/<project>/<session>/sync.lock. Waits 5 s, then fails with OPERATION_CONFLICT instead of queueing."
     },
     {
@@ -2914,7 +2914,7 @@
       "path": "src/providers/registry.ts",
       "symbol": "ProviderRegistry.resolve",
       "lines": "29-49",
-      "summary": "Looks up a factory by slug (lower-case, ≤ 63 characters) and builds the provider. An unknown name raises CONFIG_INVALID; a factory that throws raises PROVIDER_UNAVAILABLE."
+      "summary": "Looks up a factory by slug (lower-case, \u2264 63 characters) and builds the provider. An unknown name raises CONFIG_INVALID; a factory that throws raises PROVIDER_UNAVAILABLE."
     },
     {
       "id": "provider-diagnostics",
@@ -2935,7 +2935,7 @@
       "kind": "function",
       "path": "src/providers/ocbox/factory.ts",
       "symbol": "createOcboxProvider",
-      "lines": "24-105",
+      "lines": "25-108",
       "summary": "Builds the issuer-bound hosted provider with a required project, durable operation checkpoints and a pinned login/project mapping scope. Scope checks and fetch dispatch hold auth.state.lock; response waits release it."
     },
     {
@@ -2968,7 +2968,7 @@
       "kind": "function",
       "path": "src/providers/ocbox/requested-spec.ts",
       "symbol": "requestedSpecFromConfig",
-      "lines": "15-32",
+      "lines": "19-43",
       "summary": "Turns the config into hosted request fields: cpu in cores (millicores / 1000), memory in bytes, image, region, runtime. Only fields present in the file are sent so the server picks its default; CLI flags override them."
     },
     {
@@ -2979,8 +2979,8 @@
       "kind": "function",
       "path": "src/providers/ocbox/requested-spec.ts",
       "symbol": "admissionError",
-      "lines": "53-67",
-      "summary": "Maps server denial codes to plain messages: spec_not_allowed → INVALID_SPEC, admission_closed → PROVIDER_UNAVAILABLE, user_active_limit → USAGE_LIMIT, global_capacity → PROVIDER_CAPACITY, budget_exhausted → INSUFFICIENT_CREDITS."
+      "lines": "85-99",
+      "summary": "Maps server denial codes to plain messages: spec_not_allowed \u2192 INVALID_SPEC, admission_closed \u2192 PROVIDER_UNAVAILABLE, user_active_limit \u2192 USAGE_LIMIT, global_capacity \u2192 PROVIDER_CAPACITY, budget_exhausted \u2192 INSUFFICIENT_CREDITS."
     },
     {
       "id": "provider-poll-delay",
@@ -3013,7 +3013,7 @@
       "path": "src/providers/ocbox/checkpoints.ts",
       "symbol": "FileOperationCheckpointStore",
       "lines": "30-59",
-      "summary": "Keeps the last seen state of each hosted Operation in <state>/ocbox-operation-checkpoints.json (attempt, progress 0–100, request id), so a restarted CLI returns a terminal result without calling the API."
+      "summary": "Keeps the last seen state of each hosted Operation in <state>/ocbox-operation-checkpoints.json (attempt, progress 0\u2013100, request id), so a restarted CLI returns a terminal result without calling the API."
     },
     {
       "id": "provider-hosted-capabilities",
@@ -3023,7 +3023,7 @@
       "kind": "config",
       "path": "src/providers/ocbox/provider.ts",
       "symbol": "HOSTED_CAPABILITIES",
-      "lines": "96-128",
+      "lines": "107-139",
       "summary": "What the hosted provider advertises: container runtime, streaming and cancellable execution, filesystem kept on stop, no memory pause, no archive, no file API, authenticated HTTP previews, commands up to 3 600 000 ms, one Sandbox per Session."
     },
     {
@@ -3034,7 +3034,7 @@
       "kind": "function",
       "path": "src/providers/ocbox/provider.ts",
       "symbol": "executionWaitDeadlineMilliseconds",
-      "lines": "140-149",
+      "lines": "165-174",
       "summary": "How long the CLI collects output: the requested timeout, else the provider maximum (3 600 000 ms), else 5 min, plus 30 s of grace so a long command is not cut off while running."
     },
     {
@@ -3056,7 +3056,7 @@
       "kind": "function",
       "path": "src/providers/ocbox/provider.ts",
       "symbol": "OcboxSandboxProvider.#saveRecord",
-      "lines": "359-374",
+      "lines": "613-628",
       "summary": "Stores the local-to-hosted sandbox mapping in the lifecycle file under the login scope (a hash of issuer, identity, login time, expiry and project), so another login or project cannot reuse it."
     },
     {
@@ -3067,8 +3067,8 @@
       "kind": "function",
       "path": "src/providers/ocbox/provider.ts",
       "symbol": "OcboxSandboxProvider.#createPreview",
-      "lines": "1301-1358",
-      "summary": "Creates an authenticated preview: ttl clamped to 60–86400 s, and the returned URL must match the requested protocol and carry no credentials (else PREVIEW_UNAVAILABLE). A provider capability; no ocbox command calls it."
+      "lines": "1893-1950",
+      "summary": "Creates an authenticated preview: ttl clamped to 60\u201386400 s, and the returned URL must match the requested protocol and carry no credentials (else PREVIEW_UNAVAILABLE). A provider capability; no ocbox command calls it."
     },
     {
       "id": "provider-files-contract",
@@ -3122,7 +3122,7 @@
       "kind": "function",
       "path": "src/api/client/client.ts",
       "symbol": "OcboxApiClient.assertSuccess",
-      "lines": "84-108",
+      "lines": "376-405",
       "summary": "Returns the body with request id, replay flag and status when the status is expected; otherwise maps status and the public error envelope (code, message, retry-after) to a stable OcboxError. Authorization and idempotency-key headers are managed and cannot be supplied by callers."
     },
     {
@@ -3133,7 +3133,7 @@
       "kind": "file",
       "path": "src/api/generated/client.ts",
       "symbol": "createClient",
-      "lines": "739-2121",
+      "lines": "945-2540",
       "summary": "Generated from openapi/openapi.yaml (checksum in the file header); regenerate with pnpm run api:generate and never edit by hand. Builds the typed client; every mutating call requires an idempotency key."
     },
     {
@@ -3144,8 +3144,8 @@
       "kind": "function",
       "path": "src/metadata/client.ts",
       "symbol": "runMetadataAction",
-      "lines": "100-121",
-      "summary": "Validates input (name 1–200 characters, limit 1–100, idempotency key), calls the generated client, expects 201 for create and 200 otherwise, and checks the response against strict schemas. Other errors become \"Hosted metadata request failed\" or cancelled."
+      "lines": "120-141",
+      "summary": "Validates input (name 1\u2013200 characters, limit 1\u2013100, idempotency key), calls the generated client, expects 201 for create and 200 otherwise, and checks the response against strict schemas. Other errors become \"Hosted metadata request failed\" or cancelled."
     },
     {
       "id": "metadata-command",
@@ -3155,7 +3155,7 @@
       "kind": "class",
       "path": "src/metadata/command.ts",
       "symbol": "MetadataCommand",
-      "lines": "41-73",
+      "lines": "64-108",
       "summary": "Base of project and environment commands: Ctrl-C aborts the request through an AbortSignal, and output is \"id name\" lines plus nextCursor= for paging."
     },
     {
@@ -3166,7 +3166,7 @@
       "kind": "file",
       "path": "src/domain/ids.ts",
       "lines": "1-53",
-      "summary": "Ids are branded opaque UUIDs or ULIDs (Project, Session, Sandbox, Operation, Execution, Request) so they cannot be mixed up. Provider ids are separate printable strings (≤ 256); idempotency keys are 16–200 characters of [A-Za-z0-9._:-]."
+      "summary": "Ids are branded opaque UUIDs or ULIDs (Project, Session, Sandbox, Operation, Execution, Request) so they cannot be mixed up. Provider ids are separate printable strings (\u2264 256); idempotency keys are 16\u2013200 characters of [A-Za-z0-9._:-]."
     },
     {
       "id": "domain-exec-command",
@@ -3177,7 +3177,7 @@
       "path": "src/domain/execution.ts",
       "symbol": "ExecCommandSchema",
       "lines": "53-56",
-      "summary": "A command is either structured argv (1–4096 items, each ≤ 32768 characters, no NUL) or one shell string (≤ 1 MiB); the environment holds at most 128 variables."
+      "summary": "A command is either structured argv (1\u20134096 items, each \u2264 32768 characters, no NUL) or one shell string (\u2264 1 MiB); the environment holds at most 128 variables."
     },
     {
       "id": "domain-sandbox-path",
@@ -3187,7 +3187,7 @@
       "kind": "file",
       "path": "src/domain/remote-path.ts",
       "lines": "1-11",
-      "summary": "A path inside the sandbox: 1–4096 characters, no NUL, branded so a host path cannot be passed where a sandbox path is expected."
+      "summary": "A path inside the sandbox: 1\u20134096 characters, no NUL, branded so a host path cannot be passed where a sandbox path is expected."
     },
     {
       "id": "domain-timestamps",
@@ -3198,7 +3198,7 @@
       "path": "src/domain/timestamps.ts",
       "symbol": "UtcTimestampSchema",
       "lines": "6-13",
-      "summary": "Only canonical UTC strings with milliseconds (…T00:00:00.000Z) that round-trip through Date#toISOString; used for every persisted time."
+      "summary": "Only canonical UTC strings with milliseconds (\u2026T00:00:00.000Z) that round-trip through Date#toISOString; used for every persisted time."
     },
     {
       "id": "domain-session-transitions",
@@ -3230,7 +3230,7 @@
       "kind": "class",
       "path": "src/output/writer.ts",
       "symbol": "OutputWriter",
-      "lines": "57-140",
+      "lines": "57-161",
       "summary": "One writer for human, --json (indented) and --jsonl output. Results and events go to stdout, errors and progress to stderr. Every envelope (schemaVersion 1, kind, name, timestamp, data) passes through redactForOutput; colour only on a TTY without NO_COLOR."
     },
     {
@@ -3263,7 +3263,7 @@
       "kind": "function",
       "path": "src/security/redaction.ts",
       "symbol": "redactForOutput",
-      "lines": "94-128",
+      "lines": "148-184",
       "summary": "Secret-like keys, command output keys (stdout, stderr, argv) and token-shaped strings become [REDACTED]; host paths become [LOCAL_PATH]; cycles become [CIRCULAR]. Applied to every CLI envelope."
     },
     {
@@ -3274,7 +3274,7 @@
       "kind": "function",
       "path": "src/security/redaction.ts",
       "symbol": "findSensitiveMaterial",
-      "lines": "51-88",
+      "lines": "105-142",
       "summary": "Scans a value for credential fields, secret-looking strings, local paths and command output, returning schema paths only (never the value). Used to refuse persisting auth metadata, sync baselines and config with secrets."
     },
     {
@@ -3285,8 +3285,8 @@
       "kind": "function",
       "path": "src/security/redaction.ts",
       "symbol": "sanitizeTelemetryPayload",
-      "lines": "152-166",
-      "summary": "Flat allow-list of 15 fields (event, code, durations, ids…). Only booleans, finite numbers and short safe strings (≤ 128 characters) survive. No command in this repo calls it."
+      "lines": "208-222",
+      "summary": "Flat allow-list of 15 fields (event, code, durations, ids\u2026). Only booleans, finite numbers and short safe strings (\u2264 128 characters) survive. No command in this repo calls it."
     },
     {
       "id": "security-path-boundary",
@@ -3318,7 +3318,7 @@
       "kind": "function",
       "path": "src/execution/command-runner.ts",
       "symbol": "safeOutcomeDetail",
-      "lines": "118-133",
+      "lines": "123-138",
       "summary": "Extracts only code/message from normalized OcboxError or its immediate wrapped cause and known argument/context errors. Unknown errors have no optional detail; raw causes, paths and output are not serialized."
     },
     {
@@ -3329,7 +3329,7 @@
       "kind": "function",
       "path": "src/sync/command.ts",
       "symbol": "resolveSyncContext",
-      "lines": "31-83",
+      "lines": "32-93",
       "summary": "Resolve selected Session, running sandbox and hosted mapping before selecting v2 or legacy upload."
     },
     {
@@ -3340,7 +3340,7 @@
       "kind": "function",
       "path": "src/providers/ocbox/provider.ts",
       "symbol": "OcboxSandboxProvider.sourceCasTransport",
-      "lines": "427-446",
+      "lines": "868-886",
       "summary": "Only an owned running sandbox mapped to a sesdo_ Session gets a v2 transport; older Sessions keep legacy upload."
     },
     {
@@ -3351,7 +3351,7 @@
       "kind": "function",
       "path": "src/providers/ocbox/cas.ts",
       "symbol": "createCasTransport",
-      "lines": "41-101",
+      "lines": "71-284",
       "summary": "Authenticated generated plan/apply calls use stable keys, strict receipts and safe errors, with at most 3 attempts."
     },
     {
@@ -3362,7 +3362,7 @@
       "kind": "function",
       "path": "src/sync/cas-push.ts",
       "symbol": "runCasPush",
-      "lines": "20-151",
+      "lines": "395-712",
       "summary": "Scan safely under the Session lock, scope unsigned pending/success state by API/Session/root, require deletion approval and preserve resumable identity only for unchanged pages younger than 45 minutes."
     },
     {
@@ -3428,7 +3428,7 @@
       "kind": "function",
       "path": "src/sync/cas-contract.ts",
       "symbol": "validateCasPages",
-      "lines": "95-141",
+      "lines": "220-266",
       "summary": "Check exact page hashes, unique paths, declared blob slices and manifest counts/bytes before accepting unsigned state."
     },
     {
@@ -3439,7 +3439,7 @@
       "kind": "function",
       "path": "src/sync/cas-transfer.ts",
       "symbol": "syncCasSnapshot",
-      "lines": "62-176",
+      "lines": "71-185",
       "summary": "Plans each page and verifies missing blobs; performs credential-free capability PUTs with 4 workers, 120-second attempt timers and 3 attempts. Replays matching apply receipts at 1-second intervals under a 15-minute loop deadline."
     },
     {
@@ -3450,8 +3450,8 @@
       "kind": "function",
       "path": "src/metadata/client.ts",
       "symbol": "dispatchMetadataAction",
-      "lines": "123-231",
-      "summary": "Dispatches the eight metadata actions, checks names (1–200), pagination (1–100) and mutation keys; requires 201 for creates or 200 otherwise and validates resource/page schemas."
+      "lines": "143-260",
+      "summary": "Dispatches the eight metadata actions, checks names (1\u2013200), pagination (1\u2013100) and mutation keys; requires 201 for creates or 200 otherwise and validates resource/page schemas."
     },
     {
       "id": "provider-get",
@@ -3461,7 +3461,7 @@
       "kind": "function",
       "path": "src/providers/ocbox/provider.ts",
       "symbol": "OcboxSandboxProvider.get",
-      "lines": "617-633",
+      "lines": "1080-1096",
       "summary": "Loads the current scoped mapping and owned hosted Session; a changed primary binding fails INVALID_STATE. Returns the observed Sandbox without persisting its refreshed state."
     },
     {
@@ -3472,7 +3472,7 @@
       "kind": "function",
       "path": "src/providers/ocbox/provider.ts",
       "symbol": "OcboxSandboxProvider.list",
-      "lines": "635-668",
+      "lines": "1098-1131",
       "summary": "Reads one listSessions page, retains project-owned active primary bindings with existing local mappings and optional local Session/project filters. CLI ls reads local state instead."
     },
     {
@@ -3483,7 +3483,7 @@
       "kind": "function",
       "path": "src/providers/ocbox/provider.ts",
       "symbol": "hostedSpecification",
-      "lines": "212-229",
+      "lines": "414-456",
       "summary": "Only a complete valid hosted effectiveSpec becomes observed Sandbox metadata. Absent/partial data remains null; the requested local specification is never promoted."
     },
     {
@@ -3494,7 +3494,7 @@
       "kind": "function",
       "path": "src/providers/ocbox/provider.ts",
       "symbol": "OcboxSandboxProvider.#cancelExecution",
-      "lines": "1224-1268",
+      "lines": "1816-1860",
       "summary": "Aborts the tracked event collector, posts cancelExecution and, for durable mappings, waits up to 30 seconds for terminal execution observation before removing the in-process handle."
     },
     {
@@ -3505,7 +3505,7 @@
       "kind": "function",
       "path": "src/providers/ocbox/provider.ts",
       "symbol": "OcboxSandboxProvider.#revokePreview",
-      "lines": "1360-1394",
+      "lines": "1952-1986",
       "summary": "Resolves a preview URL from the in-process map, calls deletePreview with the mutation key and removes the local URL mapping after HTTP 200/202. No CLI command invokes this port."
     },
     {
@@ -3516,7 +3516,7 @@
       "kind": "function",
       "path": "src/providers/ocbox/operations.ts",
       "symbol": "cancelHostedOperation",
-      "lines": "399-486",
+      "lines": "416-504",
       "summary": "Embedded helper retries cancelOperation with the same validated key under a 5-minute deadline, rejecting non-cancellable states. It returns a validated response; no CLI command calls it or waits here for terminal cancellation."
     },
     {
@@ -3538,7 +3538,7 @@
       "kind": "function",
       "path": "src/sync/cas-transfer.ts",
       "symbol": "uploadTarget",
-      "lines": "44-59",
+      "lines": "53-68",
       "summary": "Accepts opaque HTTPS capability URLs, or HTTP on loopback only; rejects embedded credentials and fragments before PUT. Does not infer the endpoint storage vendor."
     },
     {
@@ -3549,7 +3549,7 @@
       "kind": "function",
       "path": "src/sync/cas-transfer.ts",
       "symbol": "parallel",
-      "lines": "22-41",
+      "lines": "31-50",
       "summary": "Starts at most 4 upload workers, stops scheduling after a failure and awaits every active worker with allSettled before releasing the outer Session lock."
     },
     {
@@ -3560,7 +3560,7 @@
       "kind": "function",
       "path": "src/providers/ocbox/cas.ts",
       "symbol": "casRefusal",
-      "lines": "16-38",
+      "lines": "26-68",
       "summary": "Maps recognized status/reason categories into safe auth, unsupported, size, integrity, conflict, rate-limit or generic sync errors; raw server text and capability URLs never enter messages."
     },
     {
@@ -3571,7 +3571,7 @@
       "kind": "function",
       "path": "src/sync/cas-contract.ts",
       "symbol": "casHash",
-      "lines": "78-92",
+      "lines": "203-217",
       "summary": "Recursively sorts object keys, preserves array order and hashes canonical JSON with SHA-256 to identify source pages independently of object insertion order."
     },
     {
@@ -3582,7 +3582,7 @@
       "kind": "function",
       "path": "src/domain/entities.ts",
       "symbol": "SessionSchema",
-      "lines": "68-230",
+      "lines": "68-231",
       "summary": "Validates ordered same-Session bindings, at most one active primary, stable-state provider evidence, transitional Operation IDs and verified deletion before a Session becomes destroyed."
     },
     {
@@ -3593,7 +3593,7 @@
       "kind": "function",
       "path": "src/domain/entities.ts",
       "symbol": "SandboxSchema",
-      "lines": "232-268",
+      "lines": "233-269",
       "summary": "Validates provider identity, lifecycle/specification observations and canonical timestamps within the Sandbox record lifetime."
     },
     {
@@ -3626,7 +3626,7 @@
       "kind": "function",
       "path": "src/auth/hosted-client.ts",
       "symbol": "createAuthenticatedTransport",
-      "lines": "226-284",
+      "lines": "227-288",
       "summary": "Adapts generated JSON requests to issuer-bound bearer transport, checks duplicate idempotency headers and body type, then bounds response reads with cancellation, size and separate deadlines."
     },
     {
@@ -3637,7 +3637,7 @@
       "kind": "function",
       "path": "src/auth/service.ts",
       "symbol": "AuthSessionService.#commit",
-      "lines": "205-226",
+      "lines": "229-250",
       "summary": "Snapshots both stores under the auth gate, writes the new credential then metadata and restores the prior pair after metadata failure; incomplete restoration raises INVALID_STATE."
     },
     {
@@ -3671,7 +3671,7 @@
       "path": "src/auth/server-reasons.ts",
       "symbol": "serverAuthReason",
       "summary": "Maps closed public server reason codes to fixed messages and next steps. Unknown response text is never displayed.",
-      "lines": "468-471"
+      "lines": "473-476"
     },
     {
       "id": "cas-hosted-read",
@@ -3782,6 +3782,138 @@
       "symbol": "LocalTransferAdapter.sweepAbandonedDirectories",
       "lines": "202-221",
       "summary": "Removes stage-*/backup-* directories a lost journal left behind, only when older than 24 h and never one a live journal still names; sweep errors are ignored so cleanup never breaks the transfer."
+    },
+    {
+      "id": "lifecycle-resolve-session",
+      "building": "cli",
+      "area": "lifecycle",
+      "name": "LifecycleService.#resolveSession",
+      "kind": "function",
+      "path": "src/lifecycle/service.ts",
+      "symbol": "LifecycleService.#resolveSession",
+      "lines": "995-1027",
+      "summary": "One Session resolver for every command: the selected Session, a local UUID/ULID (Session, Sandbox or mapping id), a hosted ses_ id (mapped, or adopted from the API), or a hosted bnd_ box id (found through the project Session list, adopted, never created)."
+    },
+    {
+      "id": "lifecycle-session-box-lookup",
+      "building": "cli",
+      "area": "lifecycle",
+      "name": "LifecycleService.#sessionForHostedBox",
+      "kind": "function",
+      "path": "src/lifecycle/service.ts",
+      "symbol": "LifecycleService.#sessionForHostedBox",
+      "lines": "1073-1086",
+      "summary": "Finds the local Session whose primary binding, or login-scoped mapping, names a hosted bnd_ box id; an unmapped box is looked up on the server and adopted instead of guessed."
+    },
+    {
+      "id": "module-hosted-session-ref",
+      "building": "cli",
+      "area": "commands",
+      "name": "resolveHostedSessionRef",
+      "kind": "function",
+      "path": "src/hosted/session-ref.ts",
+      "symbol": "resolveHostedSessionRef",
+      "lines": "28-67",
+      "summary": "Resolves a selector to the hosted ses_ id the hosted routes take. A ses_ id passes through untouched (read-only commands write no state); a tracked local id or bnd_ box resolves through the lifecycle resolver; an untracked local shape goes to the API as-is."
+    },
+    {
+      "id": "lifecycle-create-left-nothing-behind",
+      "building": "cli",
+      "area": "lifecycle",
+      "name": "LifecycleService.#createLeftNothingBehind",
+      "kind": "function",
+      "path": "src/lifecycle/service.ts",
+      "symbol": "LifecycleService.#createLeftNothingBehind",
+      "lines": "914-933",
+      "summary": "Before a create refusal deletes the local Session, asks the server (provider.hostedCreateEvidence) whether an unmapped Session holds the requested spec. Only a proven-empty server deletes; a kept box, a failed check, or a fake provider keeps the Session in state error."
+    },
+    {
+      "id": "provider-create-evidence",
+      "building": "cli",
+      "area": "hosted-api",
+      "name": "OcboxSandboxProvider.hostedCreateEvidence",
+      "kind": "function",
+      "path": "src/providers/ocbox/provider.ts",
+      "symbol": "OcboxSandboxProvider.hostedCreateEvidence",
+      "lines": "761-787",
+      "summary": "Lists the project Sessions before a refused create deletes local state: session-exists when an unmapped Session holds the requested spec, none when the list holds none, unknown when the read fails. Only none deletes."
+    },
+    {
+      "id": "lifecycle-hosted-operation-id",
+      "building": "cli",
+      "area": "lifecycle",
+      "name": "LifecycleService.#hostedOperationId",
+      "kind": "function",
+      "path": "src/lifecycle/service.ts",
+      "symbol": "LifecycleService.#hostedOperationId",
+      "lines": "940-949",
+      "summary": "Pairs a local Operation with the hosted Operation id recorded on its mapping, so structured output prints an id ocbox operation get accepts; the local id is printed separately as localOperationId."
+    },
+    {
+      "id": "command-ls-structured",
+      "building": "cli",
+      "area": "commands",
+      "name": "structuredView",
+      "kind": "function",
+      "path": "src/commands/ls.ts",
+      "symbol": "structuredView",
+      "lines": "14-21",
+      "summary": "Structured ls view: operation becomes the hosted Operation id (null when unknown) and the local Operation id is named localOperationId, so a printed id never names nothing on the API."
+    },
+    {
+      "id": "provider-bounded-pre-wait",
+      "building": "cli",
+      "area": "hosted-api",
+      "name": "OcboxSandboxProvider.#boundedPreWait",
+      "kind": "function",
+      "path": "src/providers/ocbox/provider.ts",
+      "symbol": "OcboxSandboxProvider.#boundedPreWait",
+      "lines": "1252-1289",
+      "summary": "Runs a call made before the lifecycle wait (the project check and owned-Session read in destroy) against the remaining lifecycle deadline, so a stalled pre-wait request fails with OPERATION_TIMEOUT instead of hanging past the 5-minute bound."
+    },
+    {
+      "id": "module-confirm-on-tty",
+      "building": "cli",
+      "area": "commands",
+      "name": "confirmOnTty",
+      "kind": "function",
+      "path": "src/cli/base-command.ts",
+      "symbol": "confirmOnTty",
+      "lines": "26-36",
+      "summary": "One yes/no confirmation on a terminal. Pipes, redirects and CI are not terminals, so they answer no instead of hanging; destroy and snapshot delete share it and refuse with a message naming --yes."
+    },
+    {
+      "id": "command-snapshot-delete",
+      "building": "cli",
+      "area": "commands",
+      "name": "SnapshotDelete.run",
+      "kind": "route",
+      "path": "src/commands/snapshot/delete.ts",
+      "symbol": "SnapshotDelete.run",
+      "lines": "41-97",
+      "summary": "Refuses without --yes or a y at the prompt, checks the snapshot id against the box list (an unknown id fails with snapshot_not_found and a non-zero exit), then starts snapshot_delete and waits. Prints deleted only for an id that was listed."
+    },
+    {
+      "id": "command-snapshot-save",
+      "building": "cli",
+      "area": "commands",
+      "name": "SnapshotSave.run",
+      "kind": "route",
+      "path": "src/commands/snapshot/save.ts",
+      "symbol": "SnapshotSave.run",
+      "lines": "66-111",
+      "summary": "Reads the box snapshot list before the create and after the wait and prints the id that appeared (a set difference, not the first row); --json carries snapshotId, null with a stated reason when it cannot be determined."
+    },
+    {
+      "id": "snapshot-saved-id",
+      "building": "cli",
+      "area": "commands",
+      "name": "identifySaved",
+      "kind": "function",
+      "path": "src/commands/snapshot/save.ts",
+      "symbol": "identifySaved",
+      "lines": "40-49",
+      "summary": "Turns the before/after id sets into one saved snapshot id; zero new ids or a failed read is undetermined, two new ids are ambiguous, and the message says which."
     }
   ],
   "journeys": [
@@ -3903,7 +4035,7 @@
           ]
         },
         {
-          "story": "Encode and hash an archive capped at 1 MiB; list verified receipts to avoid replaying an obsolete snapshot after an A→B→A change.",
+          "story": "Encode and hash an archive capped at 1 MiB; list verified receipts to avoid replaying an obsolete snapshot after an A\u2192B\u2192A change.",
           "building": "cli",
           "code": [
             "sync-archive",
@@ -4054,18 +4186,21 @@
       "summary": "Destroy the hosted Session, confirm it is gone, then remove the local mapping.",
       "steps": [
         {
-          "story": "Require --yes or interactive y before dispatch, then load the selected Session and save a pending destroy Operation. A refused confirmation returns INVALID_STATE before a provider mutation.",
+          "story": "Require --yes or interactive y before dispatch, then load the selected Session (a local id, ses_ id or bnd_ box id through the resolver) and save a pending destroy Operation. A refused confirmation returns INVALID_STATE and writes nothing.",
           "building": "cli",
           "code": [
             "command-destroy",
-            "lifecycle-run-mutation"
+            "module-confirm-on-tty",
+            "lifecycle-run-mutation",
+            "lifecycle-resolve-session"
           ]
         },
         {
-          "story": "Send destroySession with its idempotency key and poll the operation under the lifecycle deadline.",
+          "story": "The provider check and owned-Session read before the wait run against the remaining lifecycle deadline, then destroySession is sent with its idempotency key and the operation is polled under a 5-minute bound, so a stalled pre-wait request fails with OPERATION_TIMEOUT instead of hanging the command.",
           "building": "cli",
           "code": [
             "hosted-mutate",
+            "provider-bounded-pre-wait",
             "hosted-operations"
           ],
           "connection": "cli-destroy-session",
@@ -4289,12 +4424,13 @@
       "summary": "ocbox status shows one Session; for a Session with a Sandbox the provider is asked for its live state.",
       "steps": [
         {
-          "story": "`ocbox status [session]` loads opencloudbox.toml and this folder's lifecycle file. With no Session selected it fails with ENVIRONMENT_NOT_FOUND \"run ocbox start or ocbox use\"; an unknown id fails with the same code.",
+          "story": "`ocbox status [session]` loads the config and this folder's lifecycle file. The selector goes through one resolver: a local UUID/ULID (Session, Sandbox or mapping id), a hosted ses_ id (mapped or adopted), or a hosted bnd_ box id (resolved on the server). No selection is ENVIRONMENT_NOT_FOUND.",
           "building": "cli",
           "code": [
             "command-status",
             "cli-load-config",
-            "lifecycle-status"
+            "lifecycle-status",
+            "lifecycle-resolve-session"
           ]
         },
         {
@@ -4339,10 +4475,11 @@
           "building": "cli",
           "code": [
             "command-ls",
+            "command-ls-structured",
             "command-session-line",
             "output-writer"
           ],
-          "story": "Human output marks the selected Session with * and shows local Session/provider state, or No Sessions for an empty file. --json/--jsonl emit the structured views through the redacting output writer."
+          "story": "Human output marks the selected Session with * and shows local/provider state, or No Sessions. --json prints `operation` as the hosted Operation id `ocbox operation get` accepts (null when unrecorded) and the local Operation id as `localOperationId`."
         }
       ]
     },
@@ -4352,15 +4489,16 @@
       "summary": "ocbox use makes an existing Session the one later commands act on.",
       "steps": [
         {
-          "story": "`ocbox use <session>` requires a UUID or ULID id, loads opencloudbox.toml and builds the lifecycle service for this folder.",
+          "story": "`ocbox use <session>` loads opencloudbox.toml and builds the lifecycle service for this folder. The id goes through the one Session resolver, so a local UUID/ULID, a hosted ses_ id or a hosted bnd_ box id all work; an unknown hosted box is read from the API and adopted into a new local Session.",
           "building": "cli",
           "code": [
             "command-use",
-            "cli-load-config"
+            "cli-load-config",
+            "lifecycle-resolve-session"
           ]
         },
         {
-          "story": "Under the lifecycle file lock the active Session id is replaced. An id that is not in the file fails with ENVIRONMENT_NOT_FOUND and nothing changes; the Session is not contacted at the provider.",
+          "story": "Selecting the resolved Session replaces the active id under the lifecycle file lock. A local id not in the file fails with SANDBOX_NOT_FOUND and nothing changes; a hosted box is adopted first (API read, login-scoped mapping, new Session), so exec, sync and the lifecycle commands work on it.",
           "building": "cli",
           "code": [
             "lifecycle-use",
@@ -4548,7 +4686,7 @@
       "summary": "ocbox agent remove takes out only the entries the adapter owns and keeps everything the user added.",
       "steps": [
         {
-          "story": "Removal starts from the ownership grammar, not the manifest alone: only the exact `ocbox agent hook …` hook and the allow rule Bash(ocbox exec:*) (Claude Code) or exact owned hook groups (Codex) count as owned.",
+          "story": "Removal starts from the ownership grammar, not the manifest alone: only the exact `ocbox agent hook \u2026` hook and the allow rule Bash(ocbox exec:*) (Claude Code) or exact owned hook groups (Codex) count as owned.",
           "building": "cli",
           "code": [
             "command-agent-remove",
@@ -4588,7 +4726,7 @@
             "module-metadata-client",
             "metadata-dispatch"
           ],
-          "story": "Build an issuer-bound metadata client; validate names (1–200), nonempty IDs and optional page limit (1–100). SIGINT supplies AbortSignal and the listener is disposed after completion."
+          "story": "Build an issuer-bound metadata client; validate names (1\u2013200), nonempty IDs and optional page limit (1\u2013100). SIGINT supplies AbortSignal and the listener is disposed after completion."
         },
         {
           "building": "cli",
@@ -4649,7 +4787,7 @@
             "module-metadata-client",
             "metadata-dispatch"
           ],
-          "story": "Build an issuer-bound metadata client; validate names (1–200), nonempty IDs and optional page limit (1–100). SIGINT supplies AbortSignal and the listener is disposed after completion."
+          "story": "Build an issuer-bound metadata client; validate names (1\u2013200), nonempty IDs and optional page limit (1\u2013100). SIGINT supplies AbortSignal and the listener is disposed after completion."
         },
         {
           "building": "cli",
@@ -4739,13 +4877,13 @@
       "summary": "Alternative public client/provider entry points, not one ordered request sequence. Normal CLI flows are separate; list/preview/operation-cancel ports are callable by embedding but have no CLI command.",
       "steps": [
         {
-          "story": "Alternative project list: request one page with cursor/limit (1–100), require 200 and validate ProjectPageSchema. CLI project list and init use this dispatch.",
+          "story": "Alternative project list: request one page with cursor/limit (1\u2013100), require 200 and validate ProjectPageSchema. CLI project list and init use this dispatch.",
           "building": "cli",
           "code": "metadata-dispatch",
           "connection": "api-list-projects"
         },
         {
-          "story": "Alternative project create: validate a 1–200-character name, generate or retain the mutation key, require 201 and validate ProjectSchema.",
+          "story": "Alternative project create: validate a 1\u2013200-character name, generate or retain the mutation key, require 201 and validate ProjectSchema.",
           "building": "cli",
           "code": "metadata-dispatch",
           "connection": "api-create-project"
@@ -4763,13 +4901,13 @@
           "connection": "api-update-project"
         },
         {
-          "story": "Alternative environment list: require project ID, request one cursor page with limit 1–100 and validate EnvironmentPageSchema after 200.",
+          "story": "Alternative environment list: require project ID, request one cursor page with limit 1\u2013100 and validate EnvironmentPageSchema after 200.",
           "building": "cli",
           "code": "metadata-dispatch",
           "connection": "api-list-environments"
         },
         {
-          "story": "Alternative environment create: require project ID and a 1–200-character name, send a mutation key and validate EnvironmentSchema after 201.",
+          "story": "Alternative environment create: require project ID and a 1\u2013200-character name, send a mutation key and validate EnvironmentSchema after 201.",
           "building": "cli",
           "code": "metadata-dispatch",
           "connection": "api-create-environment"
@@ -4870,13 +5008,13 @@
           "connection": "cli-cancel-execution"
         },
         {
-          "story": "Submit a shell string or shell-quoted argv via createExecution; clamp the rounded timeout to 1–3600 seconds, persist lastExecutionId and start event collection.",
+          "story": "Submit a shell string or shell-quoted argv via createExecution; clamp the rounded timeout to 1\u20133600 seconds, persist lastExecutionId and start event collection.",
           "building": "cli",
           "code": "provider-execute",
           "connection": "cli-create-execution"
         },
         {
-          "story": "Embedded preview create clamps TTL to 60–86400 seconds and validates the returned URL protocol and absence of credentials. No CLI command invokes previews.",
+          "story": "Embedded preview create clamps TTL to 60\u201386400 seconds and validates the returned URL protocol and absence of credentials. No CLI command invokes previews.",
           "building": "cli",
           "code": "provider-create-preview",
           "connection": "api-create-preview"
@@ -5449,11 +5587,13 @@
           ]
         },
         {
-          "story": "The lifecycle then records the failure: the create Operation becomes failed and the Session moves to error. A timeout or cancel is treated as ambiguous and keeps the Session in creating so the same create can be resumed.",
+          "story": "The failure is recorded: the create Operation becomes failed. A definite refusal deletes the local Session only after the server proves no unmapped Session holds the requested spec; a kept box or a failed check leaves it in state error. A timeout stays ambiguous.",
           "building": "cli",
           "code": [
             "lifecycle-continue-create",
-            "lifecycle-record-failure"
+            "lifecycle-record-failure",
+            "lifecycle-create-left-nothing-behind",
+            "provider-create-evidence"
           ],
           "on_failure": [
             {
@@ -5729,6 +5869,56 @@
           ]
         }
       ]
+    },
+    {
+      "id": "cli-snapshots",
+      "name": "Save, list, restore and delete Session snapshots",
+      "summary": "Every snapshot command resolves the box through the one Session resolver, then starts a durable snapshot Operation on the hosted routes and waits for it; delete and save learn the snapshot id from the box list.",
+      "steps": [
+        {
+          "story": "`ocbox snapshot save|list|restore|delete [<box>]` resolves <box> through the one resolver (local id, ses_ id, or bnd_ box id) and turns it into the hosted ses_ id the snapshot routes take; with no box it uses the selected Session.",
+          "building": "cli",
+          "code": [
+            "command-snapshot-save",
+            "module-hosted-session-ref",
+            "lifecycle-resolve-session"
+          ]
+        },
+        {
+          "story": "Save reads the box snapshot list, starts snapshot_create under an idempotency key and waits; it then re-reads the list and prints the id that appeared, or says the id could not be determined. --json carries snapshotId.",
+          "building": "cli",
+          "code": [
+            "command-snapshot-save",
+            "snapshot-saved-id"
+          ],
+          "on_failure": [
+            {
+              "story": "A refusal prints its API reason and next step; snapshot_limit_reached names `ocbox snapshot delete` as the way to free a slot.",
+              "building": "cli",
+              "code": [
+                "command-snapshot-delete"
+              ]
+            }
+          ]
+        },
+        {
+          "story": "Delete needs --yes or a y at the prompt (a pipe or CI answers no). The id must appear in the box list; an unknown id fails with snapshot_not_found and a non-zero exit before any delete is sent.",
+          "building": "cli",
+          "code": [
+            "command-snapshot-delete",
+            "module-confirm-on-tty"
+          ],
+          "on_failure": [
+            {
+              "story": "An unknown id or a failed delete keeps the snapshot and exits non-zero; deleted prints only for a listed id whose Operation succeeded.",
+              "building": "cli",
+              "code": [
+                "command-snapshot-delete"
+              ]
+            }
+          ]
+        }
+      ]
     }
   ],
   "guides": [
@@ -5814,7 +6004,8 @@
         "cli-cancel",
         "cli-exec-output",
         "cli-start-denied",
-        "operation-resume"
+        "operation-resume",
+        "cli-snapshots"
       ]
     },
     {
