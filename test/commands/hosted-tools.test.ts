@@ -421,6 +421,72 @@ describe('session get command', () => {
   })
 })
 
+describe('session get command with a local Session ID', () => {
+  it('resolves a local Session ID to its mapped hosted Session', async () => {
+    // A local ID copied from `ocbox ls` is not a hosted ID; one resolver turns
+    // it into the mapped `ses_` ID before the read, so the route is the same
+    // as for a hosted ID. The login-scoped mapping lookup is stubbed because
+    // the store's scope is derived from the real signed-in login, which this
+    // table builds through the credential store.
+    process.env['OCBOX_PROJECT_ID'] = 'prj_1'
+    const localSessionId = '11111111-1111-4111-8111-111111111111'
+    const hostedSessionId = 'ses_0123456789abcdef0123456789abcd'
+    const calls: string[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: unknown) => {
+        const path = new URL(String(input)).pathname
+        calls.push(path)
+        return jsonResponse(session({ id: hostedSessionId }))
+      }),
+    )
+    const { OcboxSandboxProvider } = await import('../../src/providers/ocbox/provider.js')
+    vi.spyOn(OcboxSandboxProvider.prototype, 'hostedSessionIdForLocalSession').mockResolvedValue(
+      hostedSessionId,
+    )
+    // Seed a local Session the resolver finds; the hosted mapping read is the
+    // stubbed seam above.
+    const { LifecycleStore, projectIdForPath } = await import('../../src/lifecycle/index.js')
+    const { resolve } = await import('node:path')
+    const { SessionIdSchema } = await import('../../src/domain/ids.js')
+    const timestamp = now()
+    const lifecycle = new LifecycleStore(state, projectIdForPath(resolve(process.cwd())))
+    await lifecycle.update((current) => ({
+      ...current,
+      activeSessionId: SessionIdSchema.parse(localSessionId),
+      sessions: {
+        [localSessionId]: {
+          bindings: [
+            {
+              boundAt: timestamp,
+              id: '44444444-4444-4444-8444-444444444444',
+              ordinal: 0,
+              releasedAt: timestamp,
+              role: 'primary',
+              sandboxId: '22222222-2222-4222-8222-222222222222',
+              sessionId: localSessionId,
+            },
+          ],
+          createdAt: timestamp,
+          currentOperationId: null,
+          id: SessionIdSchema.parse(localSessionId),
+          projectId: '55555555-5555-4555-8555-555555555555',
+          providerVerifiedAt: timestamp,
+          sandboxDeletionVerifiedAt: timestamp,
+          state: 'destroyed',
+          updatedAt: timestamp,
+        },
+      },
+    }))
+
+    await SessionGet.run([...runArguments(), localSessionId], { root: process.cwd() })
+
+    expect(process.exitCode ?? 0).toBe(0)
+    expect(calls).toContain(`/v1/sessions/${hostedSessionId}`)
+    expect(calls).not.toContain(`/v1/sessions/${localSessionId}`)
+  })
+})
+
 describe('gpu check command', () => {
   it('sends the GPU query in the MCP units and prints the answer', async () => {
     const calls: { path: string; query: Record<string, string> }[] = []

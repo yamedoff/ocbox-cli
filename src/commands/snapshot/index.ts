@@ -1,24 +1,15 @@
 import { Command } from '@oclif/core'
-import { resolve } from 'node:path'
 import { z } from 'zod'
 import { envelopeOf, mapApiFailureToOcboxError, toRequestId } from '../../api/client/errors.js'
 import type { OcboxApiClient } from '../../api/client/index.js'
 import type { ApiResult } from '../../api/generated/client.js'
 import { runtimeFlags } from '../../cli/base-command.js'
-import {
-  createLifecycleService,
-  loadProjectConfig,
-  resolveAccountStateDirectory,
-  resolveStateDirectory,
-  type RuntimeFlags,
-} from '../../cli/runtime.js'
-import { SessionIdSchema } from '../../contracts.js'
+import type { RuntimeFlags } from '../../cli/runtime.js'
 import { OcboxError } from '../../errors/index.js'
 import { parseHostedResponse } from '../../hosted/response.js'
-import { LifecycleStore, projectIdForPath } from '../../lifecycle/index.js'
+import { resolveHostedSessionRef } from '../../hosted/session-ref.js'
 import { HostedOperationSchema } from '../../metadata/client.js'
 import { hostedFlags } from '../../metadata/command.js'
-import { createOcboxProvider } from '../../providers/ocbox/factory.js'
 import { waitForHostedOperation } from '../../providers/ocbox/operations.js'
 
 const USAGE = [
@@ -77,6 +68,36 @@ export const SessionSnapshotListSchema = z.strictObject({
 })
 export type SessionSnapshotList = z.infer<typeof SessionSnapshotListSchema>
 
+/**
+ * Names the snapshot a save created. The snapshot routes do not return the new
+ * id from the Operation, so the id is learned by diffing the box's list before
+ * and after the wait. Two new ids (parallel saves) are ambiguous; none means
+ * the list could not be refreshed. `id` stays null in those cases and the
+ * printed message says the id could not be determined.
+ */
+export interface SavedSnapshot {
+  readonly id: string | null
+  /** Why `id` is null: another save landed too, or the list could not be read. */
+  readonly undetermined?: 'ambiguous' | 'unverified' | undefined
+}
+
+/** Snapshot ids present in `after` that `before` did not hold, in list order. */
+export function appearedSnapshotIds(
+  before: readonly string[],
+  after: readonly string[],
+): readonly string[] {
+  const known = new Set(before)
+  return after.filter((id) => !known.has(id))
+}
+
+/** The human suffix naming the new snapshot, or why it cannot be named. */
+export function savedSnapshotText(saved: SavedSnapshot): string {
+  if (saved.id !== null) return `snapshot ${saved.id}`
+  return saved.undetermined === 'ambiguous'
+    ? 'the new snapshot id could not be determined (another snapshot appeared at the same time)'
+    : 'the new snapshot id could not be determined'
+}
+
 /** The Operation fields the snapshot commands read, from either wire schema. */
 export interface SnapshotOperationError {
   readonly code: string
@@ -122,62 +143,22 @@ export function snapshotListLine(snapshots: readonly SessionSnapshot[]): string 
   return snapshots.length === 0 ? 'No snapshots' : snapshots.map(snapshotLine).join('\n')
 }
 
-/** A hosted Session ID is already the ID the snapshot routes take. */
-const HOSTED_SESSION_ID_PATTERN = /^ses_[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/
-
 /**
- * Resolves `[<box>]` the same way stop and exec resolve the selected Session.
- * A hosted `ses_` ID is accepted as-is, because that is what the MCP snapshot
- * tools take. A tracked Session is mapped to its hosted ID through the
- * provider's own login-scoped lookup, the same record `exec` and `sync` read;
- * only a fake-provider Session without a hosted mapping keeps its local ID.
+ * Resolves `[<box>]` the same way stop, exec and `session get` resolve the
+ * selected Session: through the lifecycle's one resolver, so a local
+ * UUID/ULID, a hosted `ses_` ID and a hosted `bnd_` box ID all work. A `ses_`
+ * ID passes through untouched (the MCP snapshot tools take exactly that). The
+ * resolver adopts an unknown hosted box into local state, then the provider's
+ * login-scoped mapping turns the local Session into the hosted ID the snapshot
+ * routes take; only a fake-provider Session without a mapping keeps its local
+ * ID.
  */
-export async function resolveSnapshotSession(
+export function resolveSnapshotSession(
   flags: RuntimeFlags,
   box: string | undefined,
   signal?: AbortSignal,
 ): Promise<string> {
-  if (box !== undefined && HOSTED_SESSION_ID_PATTERN.test(box)) return box
-  const config = await loadProjectConfig(flags)
-  const stateDirectory = resolveStateDirectory(flags)
-  const lifecycleStateDirectory = await resolveAccountStateDirectory(
-    flags,
-    stateDirectory,
-    config.provider.name === 'ocbox',
-    signal,
-  )
-  const store = new LifecycleStore(
-    lifecycleStateDirectory,
-    projectIdForPath(resolve(process.cwd())),
-  )
-  const state = await store.load()
-  if (box !== undefined && !Object.hasOwn(state.sessions, box)) {
-    if (Object.hasOwn(state.sandboxes, box)) {
-      throw new OcboxError({
-        code: 'INVALID_SPEC',
-        message: 'That is a Sandbox ID, not a Session ID; run `ocbox ls` to copy a Session ID.',
-        requestId: toRequestId(null),
-      })
-    }
-    // A UUID/ULID the local store does not track may be a hosted Session this
-    // CLI never created (for example one from MCP). Send it to the API so the
-    // user sees the API's own not-found reason instead of a local guess.
-    const hosted = SessionIdSchema.safeParse(box)
-    if (hosted.success) return hosted.data
-  }
-  const view = await (await createLifecycleService(flags, signal, lifecycleStateDirectory)).status(
-    box,
-  )
-  if (config.provider.name !== 'ocbox') return view.session.id
-  const hostedProjectId = flags.project ?? process.env['OCBOX_PROJECT_ID'] ?? config.projectId
-  if (hostedProjectId === undefined) return view.session.id
-  const provider = createOcboxProvider({
-    stateDirectory,
-    ...(flags['api-url'] === undefined ? {} : { apiUrl: flags['api-url'] }),
-    projectId: hostedProjectId,
-  })
-  provider.bindLifecycleStore(store)
-  return (await provider.hostedSessionIdForLocalSession(view.session.id)) ?? view.session.id
+  return resolveHostedSessionRef(flags, box, signal)
 }
 
 /**

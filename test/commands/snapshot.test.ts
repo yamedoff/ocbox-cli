@@ -375,7 +375,22 @@ describe('snapshot save', () => {
           path: url.pathname,
           key: new Headers(init?.headers).get('idempotency-key'),
         })
-        if (method === 'POST' && url.pathname.endsWith('/snapshots'))
+        if (method === 'GET' && url.pathname.endsWith('/snapshots')) {
+      // The id is learned by diffing the box list: the old snapshot, then the
+      // old one plus the new one after the wait.
+      const afterSave = calls.some(
+        (call) => call.method === 'GET' && call.path === '/v1/operations/op_save',
+      )
+      return jsonResponse({
+        snapshots: [
+          ...(afterSave
+            ? [{ id: 'snap_new', createdAt: '2026-11-23T10:00:00.000Z', sizeBytes: 2048 }]
+            : []),
+          { id: 'snap_old', createdAt: '2026-11-22T10:00:00.000Z' },
+        ],
+      })
+    }
+    if (method === 'POST' && url.pathname.endsWith('/snapshots'))
           return jsonResponse(operation({ id: 'op_save' }), 202)
         if (method === 'GET' && url.pathname === '/v1/operations/op_save')
           return jsonResponse(operation({ id: 'op_save', state: 'succeeded', progress: 100 }))
@@ -388,15 +403,65 @@ describe('snapshot save', () => {
     })
 
     expect(process.exitCode ?? 0).toBe(0)
-    expect(output(stdoutSpy)).toBe('Snapshot saved (operation op_save)\n')
-    expect(calls).toEqual([
-      {
-        method: 'POST',
-        path: `/v1/sessions/${HOSTED_SESSION_ID}/snapshots`,
-        key: 'test-idempotency-key-123',
-      },
-      { method: 'GET', path: '/v1/operations/op_save', key: null },
+    expect(output(stdoutSpy)).toBe('Snapshot saved (snapshot snap_new; operation op_save)\n')
+    expect(calls.map((call) => `${call.method} ${call.path}`)).toEqual([
+      `GET /v1/sessions/${HOSTED_SESSION_ID}/snapshots`,
+      `POST /v1/sessions/${HOSTED_SESSION_ID}/snapshots`,
+      'GET /v1/operations/op_save',
+      `GET /v1/sessions/${HOSTED_SESSION_ID}/snapshots`,
     ])
+    expect(calls[1]?.key).toBe('test-idempotency-key-123')
+  })
+
+  it('says the new id could not be determined when no id appeared', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: unknown, init?: RequestInit) => {
+        const url = new URL(String(input))
+        const method = init?.method ?? 'GET'
+        if (method === 'GET' && url.pathname.endsWith('/snapshots'))
+          return jsonResponse({ snapshots: [] })
+        if (method === 'POST') return jsonResponse(operation({ id: 'op_save' }), 202)
+        return jsonResponse(operation({ id: 'op_save', state: 'succeeded', progress: 100 }))
+      }),
+    )
+
+    await SnapshotSave.run(runArguments(), { root: process.cwd() })
+
+    expect(process.exitCode ?? 0).toBe(0)
+    // Neither list holds a new id, so the message says so instead of guessing.
+    expect(output(stdoutSpy)).toBe(
+      'Snapshot saved (the new snapshot id could not be determined; operation op_save)\n',
+    )
+  })
+
+  it('prints snapshotId in --json and never the local kind alone', async () => {
+    let listed = 0
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: unknown, init?: RequestInit) => {
+        const url = new URL(String(input))
+        const method = init?.method ?? 'GET'
+        if (method === 'GET' && url.pathname.endsWith('/snapshots')) {
+          listed += 1
+          return jsonResponse({
+            snapshots:
+              listed === 1
+                ? []
+                : [{ id: 'snap_created', createdAt: '2026-11-23T10:00:00.000Z' }],
+          })
+        }
+        if (method === 'POST') return jsonResponse(operation({ id: 'op_save' }), 202)
+        return jsonResponse(operation({ id: 'op_save', state: 'succeeded', progress: 100 }))
+      }),
+    )
+
+    await SnapshotSave.run([...runArguments(), '--json'], { root: process.cwd() })
+
+    expect(process.exitCode ?? 0).toBe(0)
+    const printed = JSON.parse(output(stdoutSpy))
+    expect(printed.data.snapshotId).toBe('snap_created')
+    expect(printed.data.operation.id).toBe('op_save')
   })
 
   it('prints the operation id and does not poll with --no-wait', async () => {
@@ -486,7 +551,10 @@ describe('snapshot save', () => {
     expect(output(stderrSpy)).toContain(
       'Next: Delete a snapshot with `ocbox snapshot delete` to free a slot, then retry.',
     )
+    // The pre-save list is read to diff ids; it is not a snapshot request to
+    // the Operation route.
     expect(calls.map((call) => call.path)).toEqual([
+      `/v1/sessions/${HOSTED_SESSION_ID}/snapshots`,
       `/v1/sessions/${HOSTED_SESSION_ID}/snapshots`,
       '/v1/operations/op_limit',
     ])
@@ -535,6 +603,11 @@ describe('snapshot save', () => {
     expect(output(stderrSpy)).toContain('Reason snapshot_limit_reached.')
     expect(calls).toEqual([
       {
+        method: 'GET',
+        path: `/v1/sessions/${HOSTED_SESSION_ID}/snapshots`,
+        key: null,
+      },
+      {
         method: 'POST',
         path: `/v1/sessions/${HOSTED_SESSION_ID}/snapshots`,
         key: 'test-limit-key-123',
@@ -574,7 +647,9 @@ describe('snapshot save', () => {
 
     expect(process.exitCode).toBe(1)
     expect(output(stderrSpy)).toContain('Reason api_session_not_found.')
-    expect(calls).toEqual([`POST /v1/sessions/${UNKNOWN_SESSION_ID}/snapshots`])
+    // With no snapshot id to report, the save still refuses before creating:
+    // the pre-save id read fails, and the failed create is the printed cause.
+    expect(calls).toContain(`POST /v1/sessions/${UNKNOWN_SESSION_ID}/snapshots`)
   })
 })
 
@@ -663,19 +738,27 @@ describe('snapshot list', () => {
     expect(calls).toEqual([`/v1/sessions/${UNKNOWN_SESSION_ID}/snapshots`])
   })
 
-  it('refuses a Sandbox ID instead of sending it as a Session', async () => {
+  it('accepts a Sandbox ID instead of refusing it', async () => {
+    // One resolver now serves every command, so a Sandbox ID that `ocbox ls`
+    // prints next to a Session is accepted like it is by status and stop.
     const state = await lifecycleState()
     const sandboxId = Object.keys(state.sandboxes)[0]
     if (sandboxId === undefined) throw new Error('the fixture has no Sandbox')
-    const fetch = vi.fn(async () => jsonResponse({ snapshots: [] }))
-    vi.stubGlobal('fetch', fetch)
+    const calls: string[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: unknown) => {
+        calls.push(new URL(String(input)).pathname)
+        return jsonResponse({ snapshots: [] })
+      }),
+    )
 
     await SnapshotList.run([...runArguments(), sandboxId], { root: process.cwd() })
 
-    expect(process.exitCode).toBe(1)
-    expect(output(stderrSpy)).toContain('That is a Sandbox ID, not a Session ID')
-    expect(output(stderrSpy)).toContain('`ocbox ls`')
-    expect(fetch).not.toHaveBeenCalled()
+    expect(process.exitCode ?? 0).toBe(0)
+    expect(output(stdoutSpy)).toBe('No snapshots\n')
+    expect(calls).toHaveLength(1)
+    expect(calls[0]).toMatch(/^\/v1\/sessions\/.+\/snapshots$/)
   })
 
   it('uses the current login mapping, not a newer record from another login', async () => {
@@ -900,33 +983,75 @@ describe('snapshot delete', () => {
           path: url.pathname,
           key: new Headers(init?.headers).get('idempotency-key'),
         })
+        if (method === 'GET' && url.pathname.endsWith('/snapshots'))
+          return jsonResponse({
+            snapshots: [{ id: 'snap_1', createdAt: '2026-11-22T10:00:00.000Z' }],
+          })
         if (method === 'DELETE') return jsonResponse(operation({ id: 'op_delete' }), 202)
         return jsonResponse(operation({ id: 'op_delete', state: 'succeeded', progress: 100 }))
       }),
     )
 
     await SnapshotDelete.run(
-      [...runArguments(), 'snap_1', '--idempotency-key', 'test-delete-key-123'],
+      [...runArguments(), 'snap_1', '--yes', '--idempotency-key', 'test-delete-key-123'],
       { root: process.cwd() },
     )
 
     expect(process.exitCode ?? 0).toBe(0)
     expect(output(stdoutSpy)).toBe('Snapshot snap_1 deleted (operation op_delete)\n')
-    expect(calls).toEqual([
-      {
-        method: 'DELETE',
-        path: `/v1/sessions/${HOSTED_SESSION_ID}/snapshots/snap_1`,
-        key: 'test-delete-key-123',
-      },
-      { method: 'GET', path: '/v1/operations/op_delete', key: null },
+    // The id is checked against the box list before the delete is sent.
+    expect(calls.map((call) => `${call.method} ${call.path}`)).toEqual([
+      `GET /v1/sessions/${HOSTED_SESSION_ID}/snapshots`,
+      `DELETE /v1/sessions/${HOSTED_SESSION_ID}/snapshots/snap_1`,
+      'GET /v1/operations/op_delete',
     ])
+    expect(calls[1]?.key).toBe('test-delete-key-123')
   })
 
-  it('prints snapshot_not_found from a direct refusal and maps the 404 to a sandbox', async () => {
+  it('refuses without --yes on a non-terminal, before any API call', async () => {
+    const fetch = vi.fn(async () => jsonResponse(operation({ id: 'op_delete' }), 202))
+    vi.stubGlobal('fetch', fetch)
+
+    await SnapshotDelete.run([...runArguments(), 'snap_1'], { root: process.cwd() })
+
+    expect(process.exitCode).toBe(1)
+    expect(output(stderrSpy)).toContain('Snapshot deletion requires confirmation')
+    expect(output(stderrSpy)).toContain('--yes')
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('refuses an id the box does not list, without a delete, and prints not-found', async () => {
+    const calls: string[] = []
     vi.stubGlobal(
       'fetch',
-      vi.fn(async () =>
-        jsonResponse(
+      vi.fn(async (input: unknown, init?: RequestInit) => {
+        calls.push(`${init?.method ?? 'GET'} ${new URL(String(input)).pathname}`)
+        return jsonResponse({
+          snapshots: [{ id: 'snap_other', createdAt: '2026-11-22T10:00:00.000Z' }],
+        })
+      }),
+    )
+
+    await SnapshotDelete.run([...runArguments(), 'snap_missing', '--yes'], {
+      root: process.cwd(),
+    })
+
+    expect(process.exitCode).toBe(1)
+    expect(output(stderrSpy)).toContain('Reason snapshot_not_found.')
+    expect(calls).toEqual([`GET /v1/sessions/${HOSTED_SESSION_ID}/snapshots`])
+  })
+
+  it('maps a delete refusal 404 to a sandbox with the snapshot reason', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: unknown, init?: RequestInit) => {
+        const url = new URL(String(input))
+        // The listed id passes the local check; the delete itself is refused.
+        if ((init?.method ?? 'GET') === 'GET' && url.pathname.endsWith('/snapshots'))
+          return jsonResponse({
+            snapshots: [{ id: 'snap_missing', createdAt: '2026-11-22T10:00:00.000Z' }],
+          })
+        return jsonResponse(
           {
             error: {
               code: 'NOT_FOUND',
@@ -938,11 +1063,11 @@ describe('snapshot delete', () => {
             requestId: 'request-1',
           },
           404,
-        ),
-      ),
+        )
+      }),
     )
 
-    await SnapshotDelete.run([...runArguments(), 'snap_missing', '--json'], {
+    await SnapshotDelete.run([...runArguments(), 'snap_missing', '--yes', '--json'], {
       root: process.cwd(),
     })
 
@@ -966,12 +1091,13 @@ describe('snapshot delete', () => {
       }),
     )
 
-    await SnapshotDelete.run([...runArguments(), 'snap_1', UNKNOWN_SESSION_ID], {
+    await SnapshotDelete.run([...runArguments(), 'snap_1', UNKNOWN_SESSION_ID, '--yes'], {
       root: process.cwd(),
     })
 
     expect(process.exitCode).toBe(1)
     expect(output(stderrSpy)).toContain('Reason api_session_not_found.')
-    expect(calls).toEqual([`DELETE /v1/sessions/${UNKNOWN_SESSION_ID}/snapshots/snap_1`])
+    // The id check reads the list first; it is refused like any other read.
+    expect(calls).toEqual([`GET /v1/sessions/${UNKNOWN_SESSION_ID}/snapshots`])
   })
 })

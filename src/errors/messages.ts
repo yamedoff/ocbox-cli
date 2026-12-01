@@ -5,7 +5,7 @@ import { DEFAULT_API_URL } from '../providers/ocbox/defaults.js'
  * makes `init`, `use`, `status`, `stop`, and `exec` answer the same way.
  */
 export const INVALID_SESSION_ID_MESSAGE =
-  'Session ID must be a UUID or ULID; run `ocbox ls` to copy one.'
+  'Session ID must be a local UUID/ULID, a hosted ses_ Session ID, or a hosted bnd_ box ID; run `ocbox ls` to copy one.'
 
 export const NOT_LOGGED_IN_MESSAGE =
   'Not logged in. Run `ocbox auth login`, or pass --provider fake to use the local test harness (nothing runs remotely).'

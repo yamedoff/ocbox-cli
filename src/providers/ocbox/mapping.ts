@@ -104,3 +104,14 @@ export function lifecycleObservationFor(
     rawState: observation.rawState,
   }
 }
+
+/**
+ * Reads the hosted box (`bnd_…`) a Session's primary binding names, for a
+ * selector a user copied from the API or another tool. A Session keeps one
+ * primary binding at a time in v0.1, so the primary's `sandboxId` is its box.
+ * A released binding is never returned; an unknown Session returns null.
+ */
+export function primaryBindingOf(session: HostedSession): SandboxBinding | null {
+  const primary = resolvePrimaryBinding(session)
+  return primary === null || primary.releasedAt !== null ? null : primary
+}
