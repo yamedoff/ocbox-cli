@@ -62,6 +62,12 @@ export const HostedOperationSchema = z
     requestId: z.string().min(1).max(128),
     error: HostedSafeErrorSchema.nullable(),
     resource: HostedResourceLinkSchema.nullable(),
+    /**
+     * How long the server would like the client to wait before the next poll,
+     * when it names one. Optional and additive: the vendored contract does not
+     * publish it yet, and an Operation without it keeps the client's cadence.
+     */
+    pollAfterMilliseconds: z.number().int().nonnegative().max(60_000).optional(),
   })
   .readonly()
 

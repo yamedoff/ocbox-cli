@@ -18,6 +18,8 @@ export interface VersionGateOptions {
   readonly currentVersion?: string | undefined
   readonly fetch?: typeof globalThis.fetch | undefined
   readonly timeoutMilliseconds?: number | undefined
+  /** Aborts the meta request early; startup uses it once the command is done. */
+  readonly signal?: AbortSignal | undefined
 }
 
 export interface VersionGateResult {
@@ -81,13 +83,17 @@ export async function checkCliVersionGate(
     return { status: 'unknown', currentVersion }
   }
   let minimumVersion: string | undefined
+  // The caller's early-abort and the request's own timeout both apply; either
+  // one cancels the meta request and the gate stays open.
+  const timeout = AbortSignal.timeout(options.timeoutMilliseconds ?? API_META_TIMEOUT_MILLISECONDS)
+  const signal = options.signal === undefined ? timeout : AbortSignal.any([timeout, options.signal])
   try {
     const response = await fetchImpl(`${apiBase(apiUrl)}${API_META_PATH}`, {
       headers: {
         accept: 'application/json',
         'user-agent': `ocbox-cli/${currentVersion}`,
       },
-      signal: AbortSignal.timeout(options.timeoutMilliseconds ?? API_META_TIMEOUT_MILLISECONDS),
+      signal,
     })
     if (!response.ok) {
       outdated = undefined

@@ -53,7 +53,6 @@ it('uses the default API for init and start, saves the project, and honors proje
     schemaVersion: 1,
     issuer: endpoints.issuer,
     clientId: endpoints.clientId,
-    audience: 'cli',
     scopes: credential.scopes,
     expiresAt: credential.expiresAt,
     identity: key,

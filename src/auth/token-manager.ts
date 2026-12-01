@@ -44,7 +44,7 @@ export type RefreshGate = <Result>(
 /**
  * Issuance binding facts. A stored credential is only usable when the
  * machine-level metadata attests that it was minted by the same configured
- * issuer for the same client and `cli` audience, for exactly this credential
+ * issuer for the same client, for exactly this credential
  * identity, and that it covers the required scopes — staging or foreign-host
  * credentials cannot be replayed against another configured API.
  */
@@ -71,7 +71,7 @@ export function credentialFromTokenPair(pair: CliTokenPair, now: number): Hosted
   return HostedOAuthCredentialSchema.parse({
     accessToken: pair.accessToken,
     expiresAt: new Date(now + pair.expiresIn * 1_000).toISOString(),
-    refreshToken: pair.refreshToken,
+    ...(pair.refreshToken === undefined ? {} : { refreshToken: pair.refreshToken }),
     scopes: pair.scope.split(' ').filter((scope) => scope.length > 0),
     tokenType: 'Bearer',
   })
@@ -238,8 +238,7 @@ export class HostedTokenManager {
     }
     if (
       !sameIdentity(metadata.identity, this.#options.key) ||
-      metadata.clientId !== binding.expectedClientId ||
-      metadata.audience !== 'cli'
+      metadata.clientId !== binding.expectedClientId
     ) {
       throw new AuthBindingError(
         undefined,
@@ -369,7 +368,14 @@ export class HostedTokenManager {
       this.#assertCredentialBinding(latest, metadata)
       return latest
     }
-    const next = credentialFromTokenPair(pair, this.#options.clock.now())
+    const rotated = credentialFromTokenPair(pair, this.#options.clock.now())
+    // RFC 6749 §6: a refresh response that carries no new refresh token leaves the
+    // presented one in force, so it is carried forward. This server issues `offline_access`
+    // refresh tokens on every rotation; the carry-forward only covers an omitted field.
+    const next =
+      rotated.refreshToken === undefined && current.refreshToken !== undefined
+        ? HostedOAuthCredentialSchema.parse({ ...rotated, refreshToken: current.refreshToken })
+        : rotated
     // Commit before the scope check: the family has already rotated, so the
     // new refresh token must be preserved even when the grant is unusable.
     await this.#options.store.set(this.#options.key, next)

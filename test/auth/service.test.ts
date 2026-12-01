@@ -157,7 +157,6 @@ describe('auth session service', () => {
     expect(h.credentials.sets[0]?.refreshToken).toBe('A'.repeat(48))
     const metadata = h.metadata.value
     expect(metadata?.issuer).toBe('https://api.example.test')
-    expect(metadata?.audience).toBe('cli')
     expect(JSON.stringify(metadata)).not.toContain('a'.repeat(48))
     expect(JSON.stringify(metadata)).not.toContain('A'.repeat(48))
     expect(JSON.stringify(metadata)).not.toContain(CODE)
@@ -205,7 +204,6 @@ describe('auth session service', () => {
     const h = harness()
     await h.credentials.set(TEST_KEY, credentialFromTokenPair(tokenPair('a'), TEST_NOW))
     h.metadata.value = AuthMetadataSchema.parse({
-      audience: 'cli',
       clientId: 'ocb_cli',
       expiresAt: new Date(TEST_NOW + 900_000).toISOString(),
       identity: TEST_KEY,
@@ -216,7 +214,6 @@ describe('auth session service', () => {
     })
     const status = await h.service.status()
     expect(status).toMatchObject({
-      audience: 'cli',
       expired: false,
       issuer: 'https://api.example.test',
       loggedIn: true,
@@ -243,7 +240,6 @@ describe('auth session service', () => {
     const h = harness()
     await h.credentials.set(TEST_KEY, credentialFromTokenPair(tokenPair('a'), TEST_NOW))
     h.metadata.value = AuthMetadataSchema.parse({
-      audience: 'cli',
       clientId: 'ocb_cli',
       expiresAt: new Date(TEST_NOW + 900_000).toISOString(),
       identity: TEST_KEY,
@@ -261,7 +257,6 @@ describe('auth session service', () => {
   it('clears stale metadata when the credential is missing', async () => {
     const h = harness()
     h.metadata.value = AuthMetadataSchema.parse({
-      audience: 'cli',
       clientId: 'ocb_cli',
       expiresAt: new Date(TEST_NOW - 1_000).toISOString(),
       identity: TEST_KEY,
@@ -279,7 +274,6 @@ describe('auth session service', () => {
     const h = harness()
     await h.credentials.set(TEST_KEY, credentialFromTokenPair(tokenPair('a', -1), TEST_NOW))
     h.metadata.value = AuthMetadataSchema.parse({
-      audience: 'cli',
       clientId: 'ocb_cli',
       expiresAt: new Date(TEST_NOW - 1_000).toISOString(),
       identity: TEST_KEY,
@@ -314,7 +308,6 @@ describe('auth session service', () => {
     })
     await h.credentials.set(TEST_KEY, credentialFromTokenPair(tokenPair('a', -1), TEST_NOW))
     h.metadata.value = AuthMetadataSchema.parse({
-      audience: 'cli',
       clientId: 'ocb_cli',
       expiresAt: new Date(TEST_NOW - 1_000).toISOString(),
       identity: TEST_KEY,
@@ -335,7 +328,6 @@ describe('auth session service', () => {
     const h = harness({ revoke: () => Promise.reject(new Error('server down')) })
     await h.credentials.set(TEST_KEY, credentialFromTokenPair(tokenPair('a'), TEST_NOW))
     h.metadata.value = AuthMetadataSchema.parse({
-      audience: 'cli',
       clientId: 'ocb_cli',
       expiresAt: new Date(TEST_NOW + 900_000).toISOString(),
       identity: TEST_KEY,
@@ -352,7 +344,8 @@ describe('auth session service', () => {
       revoked: false,
       revocationReason: 'remote_failed',
     })
-    expect(h.revokeCalls).toHaveLength(1)
+    // Both halves are attempted as separate best-effort calls.
+    expect(h.revokeCalls.map((call) => call.token)).toEqual(['A'.repeat(48), 'a'.repeat(48)])
     expect(h.credentials.values.size).toBe(0)
     expect(h.metadata.value).toBeNull()
   })
@@ -361,7 +354,6 @@ describe('auth session service', () => {
     const h = harness()
     await h.credentials.set(TEST_KEY, credentialFromTokenPair(tokenPair('a'), TEST_NOW))
     h.metadata.value = AuthMetadataSchema.parse({
-      audience: 'cli',
       clientId: 'ocb_cli',
       expiresAt: new Date(TEST_NOW + 900_000).toISOString(),
       identity: TEST_KEY,
@@ -372,7 +364,8 @@ describe('auth session service', () => {
     })
     const result = await h.service.logout()
     expect(result.revoked).toBe(true)
-    expect(h.revokeCalls[0]?.token).toBe('A'.repeat(48))
+    // Refresh first, then the access token, so a family revocation and the bare token both land.
+    expect(h.revokeCalls.map((call) => call.token)).toEqual(['A'.repeat(48), 'a'.repeat(48)])
   })
 
   it('clears local material without sending it to an invalid stored issuer', async () => {
@@ -380,7 +373,6 @@ describe('auth session service', () => {
     const metadata = new MemoryMetadataRepository()
     await credentials.set(TEST_KEY, credentialFromTokenPair(tokenPair('a'), TEST_NOW))
     metadata.value = AuthMetadataSchema.parse({
-      audience: 'cli',
       clientId: 'ocb_cli',
       expiresAt: new Date(TEST_NOW + 900_000).toISOString(),
       identity: TEST_KEY,
@@ -450,7 +442,6 @@ describe('auth session service failure legs', () => {
     const credentials = new MemoryCredentialStore()
     const metadata = new FailingMetadataRepository()
     const previous = AuthMetadataSchema.parse({
-      audience: 'cli',
       clientId: 'ocb_cli',
       expiresAt: new Date(TEST_NOW + 1_000).toISOString(),
       identity: TEST_KEY,
@@ -579,7 +570,6 @@ describe('auth session service failure legs', () => {
     const metadata = new MemoryMetadataRepository()
     await credentials.set(TEST_KEY, credentialFromTokenPair(tokenPair('a'), TEST_NOW))
     metadata.value = AuthMetadataSchema.parse({
-      audience: 'cli',
       clientId: 'ocb_cli',
       expiresAt: new Date(TEST_NOW + 900_000).toISOString(),
       identity: TEST_KEY,
@@ -674,7 +664,6 @@ describe('auth session gate wiring', () => {
     const h = harness()
     await h.credentials.set(TEST_KEY, credentialFromTokenPair(tokenPair('a'), TEST_NOW))
     h.metadata.value = AuthMetadataSchema.parse({
-      audience: 'cli',
       clientId: 'ocb_cli',
       expiresAt: new Date(TEST_NOW + 900_000).toISOString(),
       identity: TEST_KEY,
@@ -741,7 +730,6 @@ describe('auth session gate wiring', () => {
     }
     const metadata = new FailingClearMetadataRepository()
     metadata.value = AuthMetadataSchema.parse({
-      audience: 'cli',
       clientId: 'ocb_cli',
       expiresAt: new Date(TEST_NOW + 900_000).toISOString(),
       identity: TEST_KEY,
@@ -780,7 +768,6 @@ describe('auth session gate wiring', () => {
     const generationTwo = credentialFromTokenPair(tokenPair('b'), TEST_NOW)
     await credentials.set(TEST_KEY, generationOne)
     metadata.value = AuthMetadataSchema.parse({
-      audience: 'cli',
       clientId: 'ocb_cli',
       expiresAt: new Date(TEST_NOW + 900_000).toISOString(),
       identity: TEST_KEY,
@@ -801,7 +788,6 @@ describe('auth session gate wiring', () => {
         writer = gate(async () => {
           await credentials.set(TEST_KEY, generationTwo)
           metadata.value = AuthMetadataSchema.parse({
-            audience: 'cli',
             clientId: 'ocb_cli',
             expiresAt: generationTwo.expiresAt,
             identity: TEST_KEY,
@@ -833,8 +819,9 @@ describe('auth session gate wiring', () => {
     // Revocation and cleanup targeted generation one. The queued writer then
     // committed generation two after logout released the shared lock.
     expect(result.revoked).toBe(true)
-    expect(revokeCalls).toEqual([{ token: 'A'.repeat(48) }])
-    expect(revokeCalls).toHaveLength(1)
+    // Only generation one's tokens (refresh then access) are ever sent; the generation the
+    // queued writer installed afterwards is never presented.
+    expect(revokeCalls).toEqual([{ token: 'A'.repeat(48) }, { token: 'a'.repeat(48) }])
     await expect(credentials.get(TEST_KEY)).resolves.toMatchObject({
       accessToken: 'b'.repeat(48),
     })
@@ -846,7 +833,6 @@ describe('auth session gate wiring', () => {
     const metadata = new MemoryMetadataRepository()
     await credentials.set(TEST_KEY, credentialFromTokenPair(tokenPair('a'), TEST_NOW))
     metadata.value = AuthMetadataSchema.parse({
-      audience: 'cli',
       clientId: 'ocb_cli',
       expiresAt: new Date(TEST_NOW + 900_000).toISOString(),
       identity: TEST_KEY,

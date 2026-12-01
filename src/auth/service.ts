@@ -26,7 +26,6 @@ import { credentialFromTokenPair } from './token-manager.js'
 export interface AuthStatusView {
   readonly loggedIn: boolean
   readonly issuer: string | null
-  readonly audience: 'cli' | null
   readonly scopes: readonly string[]
   readonly expiresAt: string | null
   /** The access token's own expiry; it never decides `loggedIn` by itself. */
@@ -80,14 +79,13 @@ export interface AuthSessionServiceOptions {
 }
 
 function statusFrom(
-  metadata: { issuer: string; audience: 'cli'; scopes: readonly string[] } | null,
+  metadata: { issuer: string; scopes: readonly string[] } | null,
   credential: { scopes: readonly string[]; expiresAt: string | null } | null,
   now: number,
   options: { loggedIn?: boolean; reasonCode?: string } = {},
 ): AuthStatusView {
   if (metadata === null || credential === null) {
     return {
-      audience: null,
       expired: false,
       expiresAt: null,
       accessTokenExpiresAt: null,
@@ -100,7 +98,6 @@ function statusFrom(
   const expiry = credential.expiresAt === null ? null : Date.parse(credential.expiresAt)
   const expired = expiry !== null && (Number.isNaN(expiry) || expiry <= now)
   return {
-    audience: metadata.audience,
     expired,
     expiresAt: credential.expiresAt,
     accessTokenExpiresAt: credential.expiresAt,
@@ -200,7 +197,6 @@ export class AuthSessionService {
       // the commit so a failed metadata commit restores exactly what was on
       // disk for this generation instead of leaving a half-written pair.
       const metadata = AuthMetadataSchema.parse({
-        audience: endpoints.audience,
         clientId: endpoints.clientId,
         expiresAt: credential.expiresAt,
         identity: this.#options.credentialKey,
@@ -422,22 +418,38 @@ export class AuthSessionService {
         metadata !== null &&
         sameIdentity(metadata.identity, this.#options.credentialKey)
       ) {
+        let client: CliOAuthClientPort | null = null
         try {
-          const endpoints = this.#logoutEndpoints(metadata)
+          client = this.#options.oauth(this.#logoutEndpoints(metadata))
           revocationAttempted = true
-          const token = credential.refreshToken ?? credential.accessToken
-          const input: RevokeInput = {
-            token,
-            ...(options.signal === undefined ? {} : { signal: options.signal }),
-          }
-          await this.#options.oauth(endpoints).revoke(input)
-          revoked = true
-          revocationReason = 'revoked'
         } catch {
-          revocationReason = revocationAttempted ? 'remote_failed' : 'endpoint_invalid'
-          // Invalid legacy metadata and remote revocation failures never block
-          // local cleanup; the outcome remains explicit in the returned view.
-          revoked = false
+          revocationReason = 'endpoint_invalid'
+        }
+        if (client !== null) {
+          // Revoke both halves as two best-effort calls. The refresh token ends the whole
+          // login on the server (revocation of one token revokes its family), and the access
+          // token is revoked explicitly so it stops working even when no refresh token was
+          // ever issued. A failure of one call does not skip the other, and neither blocks
+          // the local cleanup below.
+          const tokens = [credential.refreshToken, credential.accessToken].filter(
+            (token): token is string => typeof token === 'string' && token.length > 0,
+          )
+          let anyRevoked = false
+          let anyFailed = false
+          for (const token of tokens) {
+            const input: RevokeInput = {
+              token,
+              ...(options.signal === undefined ? {} : { signal: options.signal }),
+            }
+            try {
+              await client.revoke(input)
+              anyRevoked = true
+            } catch {
+              anyFailed = true
+            }
+          }
+          revoked = anyRevoked && !anyFailed
+          revocationReason = revoked ? 'revoked' : 'remote_failed'
         }
       }
       // Both deletions target exactly the generation that was read above; the

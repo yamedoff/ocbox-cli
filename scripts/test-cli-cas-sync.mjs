@@ -153,12 +153,16 @@ const server = createServer(async (req, res) => {
     }
     assert.match(req.headers.authorization ?? '', /^Bearer /)
     const body = bytes.length ? JSON.parse(bytes) : undefined
-    if (path === '/v1/auth/me')
+    if (path === '/v1/me')
       return send({
-        subject: 'test-subject',
-        audience: 'cli',
-        scopes: infrastructure.DEFAULT_SCOPES,
-        expiresAt: new Date(Date.now() + 900000).toISOString(),
+        actor: {
+          userId: 'test-subject',
+          email: 'test@example.test',
+          role: 'user',
+          via: 'bearer',
+          clientId: 'ocb_cli',
+          scopes: infrastructure.DEFAULT_SCOPES,
+        },
       })
     if (path === '/v1/projects/test_project')
       return send({ id: 'test_project', name: 'test', createdAt: now, updatedAt: now })
@@ -405,7 +409,6 @@ try {
     schemaVersion: 1,
     issuer: origin,
     clientId: infrastructure.DEFAULT_CLIENT_ID,
-    audience: 'cli',
     scopes: credential.scopes,
     expiresAt: credential.expiresAt,
     identity,

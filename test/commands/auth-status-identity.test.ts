@@ -23,7 +23,7 @@ function output(spy: ReturnType<typeof vi.spyOn>): string {
 
 async function serve(handler: (response: ServerResponse) => void): Promise<string> {
   const server = createServer((request, response) => {
-    if (request.url === '/v1/auth/me') return handler(response)
+    if (request.url === '/v1/me') return handler(response)
     response.writeHead(404, { 'content-type': 'application/json' })
     response.end(JSON.stringify({ error: { code: 'NOT_FOUND', message: 'not found' } }))
   })
@@ -65,16 +65,63 @@ afterEach(async () => {
   )
 })
 
+/** Stores a login whose credential expiry is only known through `/v1/me`. */
+async function storeLoginWithoutStoredExpiry(
+  origin: string,
+): Promise<{ readonly identityRequests: () => number }> {
+  let identityRequests = 0
+  const server = await serve((response) => {
+    identityRequests += 1
+    response.writeHead(200, { 'content-type': 'application/json' })
+    response.end(
+      JSON.stringify({
+        actor: {
+          userId: 'user-a',
+          email: 'user-a@example.test',
+          role: 'user',
+          via: 'bearer',
+          clientId: 'ocb_cli',
+          scopes: [...DEFAULT_SCOPES],
+          expiresAt: Date.parse('2026-11-08T12:00:00.000Z') / 1_000,
+        },
+      }),
+    )
+  })
+  const stateDirectory = join(root, 'state')
+  const key = defaultCredentialKey()
+  await createCredentialStore().set(key, {
+    accessToken: 'fixture-access-'.padEnd(48, 'a'),
+    expiresAt: null,
+    scopes: [...DEFAULT_SCOPES],
+    tokenType: 'Bearer',
+  })
+  await new AuthMetadataStore(join(stateDirectory, 'auth.json')).save({
+    schemaVersion: 1,
+    issuer: server,
+    clientId: 'ocb_cli',
+    scopes: [...DEFAULT_SCOPES],
+    expiresAt: null,
+    identity: key,
+    updatedAt: UtcTimestampSchema.parse(new Date().toISOString()),
+  })
+  return { identityRequests: () => identityRequests }
+}
+
 describe('auth status identity', () => {
-  it('prints the real expiresAt from /auth/me instead of unknown', async () => {
+  it('prints the live expiresAt from /v1/me with --verify', async () => {
     const origin = await serve((response) => {
       response.writeHead(200, { 'content-type': 'application/json' })
       response.end(
         JSON.stringify({
-          subject: 'user-a',
-          audience: 'cli',
-          scopes: [...DEFAULT_SCOPES],
-          expiresAt: '2026-11-08T12:00:00.000Z',
+          actor: {
+            userId: 'user-a',
+            email: 'user-a@example.test',
+            role: 'user',
+            via: 'bearer',
+            clientId: 'ocb_cli',
+            scopes: [...DEFAULT_SCOPES],
+            expiresAt: Date.parse('2026-11-08T12:00:00.000Z') / 1_000,
+          },
         }),
       )
     })
@@ -90,17 +137,25 @@ describe('auth status identity', () => {
       schemaVersion: 1,
       issuer: origin,
       clientId: 'ocb_cli',
-      audience: 'cli',
       scopes: [...DEFAULT_SCOPES],
       expiresAt: null,
       identity: key,
       updatedAt: UtcTimestampSchema.parse(new Date().toISOString()),
     })
-    await AuthStatus.run(['--state-dir', stateDirectory, '--api-url', origin], {
+    await AuthStatus.run(['--state-dir', stateDirectory, '--api-url', origin, '--verify'], {
       root: process.cwd(),
     })
     const text = output(stdoutSpy)
     expect(text).toContain('expires=2026-11-08T12:00:00.000Z')
     expect(text).not.toContain('expires=unknown')
+  })
+
+  it('is local by default: no identity request and the stored facts are printed', async () => {
+    const { identityRequests } = await storeLoginWithoutStoredExpiry(await serve(() => {}))
+    const stateDirectory = join(root, 'state')
+    await AuthStatus.run(['--state-dir', stateDirectory], { root: process.cwd() })
+    expect(identityRequests()).toBe(0)
+    expect(output(stdoutSpy)).toContain('expires=unknown')
+    expect(process.exitCode).toBe(0)
   })
 })

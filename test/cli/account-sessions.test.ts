@@ -28,15 +28,20 @@ function accountDirectory(subject: string): string {
 
 async function serve(): Promise<string> {
   const server = createServer((request, response: ServerResponse) => {
-    if (request.url === '/v1/auth/me') {
-      const subject = request.headers.authorization === 'Bearer token-b' ? 'user-b' : 'user-a'
+    if (request.url === '/v1/me') {
+      const userId = request.headers.authorization === 'Bearer token-b' ? 'user-b' : 'user-a'
       response.writeHead(200, { 'content-type': 'application/json' })
       response.end(
         JSON.stringify({
-          subject,
-          audience: 'cli',
-          scopes: [...DEFAULT_SCOPES],
-          expiresAt: '2026-11-08T12:00:00.000Z',
+          actor: {
+            userId,
+            email: `${userId}@example.test`,
+            role: 'user',
+            via: 'bearer',
+            clientId: 'ocb_cli',
+            scopes: [...DEFAULT_SCOPES],
+            expiresAt: 1_892_952_000,
+          },
         }),
       )
       return
@@ -96,7 +101,6 @@ async function setToken(token: string): Promise<void> {
     schemaVersion: 1,
     issuer: origin,
     clientId: 'ocb_cli',
-    audience: 'cli',
     scopes: [...DEFAULT_SCOPES],
     expiresAt: TOKEN_EXPIRES_AT,
     identity: key,

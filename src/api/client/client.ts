@@ -153,6 +153,34 @@ export class OcboxApiClient {
   }
 
   /**
+   * Reads who the presented bearer belongs to (`GET /v1/me`). The pinned
+   * generated client still names the retired `/v1/auth/me` route, so the current
+   * route is requested here through the same authenticated transport and the
+   * same failure mapping as `listSizes`.
+   */
+  async getMe(signal?: AbortSignal): Promise<ApiResult<unknown>> {
+    const base = this.#protocol.issuer.replace(/\/v1\/?$/, '').replace(/\/$/, '')
+    const response = await this.#transport.fetch(new URL(`${base}/v1/me`), {
+      method: 'GET',
+      headers: { accept: 'application/json', 'user-agent': OCBOX_CLI_USER_AGENT },
+      ...(signal === undefined ? {} : { signal }),
+    })
+    const text = await response.text()
+    let body: unknown = null
+    try {
+      body = text.length === 0 ? null : JSON.parse(text)
+    } catch {
+      // A body that is not JSON is judged by its status alone; never echoed.
+    }
+    return {
+      body,
+      replay: false,
+      requestId: response.headers.get('x-request-id'),
+      status: response.status,
+    }
+  }
+
+  /**
    * Reads whether a GPU box can be created right now. Like `listSizes`, the
    * pinned generated client predates this route, so it travels through the same
    * authenticated transport and the same failure mapping as every other call.

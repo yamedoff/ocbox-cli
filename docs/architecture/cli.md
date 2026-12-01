@@ -85,3 +85,15 @@ Verified against ocbox-cli @ 00aed4b plus the K5-P1 execution-get pointer.
 Every Session-taking command resolves its selector through one lifecycle resolver (local UUID/ULID, hosted `ses_` id, or hosted `bnd_` box id); a definite create refusal deletes the local Session only when the server proves it holds none; `ls --json` prints the hosted operation id as `operation` and the local one as `localOperationId`; and snapshot delete confirms and checks the id while snapshot save prints the new snapshot id.
 
 Verified against ocbox-cli @ 85fcf0b plus the K5-P2 session-state, refusal, operation-id, snapshot and selection changes.
+
+## Fast entry and local status
+
+A zero-framework fast path answers the most frequent invocations before `@oclif/core`, `zod` or the API client load. `--version`, a bare `ocbox`, a bare `--help` and `auth status` are rendered from local files: the committed `oclif.manifest.json`, `package.json`, `auth.json` and the protected credential. Help matches oclif byte for byte (summary, VERSION, USAGE, TOPICS, COMMANDS at the terminal width, colour only on a TTY), and `auth status` prints the same line and JSON envelope through the command's own writer. Every other invocation falls through to oclif, which alone parses flags, reports errors and sets exit codes; so does any state the fast path will not interpret — stale or mismatched metadata, an expired token that needs a refresh, an unreadable credential, `--verify` — and a missing manifest.
+
+`auth status` is local by default and makes no network call; it grants no server access, so every real API call is still checked by the hosted service. `--verify` asks `GET /v1/me` and uses the actor's `expiresAt` when the server names one.
+
+The startup version gate runs beside the command rather than before it: it is one bounded request whose answer only ever produces a stderr notice, so it never delays a command, and its abort runs when the command finishes. A slow or failed answer leaves the gate open, as before.
+
+Operation polling starts fast on a clean answer — a create used to poll about 63 times at a fixed interval — and grows by 1.6× to a 1-second ceiling; a server `pollAfterMilliseconds` hint or `Retry-After` wins over that cadence, and the total-wait deadline is unchanged.
+
+Verified against ocbox-cli @ 8d78bb8 plus the S12 1C fast-entry, local-status, poll backoff and parallel-gate changes.

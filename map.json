@@ -481,7 +481,7 @@
       "kind": "function",
       "path": "src/auth/service.ts",
       "symbol": "AuthSessionService.login",
-      "lines": "166-218",
+      "lines": "163-214",
       "summary": "Binds a loopback listener, opens the authorize URL with a PKCE challenge, waits for the callback, exchanges the code and commits the token pair under the auth gate. Always closes the listener.",
       "calls": [
         "loopback-listener",
@@ -498,7 +498,7 @@
       "path": "src/auth/loopback.ts",
       "symbol": "LoopbackCallbackListener.#handle",
       "summary": "One-shot HTTP listener on 127.0.0.1 at /callback that receives the authorization code and checks state.",
-      "lines": "171-265",
+      "lines": "173-272",
       "area": "auth"
     },
     {
@@ -523,7 +523,7 @@
       "calls": [
         "credential-store"
       ],
-      "lines": "323-379",
+      "lines": "322-385",
       "area": "auth"
     },
     {
@@ -570,7 +570,7 @@
       "kind": "function",
       "path": "src/providers/ocbox/provider.ts",
       "symbol": "OcboxSandboxProvider.create",
-      "lines": "913-914",
+      "lines": "920-921",
       "summary": "Hosted create: sends createSession (only the requested resources, with the idempotency key), turns admission denials into plain errors, waits for the operation and for a running primary binding, and saves the local-to-hosted mapping.",
       "calls": [
         "api-generated-client",
@@ -585,7 +585,7 @@
       "kind": "function",
       "path": "src/providers/ocbox/provider.ts",
       "symbol": "OcboxSandboxProvider.#execute",
-      "lines": "1673-1814",
+      "lines": "1690-1831",
       "summary": "Calls createExecution with an idempotency key. A 404 marks the local mapping stale. Then polls events until the command finishes or the deadline passes.",
       "calls": [
         "api-client"
@@ -730,7 +730,7 @@
       "kind": "function",
       "path": "src/auth/service.ts",
       "symbol": "AuthSessionService.status",
-      "lines": "276-383",
+      "lines": "272-379",
       "summary": "Checks credential identity, canonical issuer, client and scopes under the auth state lock. Missing credentials clear stale metadata; inconsistent stores raise INVALID_STATE."
     },
     {
@@ -741,7 +741,7 @@
       "kind": "function",
       "path": "src/auth/service.ts",
       "symbol": "AuthSessionService.logout",
-      "lines": "385-468",
+      "lines": "381-480",
       "summary": "Attempts token revocation, then clears local credentials and metadata even when the network fails; local cleanup failures are reported."
     },
     {
@@ -774,8 +774,8 @@
       "kind": "function",
       "path": "src/providers/ocbox/operations.ts",
       "symbol": "waitForHostedOperation",
-      "lines": "217-408",
-      "summary": "Polls an operation with validated checkpoints, Retry-After and a default 5-minute deadline; source apply uses a 1-second healthy interval."
+      "lines": "275-476",
+      "summary": "Polls an operation with validated checkpoints, a server hint or Retry-After, and a default 5-minute deadline. A healthy poll starts at the base interval and grows by CREATE_POLL_GROWTH to a 1-second ceiling; a top-level pollAfterMilliseconds hint wins over that cadence."
     },
     {
       "id": "hosted-events",
@@ -796,7 +796,7 @@
       "kind": "function",
       "path": "src/providers/ocbox/provider.ts",
       "symbol": "OcboxSandboxProvider.#mutate",
-      "lines": "1343-1452",
+      "lines": "1360-1469",
       "summary": "Sends start/pause/stop/destroy against the public API and reconciles the resulting hosted Session under a lifecycle deadline."
     },
     {
@@ -807,7 +807,7 @@
       "kind": "function",
       "path": "src/providers/ocbox/provider.ts",
       "symbol": "OcboxSandboxProvider.cancelSandboxExecution",
-      "lines": "1593-1671",
+      "lines": "1610-1688",
       "summary": "Finds the active hosted Execution, requests cancellation and waits for a terminal result instead of assuming cancellation succeeded."
     },
     {
@@ -1005,7 +1005,7 @@
       "kind": "function",
       "path": "src/auth/config.ts",
       "symbol": "normalizeIssuer",
-      "lines": "62-89",
+      "lines": "73-100",
       "summary": "Normalizes the API issuer base and refuses credentialed URLs, fragments or off-loopback cleartext transport before protocol endpoints are derived."
     },
     {
@@ -1016,7 +1016,7 @@
       "kind": "function",
       "path": "src/auth/oauth-client.ts",
       "symbol": "CliOAuthClient.exchangeAuthorizationCode",
-      "lines": "258-269",
+      "lines": "322-333",
       "summary": "Posts the authorization code with its original verifier and redirect URI, bounds the response and validates the token pair before storage."
     },
     {
@@ -1027,7 +1027,7 @@
       "kind": "function",
       "path": "src/auth/runtime.ts",
       "symbol": "createHostedTokenManager",
-      "lines": "246-280",
+      "lines": "246-282",
       "summary": "Builds the hosted token manager: tokens are read and rotated only through the credential store, behind the cross-process refresh gate, bound to the issuer, client and credential identity recorded in auth.json."
     },
     {
@@ -1203,7 +1203,7 @@
       "kind": "function",
       "path": "src/providers/ocbox/wire.ts",
       "symbol": "isTerminalOperationState",
-      "lines": "250-252",
+      "lines": "256-258",
       "summary": "Identifies terminal hosted Operation states for polling and reconciliation; pending/running states require another observation."
     },
     {
@@ -1324,8 +1324,8 @@
       "kind": "function",
       "path": "src/commands/auth/status.ts",
       "symbol": "AuthStatus.run",
-      "lines": "11-30",
-      "summary": "Reads the local auth service status and emits issuer, audience, scopes and expiry facts through authStatusLine; tokens are never included."
+      "lines": "18-40",
+      "summary": "Reads the local auth service status and emits issuer, scopes and expiry through authStatusLine; tokens are never included. Local by default (no network call); --verify asks GET /v1/me and uses the actor expiry when the server names one."
     },
     {
       "id": "command-cancel",
@@ -2189,11 +2189,11 @@
       "id": "cli-entrypoint",
       "building": "cli",
       "area": "commands",
-      "name": "CLI entry (oclif)",
+      "name": "CLI entry (fast path + oclif)",
       "kind": "file",
       "path": "src/index.ts",
-      "lines": "1-21",
-      "summary": "Entry of the ocbox and opencloudbox binaries. On Windows without SHELL it sets one from COMSPEC so oclif does not stall querying the parent process; oclif then finds commands in dist/commands."
+      "lines": "1-155",
+      "summary": "Entry of the ocbox and opencloudbox binaries. Sets a Windows SHELL from COMSPEC when absent. Answers a bare invocation, --help, --version and auth status from local files via cli/fast-help and cli/fast-auth-status without loading @oclif/core, zod or the API client; everything else falls through…"
     },
     {
       "id": "package-contracts-entry",
@@ -2410,7 +2410,7 @@
       "kind": "class",
       "path": "src/auth/metadata.ts",
       "symbol": "AuthMetadataStore",
-      "lines": "46-71",
+      "lines": "47-72",
       "summary": "auth.json in the state directory holds only issuer, client id, audience cli, scopes, expiry and the credential key, never a token. Reads and writes go through AtomicJsonStore; secret-looking content raises UnsafeAuthMetadataError."
     },
     {
@@ -2661,7 +2661,7 @@
       "kind": "function",
       "path": "src/execution/output.ts",
       "symbol": "createExecutionEventSink",
-      "lines": "95-131",
+      "lines": "95-129",
       "summary": "Human mode writes stdout and stderr bytes as they arrive; --json prints nothing until the end; --jsonl prints one base64-encoded event envelope per line. It waits for drain when the stream is back-pressured."
     },
     {
@@ -2870,7 +2870,7 @@
       "path": "src/sync/service.ts",
       "symbol": "reconcilePendingBaseline",
       "lines": "331-351",
-      "summary": "Resolves a pending-baseline intent left by a crash between target commit and baseline persistence: an exact target match promotes the intent, otherwise it is discarded and the prior baseline kept. The intent and baseline are those of this local root."
+      "summary": "After a crash between commit and baseline write: if the target matches the pending snapshot hash the baseline is promoted, otherwise the intent is discarded and the old baseline stays. The intent and baseline are those of this local root."
     },
     {
       "id": "sync-hosted-limits",
@@ -3023,7 +3023,7 @@
       "kind": "config",
       "path": "src/providers/ocbox/provider.ts",
       "symbol": "HOSTED_CAPABILITIES",
-      "lines": "107-139",
+      "lines": "109-141",
       "summary": "What the hosted provider advertises: container runtime, streaming and cancellable execution, filesystem kept on stop, no memory pause, no archive, no file API, authenticated HTTP previews, commands up to 3 600 000 ms, one Sandbox per Session."
     },
     {
@@ -3034,7 +3034,7 @@
       "kind": "function",
       "path": "src/providers/ocbox/provider.ts",
       "symbol": "executionWaitDeadlineMilliseconds",
-      "lines": "165-174",
+      "lines": "167-176",
       "summary": "How long the CLI collects output: the requested timeout, else the provider maximum (3 600 000 ms), else 5 min, plus 30 s of grace so a long command is not cut off while running."
     },
     {
@@ -3056,7 +3056,7 @@
       "kind": "function",
       "path": "src/providers/ocbox/provider.ts",
       "symbol": "OcboxSandboxProvider.#saveRecord",
-      "lines": "613-628",
+      "lines": "620-635",
       "summary": "Stores the local-to-hosted sandbox mapping in the lifecycle file under the login scope (a hash of issuer, identity, login time, expiry and project), so another login or project cannot reuse it."
     },
     {
@@ -3067,7 +3067,7 @@
       "kind": "function",
       "path": "src/providers/ocbox/provider.ts",
       "symbol": "OcboxSandboxProvider.#createPreview",
-      "lines": "1893-1950",
+      "lines": "1910-1967",
       "summary": "Creates an authenticated preview: ttl clamped to 60–86400 s, and the returned URL must match the requested protocol and carry no credentials (else PREVIEW_UNAVAILABLE). A provider capability; no ocbox command calls it."
     },
     {
@@ -3122,7 +3122,7 @@
       "kind": "function",
       "path": "src/api/client/client.ts",
       "symbol": "OcboxApiClient.assertSuccess",
-      "lines": "376-405",
+      "lines": "404-433",
       "summary": "Returns the body with request id, replay flag and status when the status is expected; otherwise maps status and the public error envelope (code, message, retry-after) to a stable OcboxError. Authorization and idempotency-key headers are managed and cannot be supplied by callers."
     },
     {
@@ -3340,7 +3340,7 @@
       "kind": "function",
       "path": "src/providers/ocbox/provider.ts",
       "symbol": "OcboxSandboxProvider.sourceCasTransport",
-      "lines": "868-886",
+      "lines": "875-893",
       "summary": "Only an owned running sandbox mapped to a sesdo_ Session gets a v2 transport; older Sessions keep legacy upload."
     },
     {
@@ -3461,7 +3461,7 @@
       "kind": "function",
       "path": "src/providers/ocbox/provider.ts",
       "symbol": "OcboxSandboxProvider.get",
-      "lines": "1080-1096",
+      "lines": "1087-1103",
       "summary": "Loads the current scoped mapping and owned hosted Session; a changed primary binding fails INVALID_STATE. Returns the observed Sandbox without persisting its refreshed state."
     },
     {
@@ -3472,7 +3472,7 @@
       "kind": "function",
       "path": "src/providers/ocbox/provider.ts",
       "symbol": "OcboxSandboxProvider.list",
-      "lines": "1098-1131",
+      "lines": "1105-1138",
       "summary": "Reads one listSessions page, retains project-owned active primary bindings with existing local mappings and optional local Session/project filters. CLI ls reads local state instead."
     },
     {
@@ -3483,7 +3483,7 @@
       "kind": "function",
       "path": "src/providers/ocbox/provider.ts",
       "symbol": "hostedSpecification",
-      "lines": "414-456",
+      "lines": "416-458",
       "summary": "Only a complete valid hosted effectiveSpec becomes observed Sandbox metadata. Absent/partial data remains null; the requested local specification is never promoted."
     },
     {
@@ -3494,7 +3494,7 @@
       "kind": "function",
       "path": "src/providers/ocbox/provider.ts",
       "symbol": "OcboxSandboxProvider.#cancelExecution",
-      "lines": "1816-1860",
+      "lines": "1833-1877",
       "summary": "Aborts the tracked event collector, posts cancelExecution and, for durable mappings, waits up to 30 seconds for terminal execution observation before removing the in-process handle."
     },
     {
@@ -3505,7 +3505,7 @@
       "kind": "function",
       "path": "src/providers/ocbox/provider.ts",
       "symbol": "OcboxSandboxProvider.#revokePreview",
-      "lines": "1952-1986",
+      "lines": "1969-2003",
       "summary": "Resolves a preview URL from the in-process map, calls deletePreview with the mutation key and removes the local URL mapping after HTTP 200/202. No CLI command invokes this port."
     },
     {
@@ -3516,7 +3516,7 @@
       "kind": "function",
       "path": "src/providers/ocbox/operations.ts",
       "symbol": "cancelHostedOperation",
-      "lines": "416-504",
+      "lines": "484-572",
       "summary": "Embedded helper retries cancelOperation with the same validated key under a 5-minute deadline, rejecting non-cancellable states. It returns a validated response; no CLI command calls it or waits here for terminal cancellation."
     },
     {
@@ -3637,7 +3637,7 @@
       "kind": "function",
       "path": "src/auth/service.ts",
       "symbol": "AuthSessionService.#commit",
-      "lines": "229-250",
+      "lines": "225-246",
       "summary": "Snapshots both stores under the auth gate, writes the new credential then metadata and restores the prior pair after metadata failure; incomplete restoration raises INVALID_STATE."
     },
     {
@@ -3671,7 +3671,40 @@
       "path": "src/auth/server-reasons.ts",
       "symbol": "serverAuthReason",
       "summary": "Maps closed public server reason codes to fixed messages and next steps. Unknown response text is never displayed.",
-      "lines": "473-476"
+      "lines": "64-67"
+    },
+    {
+      "id": "fast-help",
+      "building": "cli",
+      "area": "commands",
+      "name": "renderRootHelp",
+      "kind": "function",
+      "path": "src/cli/fast-help.ts",
+      "lines": "243-313",
+      "symbol": "renderRootHelp",
+      "summary": "Renders the root help from oclif.manifest.json and package.json exactly as oclif does (summary, VERSION, USAGE, TOPICS, COMMANDS at the terminal width), so --help and a bare invocation skip the framework. A missing manifest returns undefined and oclif runs."
+    },
+    {
+      "id": "fast-version",
+      "building": "cli",
+      "area": "commands",
+      "name": "versionFromDisk",
+      "kind": "function",
+      "path": "src/cli/fast-help.ts",
+      "lines": "343-346",
+      "symbol": "versionFromDisk",
+      "summary": "Builds the name/version platform-arch node-version line from the package manifest beside dist/, matching oclif userAgent; undefined falls back to oclif."
+    },
+    {
+      "id": "fast-auth-status",
+      "building": "cli",
+      "area": "commands",
+      "name": "runFastAuthStatus",
+      "kind": "function",
+      "path": "src/cli/fast-auth-status.ts",
+      "lines": "355-392",
+      "symbol": "runFastAuthStatus",
+      "summary": "Answers auth status for the plain local states (not logged in, or current) from auth.json and the protected credential file, through the same OutputWriter and authStatusLine as the command. Anything else returns undefined and the oclif command runs."
     },
     {
       "id": "cas-hosted-read",
@@ -3835,7 +3868,7 @@
       "kind": "function",
       "path": "src/providers/ocbox/provider.ts",
       "symbol": "OcboxSandboxProvider.hostedCreateEvidence",
-      "lines": "761-787",
+      "lines": "768-794",
       "summary": "Lists the project Sessions before a refused create deletes local state: session-exists when an unmapped Session holds the requested spec, none when the list holds none, unknown when the read fails. Only none deletes."
     },
     {
@@ -3868,7 +3901,7 @@
       "kind": "function",
       "path": "src/providers/ocbox/provider.ts",
       "symbol": "OcboxSandboxProvider.#boundedPreWait",
-      "lines": "1252-1289",
+      "lines": "1259-1291",
       "summary": "Runs a call made before the lifecycle wait (the project check and owned-Session read in destroy) against the remaining lifecycle deadline, so a stalled pre-wait request fails with OPERATION_TIMEOUT instead of hanging past the 5-minute bound."
     },
     {
@@ -4255,10 +4288,17 @@
     {
       "id": "cli-auth-status",
       "name": "Inspect CLI authentication",
-      "summary": "Report whether the CLI is logged in, from local metadata and the protected credential only.",
+      "summary": "Report whether the CLI is logged in, from local metadata and the protected credential only; --verify additionally asks the API.",
       "steps": [
         {
-          "story": "Load auth metadata and its credential reference under the state lock; tokens are never printed.",
+          "story": "A plain local login, or no login at all, is answered without loading oclif: the fast entry reads auth.json and the protected credential file and prints the same line and envelope.",
+          "building": "cli",
+          "code": [
+            "fast-auth-status"
+          ]
+        },
+        {
+          "story": "Every other state, and --verify, runs the command: load auth metadata and its credential reference under the state lock; tokens are never printed.",
           "building": "cli",
           "code": [
             "command-auth-status",
@@ -4271,7 +4311,7 @@
           "code": "auth-status"
         },
         {
-          "story": "Emit logged-in/expired status with issuer, audience, scopes and expiry from the safe status view. No network request or token refresh is performed by auth status.",
+          "story": "Emit logged-in/expired status with issuer, scopes and expiry from the safe status view. auth status makes no network call unless --verify is passed, which asks GET /v1/me for the live actor expiry.",
           "building": "cli",
           "code": "auth-status"
         },

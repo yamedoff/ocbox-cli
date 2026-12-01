@@ -27,30 +27,29 @@ describe('auth endpoint configuration', () => {
   it('derives the documented protocol endpoints from the issuer under the pinned /v1 contract root', () => {
     const endpoints = protocolEndpointsFromIssuer('https://api.example.test/')
     expect(endpoints.clientId).toBe(DEFAULT_CLIENT_ID)
-    expect(endpoints.audience).toBe('cli')
     expect(endpoints.issuer).toBe('https://api.example.test')
-    expect(endpoints.tokenEndpoint).toBe('https://api.example.test/v1/auth/cli/token')
-    expect(endpoints.revocationEndpoint).toBe('https://api.example.test/v1/auth/revoke')
+    expect(endpoints.tokenEndpoint).toBe('https://api.example.test/v1/auth/oauth2/token')
+    expect(endpoints.revocationEndpoint).toBe('https://api.example.test/v1/auth/oauth2/revoke')
   })
 
   it('normalizes a caller-supplied trailing /v1 away like the generated client', () => {
     expect(protocolEndpointsFromIssuer('https://api.example.test/v1/').tokenEndpoint).toBe(
-      'https://api.example.test/v1/auth/cli/token',
+      'https://api.example.test/v1/auth/oauth2/token',
     )
     expect(protocolEndpointsFromIssuer('https://api.example.test/deploy/v1').tokenEndpoint).toBe(
-      'https://api.example.test/deploy/v1/auth/cli/token',
+      'https://api.example.test/deploy/v1/auth/oauth2/token',
     )
   })
 
   it('defaults the browser page to the canonical T16 consent surface preserving subpaths', () => {
     expect(authEndpointsFromIssuer('https://api.example.test').authorizationEndpoint).toBe(
-      'https://api.example.test/v1/auth/cli/authorize',
+      'https://api.example.test/v1/auth/oauth2/authorize',
     )
     expect(authEndpointsFromIssuer('https://api.example.test/deploy').authorizationEndpoint).toBe(
-      'https://api.example.test/deploy/v1/auth/cli/authorize',
+      'https://api.example.test/deploy/v1/auth/oauth2/authorize',
     )
     expect(authEndpointsFromIssuer('https://api.example.test/v1/').authorizationEndpoint).toBe(
-      'https://api.example.test/v1/auth/cli/authorize',
+      'https://api.example.test/v1/auth/oauth2/authorize',
     )
   })
 
@@ -59,7 +58,7 @@ describe('auth endpoint configuration', () => {
       authorizationEndpoint: BROWSER_PAGE,
     })
     expect(endpoints.authorizationEndpoint).toBe(BROWSER_PAGE)
-    expect(endpoints.tokenEndpoint).toBe('https://api.example.test/v1/auth/cli/token')
+    expect(endpoints.tokenEndpoint).toBe('https://api.example.test/v1/auth/oauth2/token')
   })
 
   it('rejects credentialed, relative, non-http, and query-bearing issuers', () => {
@@ -100,8 +99,9 @@ describe('auth endpoint configuration', () => {
     expect(url.searchParams.get('response_type')).toBe('code')
     expect(url.searchParams.get('client_id')).toBe(DEFAULT_CLIENT_ID)
     expect(url.searchParams.get('redirect_uri')).toBe('http://127.0.0.1:49152/callback')
-    expect(url.searchParams.get('scope')).toBe('source:read product:read product:edit product:run')
-    expect(url.searchParams.get('audience')).toBe('cli')
+    expect(url.searchParams.get('scope')).toBe(
+      'source:read product:read product:edit product:run offline_access',
+    )
     expect(url.searchParams.get('state')).toBe('state-value')
     expect(url.searchParams.get('code_challenge')).toBe('challenge-value')
     expect(url.searchParams.get('code_challenge_method')).toBe('S256')
@@ -115,17 +115,17 @@ describe('auth endpoint configuration', () => {
       authorizationEndpoint: 'https://login.example.test/authorize',
     })
     expect(endpoints.authorizationEndpoint).toBe('https://login.example.test/authorize')
-    expect(endpoints.tokenEndpoint).toBe('https://api.example.test/v1/auth/cli/token')
-    expect(endpoints.revocationEndpoint).toBe('https://api.example.test/v1/auth/revoke')
+    expect(endpoints.tokenEndpoint).toBe('https://api.example.test/v1/auth/oauth2/token')
+    expect(endpoints.revocationEndpoint).toBe('https://api.example.test/v1/auth/oauth2/revoke')
 
     expect(() =>
       protocolEndpointsFromIssuer('https://api.example.test', {
-        tokenEndpoint: 'https://evil.example.test/v1/auth/cli/token',
+        tokenEndpoint: 'https://evil.example.test/v1/auth/oauth2/token',
       }),
     ).toThrow(/configured hosted API base/)
     expect(() =>
       protocolEndpointsFromIssuer('https://api.example.test', {
-        revocationEndpoint: 'https://evil.example.test/v1/auth/revoke',
+        revocationEndpoint: 'https://evil.example.test/v1/auth/oauth2/revoke',
       }),
     ).toThrow(/configured hosted API base/)
   })
@@ -142,7 +142,7 @@ describe('auth endpoint configuration', () => {
   it('rejects same-origin protocol overrides outside a configured deployment subpath', () => {
     expect(() =>
       protocolEndpointsFromIssuer('https://api.example.test/deploy', {
-        tokenEndpoint: 'https://api.example.test/other/v1/auth/cli/token',
+        tokenEndpoint: 'https://api.example.test/other/v1/auth/oauth2/token',
       }),
     ).toThrow(/configured hosted API base/)
   })
@@ -150,17 +150,17 @@ describe('auth endpoint configuration', () => {
   it('rejects credentialed, relative, and query/fragment endpoint overrides', () => {
     expect(() =>
       protocolEndpointsFromIssuer('https://api.example.test', {
-        tokenEndpoint: 'https://user:pass@api.example.test/v1/auth/cli/token',
+        tokenEndpoint: 'https://user:pass@api.example.test/v1/auth/oauth2/token',
       }),
     ).toThrow()
     expect(() =>
       protocolEndpointsFromIssuer('https://api.example.test', {
-        tokenEndpoint: 'https://api.example.test/v1/auth/cli/token?x=1',
+        tokenEndpoint: 'https://api.example.test/v1/auth/oauth2/token?x=1',
       }),
     ).toThrow()
     expect(() =>
       protocolEndpointsFromIssuer('https://api.example.test', {
-        revocationEndpoint: '/auth/revoke',
+        revocationEndpoint: '/auth/oauth2/revoke',
       }),
     ).toThrow()
   })

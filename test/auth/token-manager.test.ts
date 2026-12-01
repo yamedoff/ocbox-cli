@@ -245,7 +245,7 @@ describe('hosted token manager', () => {
     expect(store.values.size).toBe(0)
   })
 
-  it('enforces audience/scope binding before use', async () => {
+  it('enforces scope binding before use', async () => {
     const store = new MemoryCredentialStore()
     await store.set(TEST_KEY, credentialFromTokenPair(tokenPair('a'), TEST_NOW))
     const manager = new HostedTokenManager({
@@ -283,7 +283,6 @@ describe('hosted token manager', () => {
     )
     // A credential minted by staging cannot be replayed against production.
     metadata.value = AuthMetadataSchema.parse({
-      audience: 'cli',
       clientId: 'ocb_cli',
       expiresAt: new Date(TEST_NOW + 900_000).toISOString(),
       identity: TEST_KEY,
@@ -298,7 +297,6 @@ describe('hosted token manager', () => {
     expect(store.values.size).toBe(1)
     const matched = managerFor('https://staging.test')
     metadata.value.scopes = ['source:read']
-    metadata.value.audience = 'cli'
     await expect(matched.getValidCredential()).resolves.toMatchObject({
       accessToken: 'a'.repeat(48),
     })
@@ -309,7 +307,6 @@ describe('hosted token manager', () => {
     await store.set(TEST_KEY, credentialFromTokenPair(tokenPair('a'), TEST_NOW))
     const metadata = new MemoryMetadataRepository()
     metadata.value = AuthMetadataSchema.parse({
-      audience: 'cli',
       clientId: 'ocb_cli',
       expiresAt: new Date(TEST_NOW + 900_000).toISOString(),
       identity: TEST_KEY,
@@ -350,7 +347,6 @@ describe('hosted token manager', () => {
     const metadata = new MemoryMetadataRepository()
     const saveMetadata = async (overrides: Partial<AuthMetadata> = {}) => {
       metadata.value = AuthMetadataSchema.parse({
-        audience: 'cli',
         clientId: 'ocb_cli',
         expiresAt: new Date(TEST_NOW + 900_000).toISOString(),
         identity: TEST_KEY,

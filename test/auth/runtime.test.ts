@@ -43,7 +43,6 @@ const endpoints = protocolEndpointsFromIssuer('https://api.test')
 
 function metadataInput(overrides: { issuer?: string; clientId?: string } = {}) {
   return {
-    audience: 'cli' as const,
     clientId: overrides.clientId ?? endpoints.clientId,
     expiresAt: new Date(TEST_NOW + 900_000).toISOString(),
     identity: TEST_KEY,
@@ -69,7 +68,7 @@ describe('auth runtime resolution', () => {
   })
   it('defaults login to the canonical consent page under the API base', () => {
     const resolved = resolveAuthEndpoints({ 'api-url': 'https://api.example.test' }, {})
-    expect(resolved.authorizationEndpoint).toBe('https://api.example.test/v1/auth/cli/authorize')
+    expect(resolved.authorizationEndpoint).toBe('https://api.example.test/v1/auth/oauth2/authorize')
   })
 
   it('keeps validator detail when the API base URL shape is rejected', () => {
@@ -97,7 +96,7 @@ describe('auth runtime resolution', () => {
     )
     expect(resolved.issuer).toBe('https://api.example.test')
     expect(resolved.authorizationEndpoint).toBe('https://web.example.test/authorize')
-    expect(resolved.tokenEndpoint).toBe('https://api.example.test/v1/auth/cli/token')
+    expect(resolved.tokenEndpoint).toBe('https://api.example.test/v1/auth/oauth2/token')
   })
 
   it('resolves one absolute state directory from explicit input, flags, or environment', () => {

@@ -9,46 +9,75 @@ There is no static API-token launch path and no client secret.
 
 ```sh
 ocbox auth login --api-url https://api.example --authorize-url https://hosted/authorize [--no-browser]
-ocbox auth status
+ocbox auth status [--verify]
 ocbox auth logout
 ```
 
 `--api-url` (or `OCBOX_API_URL`) is the hosted API base URL. All protocol
-endpoints are derived from the pinned hosted OpenAPI contract root: the value
-is normalized (a trailing `/v1` is removed first, exactly like the generated
-client) and served under `/v1/auth/...`. Cleartext `http` is only accepted for
-literal loopback hosts (`127.0.0.1`, `localhost`, `[::1]`), so codes, PKCE
-verifiers, and token pairs never cross a non-loopback network hop in cleartext.
-Programmatic token and revocation endpoint overrides must stay under the
-configured API base: the pinned contract publishes no separate token/revoke
-host, and those endpoints receive codes, verifiers, refresh tokens, and revoke
-tokens. The browser authorization URL (`--authorize-url`) may use a separate
-origin, because only public parameters (client id, redirect URI, state, PKCE
-challenge) travel to the browser page. The registered public client is `ocb_cli` with the single
-`source:read` scope and the `cli` audience; the authorized redirect is exactly
+endpoints are derived from it: the value is normalized (a trailing `/v1` is
+removed first, exactly like the generated client) and the protocol endpoints are
+served under `/v1/auth/oauth2/...` (see the endpoint table below). Cleartext
+`http` is only accepted for literal loopback hosts (`127.0.0.1`, `localhost`,
+`[::1]`), so codes, PKCE verifiers, and token pairs never cross a non-loopback
+network hop in cleartext. Programmatic token and revocation endpoint overrides
+must stay under the configured API base: those endpoints receive codes,
+verifiers, refresh tokens, and revoke tokens. The browser authorization URL
+(`--authorize-url`) may use a separate origin, because only public parameters
+(client id, redirect URI, state, PKCE challenge) travel to the browser page. The
+registered public client is `ocb_cli`; it requests `source:read`, `product:read`,
+`product:edit`, `product:run` and `offline_access` (the last is what makes the
+server issue a refresh token). The authorized redirect is exactly
 `http://127.0.0.1:{randomPort}/callback`.
 
-**Browser page (T16 canonical).** The private T16 wiring (`f2aa4d4`) serves the
-user-facing consent page on the same `/v1/auth/cli/authorize` path via
-method/content-type dispatch (GET renders HTML, form POST carries the
-approve/deny gesture, JSON POST keeps the T15 contract), outside the JSON
-OpenAPI so no YAML/client drift is possible. `login` therefore defaults
-`--authorize-url` (or `OCBOX_AUTHORIZE_URL`) to that canonical page under the
-configured deployment base, preserving subpaths exactly like the generated
-client (`{base}/v1/auth/cli/authorize`); an explicit override may still name a
+### Endpoints and fields
+
+| Step | Request | Fields |
+|---|---|---|
+| Authorize (browser) | `GET /v1/auth/oauth2/authorize` | `response_type=code`, `client_id=ocb_cli`, `redirect_uri`, `scope`, `state`, `code_challenge`, `code_challenge_method=S256` |
+| Token | `POST /v1/auth/oauth2/token` (form) | `grant_type=authorization_code`, `client_id`, `code`, `redirect_uri`, `code_verifier` |
+| Refresh | `POST /v1/auth/oauth2/token` (form) | `grant_type=refresh_token`, `client_id`, `refresh_token` |
+| Revoke | `POST /v1/auth/oauth2/revoke` (form) | `client_id`, `token` |
+| Identity | `GET /v1/me` (bearer) | — |
+
+The token answer is RFC 6749 snake_case:
+`{access_token, token_type, expires_in, scope, refresh_token?}`. Unknown fields
+are ignored and `refresh_token` is optional, so a server addition cannot break
+an installed CLI. Access tokens live 15 minutes (`expires_in` 900); refresh
+tokens rotate and presenting a used one ends the whole login. The identity
+answer is `{actor: {userId, email, role, via, clientId, scopes, expiresAt?}}`;
+`actor.userId` is the subject local state is keyed by, and `expiresAt` (Unix
+seconds) is optional until the server publishes it. Auth errors carry a
+top-level RFC 6749 `error` string plus `reasonCode`, `message`, `nextStep` and
+`requestId`; the CLI maps every known `reasonCode` to fixed text and never
+shows the server's own wording.
+
+**Browser page (S12-5).** The authorization endpoint serves the browser page
+itself: a request without a browser session is sent on to the product's sign-in
+page and resumes at the authorization endpoint, and consent is shown the first
+time and remembered afterwards. `login` therefore defaults `--authorize-url`
+(or `OCBOX_AUTHORIZE_URL`) to that endpoint under the configured deployment
+base, preserving subpaths exactly like the generated client
+(`{base}/v1/auth/oauth2/authorize`); an explicit override may still name a
 separate browser origin and is validated to be an absolute, uncredentialed,
 query/fragment-free http(s) (https off-loopback) endpoint. The CLI appends the
-OAuth-style query (`response_type`, `client_id`, `redirect_uri`, `scope`,
-`audience`, `state`, `code_challenge`, `code_challenge_method=S256`) matching
-the T16 `apps/web` builder.
+OAuth query `response_type`, `client_id`, `redirect_uri`, `scope`, `state`,
+`code_challenge`, `code_challenge_method=S256`. A denial comes back as
+`error=access_denied&state=…` with no reason code and is reported as the
+consent refusal.
 
 `login` prints/opens the authorization URL and waits for the loopback callback.
 `--no-browser` forces the manual-open path, which prints the same safe
 authorization URL and keeps the listener active. `status` reports only
-logged-in/expiry/scope/audience facts; when the access token has expired it
+logged-in/expiry/scope facts; when the access token has expired it
 attempts the stored refresh token before deciding `loggedIn`, and reports
-`accessTokenExpiresAt` plus a reason code if the refresh is rejected. `logout`
-attempts server revocation and always clears local material. All three support
+`accessTokenExpiresAt` plus a reason code if the refresh is rejected. `status`
+is local by default: it reads the stored metadata and credential and makes no
+network call, which is safe because it grants no server access — every real
+API call is still checked by the hosted service. Pass `--verify` to ask
+`GET /v1/me` whether the stored token is still accepted; it then uses the
+server's `actor.expiresAt` for `expires` when present (otherwise the expiry
+derived locally from `expires_in`). `logout` revokes the refresh token
+and the access token as two best-effort calls and always clears local material. All three support
 `--json`/`--jsonl` and never emit secret values.
 
 ## Flow and listener
@@ -71,8 +100,8 @@ attempts server revocation and always clears local material. All three support
    URL as one argv item and never invokes a shell (`rundll32` on Windows, `open`
    on macOS, `xdg-open` on Linux). If opening fails, the authorization URL is
    printed for manual use while the loopback listener stays active.
-4. Exchange the code with the original verifier, redirect URI, and client,
-   validating the response shape before persisting.
+4. Exchange the code with the original verifier, redirect URI, and client as an
+   RFC 6749 form post, validating the response shape before persisting.
 
 There is deliberately no out-of-band or pasted-code fallback.
 
@@ -97,9 +126,11 @@ Refresh reuse or revocation clears matching local material and returns
 and error paths; generated hosted-client response reads default to a 16 MiB
 ceiling. Both reads cover streaming bodies and never echo the body. Caller
 cancellation is `OPERATION_CANCELLED`; a transport deadline is
-`PROVIDER_TIMEOUT`. Issuer, client, credential identity, audience, and the
-exact scope set must match the machine-level metadata before the credential is
-used, otherwise the client fails with `AUTH_FORBIDDEN`.
+`PROVIDER_TIMEOUT`. Issuer, client, credential identity, and the exact
+permission-scope set must match the machine-level metadata before the credential
+is used, otherwise the client fails with `AUTH_FORBIDDEN`. `offline_access` is
+requested but not required: a credential stays usable without it, it only
+controls whether a refresh token exists.
 
 ## Concurrency
 
@@ -129,8 +160,7 @@ being silently treated as success.
 Bearer/refresh material lives only in the T3 `CredentialStore` (OS adapter when
 available, otherwise the user-only protected file). The machine-level auth
 metadata file holds only the non-secret credential reference plus issuer,
-client, audience, scope, and expiry; it never contains tokens, codes, or
-verifiers. Project state is not extended with secret material.
+client, scope, and expiry; it never contains tokens, codes, or verifiers. Project state is not extended with secret material.
 
 ## Hosted contract
 
@@ -156,9 +186,9 @@ the generated client can never disagree:
   credential directory, never in the state directory.
 - **One credential identity.** The single CLI identity is the `hosted-oauth`
   key (`ocbox`/`default`); the machine-level metadata stores that reference
-  plus issuer, client, `cli` audience, scopes, and expiry — never tokens,
-  codes, or verifiers. A stored credential minted by another issuer, or for
-  another audience, is refused before use.
+  plus issuer, client, scopes, and expiry — never tokens, codes, or verifiers.
+  A stored credential minted by another issuer or for another client is refused
+  before use.
 - **One transport.** `createAuthenticatedTransport` adapts
   `AuthenticatedHttpClient` to the generated client's `ApiTransport` port:
   bearer-only `Authorization`, origin _and_ base-subpath binding, manual
@@ -169,9 +199,9 @@ the generated client can never disagree:
   surface per call. HTTP/auth error-to-catalogue mapping stays with the hosted
   provider layer.
 - **One output contract.** Auth commands emit facts only
-  (logged-in/expiry/scopes/audience) through the shared JSON/JSONL/human
-  envelopes; secret values never reach stdout, stderr, diagnostics, fixtures,
-  or project state.
+  (logged-in/expiry/scopes) through the shared JSON/JSONL/human envelopes;
+  secret values never reach stdout, stderr, diagnostics, fixtures, or project
+  state.
 
 ## Integration gate
 

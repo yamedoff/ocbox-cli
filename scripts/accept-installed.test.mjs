@@ -21,13 +21,12 @@ import {
   validateCallback,
 } from './accept-installed.mjs'
 
-const scopes = ['source:read', 'product:read', 'product:edit', 'product:run']
+const scopes = ['source:read', 'product:read', 'product:edit', 'product:run', 'offline_access']
 function authorization(origin) {
-  const url = new URL('/v1/auth/cli/authorize', origin)
+  const url = new URL('/v1/auth/oauth2/authorize', origin)
   const params = {
     response_type: 'code',
     client_id: 'ocb_cli',
-    audience: 'cli',
     redirect_uri: 'http://127.0.0.1:23456/callback',
     state: 's'.repeat(32),
     code_challenge: 'c'.repeat(43),
@@ -523,8 +522,8 @@ for (const [name, options] of [
           ['POST', '/v1/auth/magic-links', 200],
           ['GET', '/v1/auth/browser/magic-links/consume', 303],
           ['GET', '/v1/auth/sessions/current', 200],
-          ['POST', '/v1/auth/cli/authorize', 200],
-          ['POST', '/v1/auth/cli/authorize', 200],
+          ['POST', '/v1/auth/oauth2/authorize', 200],
+          ['POST', '/v1/auth/oauth2/authorize', 200],
           ['GET', '/callback', 200],
           ['DELETE', '/v1/auth/sessions/current', 204],
         ],

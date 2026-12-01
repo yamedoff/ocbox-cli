@@ -11,7 +11,63 @@ const REQUEST_ID = '11111111-1111-4111-8111-111111111111'
 const CANCEL_KEY = 'cancel-key-0123456789-abcd'
 
 describe('hosted operation waiter', () => {
-  it('uses eleven steady waits for twelve healthy source apply polls', async () => {
+  it('grows the healthy wait from the base and caps it near a second', async () => {
+    let calls = 0
+    let elapsed = 0
+    const sleeps: number[] = []
+    const { api } = await seededApi(async () =>
+      jsonResponse(
+        hostedOperationFixture({
+          kind: 'session_create',
+          state: ++calls === 12 ? 'succeeded' : 'running',
+        }),
+      ),
+    )
+    await waitForHostedOperation(api, 'op_hosted_1', {
+      healthyPollMilliseconds: 125,
+      healthyPollMaxMilliseconds: 1000,
+      now: () => elapsed,
+      random: () => 0,
+      sleep: async (ms: number) => {
+        sleeps.push(ms)
+        elapsed += ms
+      },
+    })
+    expect(calls).toBe(12)
+    // 125, 200, 320, 512, then the cap for every remaining wait.
+    expect(sleeps).toEqual([125, 200, 320, 512, 819, 1000, 1000, 1000, 1000, 1000, 1000])
+    expect(Math.max(...sleeps)).toBeLessThanOrEqual(1000)
+  })
+
+  it('lets a server poll hint win over the growing cadence', async () => {
+    let calls = 0
+    let elapsed = 0
+    const sleeps: number[] = []
+    const { api } = await seededApi(async () => {
+      calls += 1
+      const body = hostedOperationFixture({
+        kind: 'session_create',
+        state: calls === 3 ? 'succeeded' : 'running',
+      })
+      // The contract publishes no hint field; a well-formed addition is honoured.
+      return jsonResponse({ ...body, pollAfterMilliseconds: 400 })
+    })
+    await waitForHostedOperation(api, 'op_hosted_1', {
+      healthyPollMilliseconds: 125,
+      healthyPollMaxMilliseconds: 1000,
+      now: () => elapsed,
+      random: () => 0,
+      sleep: async (ms: number) => {
+        sleeps.push(ms)
+        elapsed += ms
+      },
+    })
+    // The hint is the server's own answer, so it applies to every wait here
+    // rather than only after the client's base has been tried once.
+    expect(sleeps).toEqual([400, 400])
+  })
+
+  it('uses eleven steady waits for twelve healthy polls at a fixed cadence', async () => {
     let calls = 0
     let elapsed = 0
     const sleeps: number[] = []
@@ -23,7 +79,7 @@ describe('hosted operation waiter', () => {
         }),
       ),
     )
-    const options = {
+    await waitForHostedOperation(api, 'op_hosted_1', {
       healthyPollMilliseconds: 1000,
       now: () => elapsed,
       random: () => 0,
@@ -31,9 +87,9 @@ describe('hosted operation waiter', () => {
         sleeps.push(ms)
         elapsed += ms
       },
-    }
-    await waitForHostedOperation(api, 'op_hosted_1', options)
+    })
     expect(calls).toBe(12)
+    // A base equal to the ceiling cannot grow, so this stays the steady cadence.
     expect(sleeps).toEqual(Array(11).fill(1000))
     expect(elapsed).toBeLessThanOrEqual(15_000)
   })

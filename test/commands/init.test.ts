@@ -58,7 +58,6 @@ async function logIn(root: string, apiUrl = DEFAULT_API_URL): Promise<string> {
     schemaVersion: 1,
     issuer: endpoints.issuer,
     clientId: endpoints.clientId,
-    audience: 'cli',
     scopes: credential.scopes,
     expiresAt: credential.expiresAt,
     identity: key,

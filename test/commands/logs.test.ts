@@ -166,7 +166,6 @@ describe('logs command', () => {
       schemaVersion: 1,
       issuer: endpoints.issuer,
       clientId: endpoints.clientId,
-      audience: 'cli',
       scopes: credential.scopes,
       expiresAt: credential.expiresAt,
       identity: key,

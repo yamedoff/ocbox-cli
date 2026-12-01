@@ -14,15 +14,21 @@ describe('safe sign-in failure reporting', () => {
     async (reasonCode) => {
       const client = new CliOAuthClient({
         apiBase: 'https://api.opencloudbox.dev',
-        tokenEndpoint: 'https://api.opencloudbox.dev/v1/auth/cli/token',
-        revocationEndpoint: 'https://api.opencloudbox.dev/v1/auth/cli/revoke',
+        tokenEndpoint: 'https://api.opencloudbox.dev/v1/auth/oauth2/token',
+        revocationEndpoint: 'https://api.opencloudbox.dev/v1/auth/oauth2/revoke',
         clientId: 'ocb_cli',
         timeoutMilliseconds: 1000,
-        // Mirrors the public auth error contract: structured reason plus request reference.
+        // Mirrors the server's refusal envelope: a top-level RFC 6749 `error` string with
+        // the structured reason and request reference beside it.
         fetch: async () =>
           new Response(
             JSON.stringify({
-              error: { code: 'INVALID_GRANT', reasonCode, message: 'private-canary' },
+              error: 'invalid_grant',
+              code: 'AUTH_REFUSED',
+              reasonCode,
+              message: 'private-canary',
+              nextStep: 'private-next-step',
+              retryable: true,
               requestId: 'req_123456abcdef',
             }),
             { status: 400, headers: { 'x-request-id': 'req_123456abcdef' } },
@@ -38,21 +44,22 @@ describe('safe sign-in failure reporting', () => {
   it('keeps the sign-in body-too-large message for the product request-bytes cause', async () => {
     const client = new CliOAuthClient({
       apiBase: 'https://api.opencloudbox.dev',
-      tokenEndpoint: 'https://api.opencloudbox.dev/v1/auth/cli/token',
-      revocationEndpoint: 'https://api.opencloudbox.dev/v1/auth/cli/revoke',
+      tokenEndpoint: 'https://api.opencloudbox.dev/v1/auth/oauth2/token',
+      revocationEndpoint: 'https://api.opencloudbox.dev/v1/auth/oauth2/revoke',
       clientId: 'ocb_cli',
       timeoutMilliseconds: 1000,
       fetch: async () =>
         new Response(
           JSON.stringify({
-            error: {
-              code: 'PAYLOAD_TOO_LARGE',
-              reasonCode: 'api_quota_request_bytes',
-              message: 'private-canary',
-            },
+            error: 'invalid_request',
+            code: 'AUTH_REFUSED',
+            reasonCode: 'api_quota_request_bytes',
+            message: 'private-canary',
+            nextStep: 'private-next-step',
+            retryable: false,
             requestId: 'req_123456abcdef',
           }),
-          { status: 413, headers: { 'x-request-id': 'req_123456abcdef' } },
+          { status: 400, headers: { 'x-request-id': 'req_123456abcdef' } },
         ),
     })
     const error = await client.refresh({ refreshToken: 'private-canary' }).catch((value) => value)

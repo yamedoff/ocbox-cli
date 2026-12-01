@@ -250,10 +250,8 @@ async function hostedLifecycle() {
   const activeChildren = new Set()
   let warmDaemon
   const handler = async (request, response) => {
-    const bodyChunks = []
-    for await (const chunk of request) bodyChunks.push(chunk)
-    const rawBody = Buffer.concat(bodyChunks).toString('utf8')
-    const body = rawBody ? JSON.parse(rawBody) : undefined
+    // Drain the request body; every mock answer is fixed by path, so it is never read.
+    request.resume()
     const path = new URL(request.url, 'http://127.0.0.1').pathname
     calls.push([request.method, path])
     const send = (body, status = 200) =>
@@ -264,13 +262,13 @@ async function hostedLifecycle() {
         })
         .end(JSON.stringify(body))
     const absent = () => send({ error: { code: 'NOT_FOUND', message: 'missing' }, requestId }, 404)
-    if (path === '/v1/auth/cli/token') {
+    if (path === '/v1/auth/oauth2/token') {
       refreshes += 1
       return send({
-        accessToken: 'mock_rotated_access'.padEnd(48, 'a'),
-        refreshToken: 'mock_rotated_refresh'.padEnd(48, 'r'),
-        tokenType: 'Bearer',
-        expiresIn: 900,
+        access_token: 'mock_rotated_access'.padEnd(48, 'a'),
+        refresh_token: 'mock_rotated_refresh'.padEnd(48, 'r'),
+        token_type: 'Bearer',
+        expires_in: 900,
         scope: infrastructure.DEFAULT_SCOPES.join(' '),
       })
     }
@@ -444,7 +442,6 @@ async function hostedLifecycle() {
     schemaVersion: 1,
     issuer: origin,
     clientId: infrastructure.DEFAULT_CLIENT_ID,
-    audience: 'cli',
     scopes: infrastructure.DEFAULT_SCOPES,
     expiresAt: credential.expiresAt,
     identity: key,
