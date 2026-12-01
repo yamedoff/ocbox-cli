@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, describe, expect, it } from 'vitest'
 import { ProjectIdSchema, SessionIdSchema, UtcTimestampSchema } from '../../src/contracts.js'
 import { OcboxError } from '../../src/errors/index.js'
 import { OutputWriter } from '../../src/output/index.js'
@@ -22,12 +22,28 @@ import {
   type SyncContext,
 } from '../../src/sync/service.js'
 
-const roots: string[] = []
-async function root(): Promise<string> {
-  const path = await mkdtemp(join(tmpdir(), 'ocbox-sync-'))
-  roots.push(path)
-  return path
+/**
+ * One base directory per test file rather than one per root. The local transfer
+ * adapter keeps its journal in `<parent>/.<target>.ocbox-sync-state`, a sibling
+ * of the target, so a per-root temp directory leaves a state directory behind
+ * in the system temp folder on every run. Placing every root under one base
+ * makes cleanup a single recursive remove and keeps the adapter state inside
+ * it. The base is created under `tmpdir()` with a fixed prefix and removed in
+ * afterAll, so a crashed worker still names what it left.
+ */
+let base = ''
+async function discardBase(): Promise<void> {
+  const directory = base
+  base = ''
+  if (directory) await rm(directory, { force: true, recursive: true })
 }
+async function root(): Promise<string> {
+  if (base === '') base = await mkdtemp(join(tmpdir(), 'ocbox-sync-suite-'))
+  return mkdtemp(join(base, 'root-'))
+}
+afterAll(async () => {
+  await discardBase()
+})
 
 /** Mirrors the per-root baseline directory without importing a private helper. */
 function baselineDirectory(stateDirectory: string, localRoot: string): string {
@@ -37,7 +53,7 @@ function baselineDirectory(stateDirectory: string, localRoot: string): string {
   return join(stateDirectory, 'sync', PROJECT_ID, SESSION_ID, 'baseline', key)
 }
 afterEach(async () => {
-  await Promise.all(roots.splice(0).map((path) => rm(path, { force: true, recursive: true })))
+  await discardBase()
 })
 
 class MemoryStream {

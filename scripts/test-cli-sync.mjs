@@ -102,6 +102,8 @@ function assertErrorEnvelope(result, code) {
 }
 
 async function workspace(name) {
+  // Every workspace lives under the one suite root, so the adapter state
+  // directories the CLI writes beside each target are removed with it.
   const directory = join(root, name)
   const project = join(directory, 'project')
   const local = join(directory, 'local')

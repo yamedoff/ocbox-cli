@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -309,6 +309,77 @@ describe('local transfer adapter', () => {
     await adapter.recover()
     expect(await readdir(state)).toEqual([])
     expect(await adapter.recoveryStatus()).toEqual({ recoveryRequired: false, operationId: null })
+  })
+
+  it('sweeps only stage/backup directories a lost journal left older than a day', async () => {
+    const parent = await mkdtemp(join(tmpdir(), 'ocbox-transfer-'))
+    roots.push(parent)
+    const target = join(parent, 'target')
+    const state = join(parent, '.target.ocbox-sync-state')
+    const stale = (name: string) => join(state, name)
+    const twoDaysAgo = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000)
+    await mkdir(stale('stage-11111111-1111-4111-8111-111111111111'), { recursive: true })
+    await mkdir(stale('backup-22222222-2222-4222-8222-222222222222'), { recursive: true })
+    // Recent leftovers may belong to a transfer between mkdir and journal write.
+    await mkdir(stale('stage-33333333-3333-4333-8333-333333333333'))
+    // Neither name shape belongs to a transfer.
+    await mkdir(stale('journal-backups'))
+    for (const name of [
+      'stage-11111111-1111-4111-8111-111111111111',
+      'backup-22222222-2222-4222-8222-222222222222',
+    ])
+      await utimes(stale(name), twoDaysAgo, twoDaysAgo)
+
+    // A successful transfer runs beginApply with no live journal, so the sweep
+    // happens on the path users actually take, not only during recovery.
+    const adapter = new LocalTransferAdapter(target)
+    const content = new TextEncoder().encode('new')
+    const next = entry('value.txt', content)
+    const transaction = await adapter.beginApply({ allowReplace: true })
+    await transaction.stage([next], await archive([next], new Map([[next.path, content]])))
+    await transaction.commit()
+
+    const remaining = (await readdir(state)).sort()
+    expect(remaining).toEqual(
+      expect.arrayContaining(['stage-33333333-3333-4333-8333-333333333333', 'journal-backups']),
+    )
+    expect(remaining).not.toContain('stage-11111111-1111-4111-8111-111111111111')
+    expect(remaining).not.toContain('backup-22222222-2222-4222-8222-222222222222')
+    expect(await readFile(join(target, 'value.txt'))).toEqual(Buffer.from(content))
+  })
+
+  it('never sweeps the stage or backup directory a live journal still names', async () => {
+    const parent = await mkdtemp(join(tmpdir(), 'ocbox-transfer-'))
+    roots.push(parent)
+    const target = join(parent, 'target')
+    const state = join(parent, '.target.ocbox-sync-state')
+    const staging = 'stage-44444444-4444-4444-8444-444444444444'
+    const backup = 'backup-55555555-5555-4555-8555-555555555555'
+    const twoDaysAgo = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000)
+    await mkdir(join(state, staging, 'nested'), { recursive: true })
+    await writeFile(join(state, staging, 'nested', 'staged.txt'), 'staged')
+    await mkdir(join(state, backup))
+    await writeFile(join(state, backup, 'old.txt'), 'old')
+    await utimes(join(state, staging), twoDaysAgo, twoDaysAgo)
+    await utimes(join(state, backup), twoDaysAgo, twoDaysAgo)
+    await writeFile(
+      join(state, 'journal.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        operationId: '44444444-4444-4444-8444-444444444444',
+        stage: 'target-moved',
+        hadTarget: false,
+        stagingDirectory: staging,
+        backupDirectory: backup,
+      }),
+    )
+
+    const adapter = new LocalTransferAdapter(target)
+    // Recovery restores the backup here; it must not have been swept first.
+    await adapter.recover()
+    expect(await readFile(join(target, 'old.txt'), 'utf8')).toBe('old')
+    expect((await readdir(state)).filter((name) => name.startsWith('stage-'))).toEqual([])
+    expect((await readdir(state)).filter((name) => name.startsWith('backup-'))).toEqual([])
   })
 
   it('fails closed when the journal is unreadable', async () => {
