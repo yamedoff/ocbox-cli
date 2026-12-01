@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { parseFastAuthStatusArguments, runFastAuthStatus } from '../../src/cli/fast-auth-status.js'
+import { resolveCurrentPlatformPaths } from '../../src/platform/paths.js'
 import {
   readOclifManifest,
   readPackageManifest,
@@ -184,11 +185,18 @@ describe('fast auth status rendering', () => {
     const stateDirectory = join(root, 'empty-state')
     await mkdir(stateDirectory, { recursive: true })
     const stdout = memoryStream()
+    const environment = { ...process.env, XDG_STATE_HOME: join(root, 'xdg') }
     const code = runFastAuthStatus(['auth', 'status', '--state-dir', stateDirectory], {
-      environment: { ...process.env, XDG_STATE_HOME: join(root, 'xdg') },
+      environment,
       stderr: memoryStream() as unknown as NodeJS.WriteStream,
       stdout: stdout as unknown as NodeJS.WriteStream,
     })
+    // Where credentials live in the OS keychain (macOS) there is no file to read, so the fast
+    // path declines and the full command answers instead.
+    if (resolveCurrentPlatformPaths(environment).credentialDirectory === null) {
+      expect(code).toBeUndefined()
+      return
+    }
     // Metadata absent with no credential is the command's own "Not logged in",
     // and it exits 1 so scripts can branch on it.
     expect(code).toBe(1)
