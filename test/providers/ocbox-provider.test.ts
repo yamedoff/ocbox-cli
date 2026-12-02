@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_PROJECT_CONFIG } from '../../src/cli/runtime.js'
 import { parseProjectConfig, toSandboxSpec } from '../../src/config/index.js'
-import { OcboxError } from '../../src/errors/index.js'
+import type { OcboxError } from '../../src/errors/index.js'
 import { parseExecArguments } from '../../src/execution/cli-arguments.js'
 import { MemoryOperationCheckpointStore } from '../../src/providers/ocbox/operations.js'
 import {
@@ -1348,7 +1348,8 @@ describe('hosted create request and admission', () => {
                   code: 'VALIDATION_ERROR',
                   message: 'The requested box lifetime is longer than your plan allows',
                   reasonCode: 'lifetime_over_limit',
-                  nextStep: 'Ask for a lifetime at most the maxLifetimeSeconds of the size you chose, then retry.',
+                  nextStep:
+                    'Ask for a lifetime at most the maxLifetimeSeconds of the size you chose, then retry.',
                   limitName: 'lifetime_seconds',
                   limitValue: 43200,
                 },
@@ -1380,7 +1381,8 @@ describe('hosted create request and admission', () => {
     expect(failure?.message).toContain('The lifetime_seconds limit is 43200.')
     expect(failure?.details).toMatchObject({
       reasonCode: 'lifetime_over_limit',
-      nextStep: 'Ask for a lifetime at most the maxLifetimeSeconds of the size you chose, then retry.',
+      nextStep:
+        'Ask for a lifetime at most the maxLifetimeSeconds of the size you chose, then retry.',
       limitName: 'lifetime_seconds',
       limitValue: 43200,
     })

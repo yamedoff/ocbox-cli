@@ -285,7 +285,8 @@ describe('start refuses a hosted box create', () => {
               message: 'Too many boxes were created in this period',
               retryable: true,
               reasonCode: 'api_quota_box_creation_rate',
-              nextStep: 'Wait for the advertised interval, then retry with the same idempotency key.',
+              nextStep:
+                'Wait for the advertised interval, then retry with the same idempotency key.',
               limitName: 'create_rate_per_account',
               limitValue: 120,
               retryAfterSeconds: 3600,
@@ -293,7 +294,11 @@ describe('start refuses a hosted box create', () => {
             requestId: REQUEST_ID,
           }),
           {
-            headers: { 'content-type': 'application/json', 'retry-after': '3600', 'x-request-id': REQUEST_ID },
+            headers: {
+              'content-type': 'application/json',
+              'retry-after': '3600',
+              'x-request-id': REQUEST_ID,
+            },
             status: 429,
           },
         ),
@@ -304,7 +309,9 @@ describe('start refuses a hosted box create', () => {
     expect(output(stdoutSpy)).toBe('')
     const stderr = output(stderrSpy)
     expect(stderr).toContain('The create_rate_per_account limit is 120.')
-    expect(stderr).toContain('Next: Wait for the advertised interval, then retry with the same idempotency key.')
+    expect(stderr).toContain(
+      'Next: Wait for the advertised interval, then retry with the same idempotency key.',
+    )
     expect(stderr).toContain('\nlimit create_rate_per_account = 120; retry after 3600 s\n')
     expect(stderr).not.toMatch(/\bINTERNAL\b/)
     expect(stderr).not.toContain('unexpected response')
@@ -320,7 +327,8 @@ describe('start refuses a hosted box create', () => {
               message: 'Too many boxes were created in this period',
               retryable: true,
               reasonCode: 'api_quota_box_creation_rate',
-              nextStep: 'Wait for the advertised interval, then retry with the same idempotency key.',
+              nextStep:
+                'Wait for the advertised interval, then retry with the same idempotency key.',
               limitName: 'create_rate_per_account',
               limitValue: 120,
               retryAfterSeconds: 3600,
@@ -328,7 +336,11 @@ describe('start refuses a hosted box create', () => {
             requestId: REQUEST_ID,
           }),
           {
-            headers: { 'content-type': 'application/json', 'retry-after': '3600', 'x-request-id': REQUEST_ID },
+            headers: {
+              'content-type': 'application/json',
+              'retry-after': '3600',
+              'x-request-id': REQUEST_ID,
+            },
             status: 429,
           },
         ),

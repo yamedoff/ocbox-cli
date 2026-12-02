@@ -164,7 +164,12 @@ export function sizeRefusalError(
     return undefined
   const message = SIZE_REFUSAL_MESSAGES[reasonCode]
   if (message === undefined) return undefined
-  const error = new OcboxError({ code: 'INVALID_SPEC', message, providerCode: reasonCode, requestId })
+  const error = new OcboxError({
+    code: 'INVALID_SPEC',
+    message,
+    providerCode: reasonCode,
+    requestId,
+  })
   return envelope === undefined ? error : withRefusalEnvelope(error, { ...envelope, reasonCode })
 }
 

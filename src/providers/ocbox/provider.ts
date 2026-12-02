@@ -983,7 +983,11 @@ export class OcboxSandboxProvider implements SandboxProvider {
         toRequestId(created.requestId),
       )
       if (denial) throw withRefusalEnvelope(denial, envelope)
-      const refusal = sizeRefusalError(envelope.reasonCode, toRequestId(created.requestId), envelope)
+      const refusal = sizeRefusalError(
+        envelope.reasonCode,
+        toRequestId(created.requestId),
+        envelope,
+      )
       if (refusal) throw refusal
     }
     const started = this.#assertSuccess('createSession', created, [200, 201, 202])
