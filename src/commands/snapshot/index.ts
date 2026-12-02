@@ -58,11 +58,11 @@ export const snapshotFlags = {
 /**
  * One user snapshot as the published `SessionSnapshot` (openapi.yaml:3580-3593):
  * `id` and `createdAt` required, `sizeBytes` present only when the box reports
- * one. The schema is loose so a later server field is ignored instead of
- * turning the whole answer into INTERNAL; the fields the CLI renders stay
- * typed and bounded.
+ * one. A later server field is stripped (not an error, and never copied into
+ * CLI output, so unpublished fields cannot reach --json); the fields the CLI
+ * renders stay typed and bounded.
  */
-export const SessionSnapshotSchema = z.looseObject({
+export const SessionSnapshotSchema = z.object({
   id: z.string().min(1).max(256),
   createdAt: z.iso.datetime({ offset: true }),
   sizeBytes: z.number().int().min(0).optional(),
@@ -70,7 +70,7 @@ export const SessionSnapshotSchema = z.looseObject({
 export type SessionSnapshot = z.infer<typeof SessionSnapshotSchema>
 
 /** The published `SessionSnapshotList` (openapi.yaml:3595-3604): `snapshots` newest first. */
-export const SessionSnapshotListSchema = z.looseObject({
+export const SessionSnapshotListSchema = z.object({
   snapshots: z.array(SessionSnapshotSchema),
 })
 export type SessionSnapshotList = z.infer<typeof SessionSnapshotListSchema>
@@ -130,11 +130,11 @@ export interface SnapshotOperation {
 /**
  * The published `Operation` (openapi.yaml:3085-3132) the snapshot routes answer
  * with: every listed field required except none, `additionalProperties: false`.
- * The schema is loose, like `SafeErrorSchema`, so a later server field is
- * ignored instead of turning a successful acceptance into INTERNAL; every field
+ * A later server field is stripped rather than refused, so it cannot turn a
+ * successful acceptance into INTERNAL and never reaches CLI output; every field
  * the commands read stays required and typed.
  */
-export const SnapshotOperationSchema = z.looseObject({
+export const SnapshotOperationSchema = z.object({
   id: z.string().min(1),
   createdAt: z.iso.datetime({ offset: true }),
   updatedAt: z.iso.datetime({ offset: true }),
@@ -146,7 +146,7 @@ export const SnapshotOperationSchema = z.looseObject({
   requestId: z.string().min(1).max(128),
   error: SafeErrorSchema.nullable(),
   resource: z
-    .looseObject({
+    .object({
       type: z.enum(['project', 'environment', 'session', 'execution', 'sourceManifest', 'preview']),
       id: z.string().min(1),
     })
