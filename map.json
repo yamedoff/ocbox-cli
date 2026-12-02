@@ -114,39 +114,18 @@
       "summary": "Claude Code and Codex on the developer's machine. After ocbox agent setup, their Bash tool calls go through an ocbox hook and run in the box instead of locally."
     },
     {
-      "id": "session-snapshot-routes",
-      "name": "Session snapshot routes",
+      "id": "opencloudbox-api",
+      "name": "OpenCloudBox API (routes outside the contract copy)",
       "kind": "outside",
       "zone": "outside",
-      "summary": "The hosted Session snapshot routes the vendored OpenAPI file does not publish: take, list, restore and delete snapshots over /v1/sessions/{id}/snapshots. Each mutation answers a durable Operation."
-    },
-    {
-      "id": "auth-protocol-endpoints",
-      "name": "OAuth authorization endpoints",
-      "kind": "outside",
-      "zone": "outside",
-      "summary": "The browser authorization page and the RFC 6749 token and revocation endpoints under the configured API base (/v1/auth/oauth2/authorize, /token, /revoke); the CLI posts form bodies and opens the page in a browser."
-    },
-    {
-      "id": "identity-endpoint",
-      "name": "Identity endpoint",
-      "kind": "outside",
-      "zone": "outside",
-      "summary": "GET /v1/me on the configured API base, read after a login and by --verify to learn the actor (subject, scopes, optional expiry); the vendored OpenAPI file does not publish it."
-    },
-    {
-      "id": "version-meta-endpoint",
-      "name": "Version metadata endpoint",
-      "kind": "outside",
-      "zone": "outside",
-      "summary": "GET /v1/meta on the configured API base, read by one bounded request per command to learn minCliVersion; the vendored OpenAPI file does not publish it."
+      "summary": "The hosted API's routes that the CLI calls but the vendored contract copy in openapi/ does not describe yet: the OAuth authorize, token and revoke routes, GET /v1/me, GET /v1/meta and the session snapshot routes. Every other route is drawn as an openapi: operation."
     },
     {
       "id": "release-channel",
       "name": "CLI release channel",
       "kind": "outside",
       "zone": "outside",
-      "summary": "The public release location the CLI installs from: a release API and asset host, or a local directory, a mirror, or a pinned OCBOX_VERSION; the install step runs the npm CLI on the verified tarball."
+      "summary": "The public release location the CLI installs from: the GitHub release API and asset host, or a local directory, a mirror, or a pinned OCBOX_VERSION. The npm CLI then installs the verified tarball."
     },
     {
       "id": "source-upload-endpoints",
@@ -160,14 +139,14 @@
     {
       "id": "cli-authorize",
       "from": "cli",
-      "to": "auth-protocol-endpoints",
+      "to": "opencloudbox-api",
       "kind": "request",
       "label": "opens the browser on /v1/auth/oauth2/authorize with a PKCE challenge"
     },
     {
       "id": "cli-token",
       "from": "cli",
-      "to": "auth-protocol-endpoints",
+      "to": "opencloudbox-api",
       "kind": "request",
       "label": "form-posts authorization_code and refresh_token grants to /v1/auth/oauth2/token"
     },
@@ -238,7 +217,7 @@
     {
       "id": "cli-revoke-token",
       "from": "cli",
-      "to": "auth-protocol-endpoints",
+      "to": "opencloudbox-api",
       "kind": "request",
       "label": "form-posts the refresh and access tokens to /v1/auth/oauth2/revoke; best effort"
     },
@@ -315,7 +294,7 @@
     {
       "id": "cli-auth-me",
       "from": "cli",
-      "to": "identity-endpoint",
+      "to": "opencloudbox-api",
       "kind": "request",
       "label": "GET /v1/me: reads the actor behind the bearer; the CLI validates the shape"
     },
@@ -373,7 +352,7 @@
       "from": "cli",
       "to": "openapi:listSessions",
       "kind": "request",
-      "label": "embedded provider.list reads one project Session page"
+      "label": "embedded project-session reader lists one project Session page"
     },
     {
       "id": "api-list-owner-sessions",
@@ -470,16 +449,16 @@
     {
       "id": "cli-snapshot-routes",
       "from": "cli",
-      "to": "session-snapshot-routes",
+      "to": "opencloudbox-api",
       "kind": "request",
-      "label": "take/list/restore/delete Snapshots of one Session; mutations answer an Operation"
+      "label": "/v1/sessions/{id}/snapshots: take/list/restore/delete, each returns an Operation"
     },
     {
       "id": "cli-meta",
       "from": "cli",
-      "to": "version-meta-endpoint",
+      "to": "opencloudbox-api",
       "kind": "request",
-      "label": "one bounded read of minCliVersion (500 ms); failures leave the gate open"
+      "label": "GET /v1/meta: one 500 ms read of minCliVersion; failures leave the gate open"
     },
     {
       "id": "cli-release-channel",
@@ -1100,6 +1079,28 @@
       "symbol": "createLifecycleService",
       "lines": "251-301",
       "summary": "Builds the selected project LifecycleService, local state store and provider registry from validated configuration, flags and API credentials."
+    },
+    {
+      "id": "cli-account-directory",
+      "building": "cli",
+      "area": "commands",
+      "name": "resolveAccountStateDirectory",
+      "kind": "function",
+      "path": "src/cli/runtime.ts",
+      "symbol": "resolveAccountStateDirectory",
+      "lines": "216-241",
+      "summary": "Picks the per-account lifecycle directory: the subject cached in auth.json, or one GET /v1/me after a login with no subject (a failed save is ignored); an unreadable identity falls back to the shared directory instead of failing. A fake provider keeps the shared directory."
+    },
+    {
+      "id": "cli-account-hash",
+      "building": "cli",
+      "area": "commands",
+      "name": "accountDirectory",
+      "kind": "function",
+      "path": "src/cli/runtime.ts",
+      "symbol": "accountDirectory",
+      "lines": "205-208",
+      "summary": "Names the account folder: the first 32 hex characters of SHA-256 over the subject, under accounts/ in the state directory."
     },
     {
       "id": "module-commands-agent-hook",
@@ -5014,15 +5015,16 @@
           "story": "With a subject cached in auth.json a bounded, read-only command uses accounts/<subject-hash>/lifecycle state without any request; the hash is the first 32 hex characters of SHA-256 over the subject.",
           "building": "cli",
           "code": [
-            "module-cli-runtime",
+            "cli-account-directory",
+            "cli-account-hash",
             "auth-metadata-store"
           ]
         },
         {
-          "story": "With no cached subject the runtime reads the identity once through GET /v1/me, saves the subject into auth metadata (a failed save is ignored) and uses that account directory; an unreadable identity fails before any product request.",
+          "story": "With no cached subject the runtime reads the identity once through GET /v1/me, saves the subject into auth metadata (a failed save is ignored) and uses that account directory; an unreadable identity falls back to the shared lifecycle directory instead of failing.",
           "building": "cli",
           "code": [
-            "module-cli-runtime",
+            "cli-account-directory",
             "api-client-get-me"
           ],
           "connection": "cli-auth-me"
@@ -5234,7 +5236,7 @@
       "summary": "ocbox session list reads one page of hosted Sessions for the account or a project, and ocbox session get reads one; neither needs a selected Session.",
       "steps": [
         {
-          "story": "ocbox session list without --project-id sends GET /v1/sessions (cursor, 1–100 limit, --include-destroyed); with --project-id it reads that project’s page through provider.listSessions.",
+          "story": "ocbox session list without --project-id sends GET /v1/sessions (cursor, 1–100 limit, --include-destroyed); with --project-id it reads that project’s page through the project-session reader.",
           "building": "cli",
           "code": [
             "command-session-list",
@@ -5249,7 +5251,6 @@
             "hosted-session-list",
             "command-session-list"
           ],
-          "repeat": true,
           "connection": "api-list-sessions"
         },
         {
@@ -6709,7 +6710,7 @@
           "connection": "cli-snapshot-routes"
         },
         {
-          "story": "Save reads the box snapshot list before the create and after the wait, starts the snapshot operation under an idempotency key and polls it until terminal (250 ms growing to 1 s, 5-minute deadline); it prints the one new id, or says why it is undetermined (null snapshotId).",
+          "story": "Save reads the box snapshot list before and after the wait, starts snapshot_create under an idempotency key and polls the Operation every 250 ms, doubling to a 30 s cap with up to 20% jitter, inside the 5-minute deadline; it prints the one new id or why it is undetermined (null snapshotId).",
           "building": "cli",
           "code": [
             "command-snapshot-save",
@@ -6730,7 +6731,6 @@
           "building": "cli",
           "code": [
             "command-snapshot-restore",
-            "snapshot-wait",
             "snapshot-session-resolve"
           ],
           "connection": "cli-snapshot-routes",
@@ -6745,12 +6745,13 @@
           ]
         },
         {
-          "story": "Save reads the box snapshot list before the create and after the wait, starts the snapshot operation under an idempotency key and polls it until terminal (250 ms doubling to a 30 s cap, 5-minute deadline); it prints the one new id, or says why it is undetermined (null snapshotId).",
+          "story": "Delete needs --yes or a y at the prompt (a pipe or CI answers no). The id must appear in the box list; an unknown id fails with snapshot_not_found and a non-zero exit before any delete is sent.",
           "building": "cli",
           "code": [
             "command-snapshot-delete",
             "module-confirm-on-tty"
           ],
+          "connection": "cli-snapshot-routes",
           "on_failure": [
             {
               "story": "An unknown id or a failed delete keeps the snapshot and exits non-zero; deleted prints only for a listed id whose Operation succeeded.",
