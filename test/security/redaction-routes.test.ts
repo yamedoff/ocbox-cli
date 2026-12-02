@@ -5,7 +5,11 @@ import { OcboxError, RedactedDetailsSchema } from '../../src/errors/index.js'
 import { ClaudeSettingsPathBoundaryError } from '../../src/agents/claude-code/path-boundary.js'
 import { OutputWriter } from '../../src/output/index.js'
 import { findSensitiveMaterial, redactForOutput } from '../../src/security/index.js'
-import { isServerRoutePath, isServerRouteToken } from '../../src/security/route-path.js'
+import {
+  hasHostLocalPath,
+  isServerRoutePath,
+  isServerRouteToken,
+} from '../../src/security/route-path.js'
 
 const REQUEST_ID = '11111111-1111-4111-8111-111111111111'
 
@@ -193,6 +197,186 @@ describe('server routes and host-local paths', () => {
     expect(redactForOutput(value)).toBe('Check [LOCAL_PATH] before retrying.')
     expect(findSensitiveMaterial(value)).toEqual([{ kind: 'local-path', path: [] }])
     expect(RedactedDetailsSchema.safeParse({ nextStep: value }).success).toBe(false)
+  })
+})
+
+/**
+ * K14 gap 1: a `file://` URL in a server next step names a location on a disk,
+ * never a hosted page. Main's schema refused it; K13's token rule let it through
+ * because the token alternatives all start at a slash, and a URL's first slash
+ * follows `:`. Output must hide it and the schema must refuse it, while an
+ * `https://` link the service writes stays. K13 did also catch
+ * `file:///C:/Users/Ada/x` through the embedded `C:/…` drive path; the test
+ * below keeps that covered alongside the shapes K13 missed.
+ */
+describe('file and non-http URL schemes in a next step', () => {
+  it.each([
+    'Open file:///home/ada/.ssh/id_rsa to continue.',
+    'Read file://localhost/etc/passwd first.',
+    'Read file:///C:/Users/Ada/x first.',
+    'Read file:/home/ada first.',
+    'Fetch ftp://files.example.com/pub/ada and retry.',
+    'Copy from smb://host/share/ada, then retry.',
+  ])('redacts a non-http URL at output and refuses it at the schema: %s', (step) => {
+    const redacted = redactForOutput(step)
+    expect(redacted).toContain('[LOCAL_PATH]')
+    expect(redacted).not.toContain('file:')
+    expect(redacted).not.toContain('ftp:')
+    expect(redacted).not.toContain('smb:')
+    expect(findSensitiveMaterial(step)).toEqual([{ kind: 'local-path', path: [] }])
+    expect(RedactedDetailsSchema.safeParse({ nextStep: step }).success).toBe(false)
+  })
+
+  it('still passes an http(s) link the service writes through intact', () => {
+    for (const step of [
+      'Open https://opencloudbox.dev/app/billing to buy credit.',
+      'See http://localhost:8080/docs for the local mock.',
+      'https://x',
+    ]) {
+      expect(redactForOutput(step)).toBe(step)
+      expect(findSensitiveMaterial(step)).toEqual([])
+      expect(RedactedDetailsSchema.safeParse({ nextStep: step }).success).toBe(true)
+    }
+  })
+})
+
+/**
+ * K14 gap 2: a drive path with a doubled separator (`C://foo`) was main's drive
+ * path — output redacted it and the schema refused it — but K13's forward-slash
+ * drive form skipped `//` to stay out of URLs, so it slipped through. It must be
+ * redacted again, without reading a real `https://` URL as the drive `s://`.
+ */
+describe('drive paths with a doubled separator', () => {
+  it.each([
+    { value: 'C://foo', leaked: 'C://foo' },
+    { value: 'C://Users/Ada', leaked: 'Users/Ada' },
+    { value: 'C://Users/Ada/project', leaked: 'Users/Ada' },
+    { value: 'D://data/x', leaked: 'data/x' },
+    { value: 'See C://foo for the build.', leaked: 'C://foo' },
+  ])('redacts a doubled-separator drive path at output and schema: $value', ({ value, leaked }) => {
+    const redacted = redactForOutput(value)
+    expect(redacted).toContain('[LOCAL_PATH]')
+    expect(redacted).not.toContain(leaked)
+    expect(findSensitiveMaterial(value)).toEqual([{ kind: 'local-path', path: [] }])
+    expect(RedactedDetailsSchema.safeParse({ nextStep: value }).success).toBe(false)
+  })
+
+  it('does not mistake an http(s) URL for the drive path `s://`', () => {
+    for (const value of [
+      'https://x',
+      'https://opencloudbox.dev/app/billing',
+      'http://localhost:8080/a',
+      'See https://docs.example.test/a and http://localhost:8080/a',
+    ]) {
+      expect(redactForOutput(value)).toBe(value)
+      expect(hasHostLocalPath(value)).toBe(false)
+      expect(RedactedDetailsSchema.safeParse({ nextStep: value }).success).toBe(true)
+    }
+  })
+})
+
+/**
+ * K14 gap 3: the service links to its pages with a trailing slash
+ * (`/app/billing/`, `/v1/sizes/`). K13 matched template segments exactly, so the
+ * empty last segment made every such page a host-local path. One optional
+ * trailing slash names the same route; a second slash, a query or a file
+ * extension keeps the token host-local.
+ */
+describe('server routes with one trailing slash', () => {
+  it.each([
+    '/app/billing/',
+    '/app/projects/',
+    '/v1/sizes/',
+    '/v1/billing/',
+    '/v1/billing/portal/',
+    '/v1/projects/{projectId}/environments/',
+    '/v1/projects/01ARZ3NDEKTSV4RRFFQ69G5FAV/environments/',
+    '/v1/operations/{operationId}/',
+  ])('classifies a route with one trailing slash as a route: %s', (value) => {
+    expect(isServerRoutePath(value)).toBe(true)
+    expect(redactForOutput(value)).toBe(value)
+    expect(findSensitiveMaterial(value)).toEqual([])
+    expect(RedactedDetailsSchema.safeParse({ nextStep: value }).success).toBe(true)
+  })
+
+  it.each([
+    '/app/billing//',
+    '/v1/sizes//',
+    '/v1/projects/{projectId}/environments//',
+    '/app/elsewhere/',
+  ])('keeps a route-shaped trick with two or more slashes host-local: %s', (value) => {
+    expect(isServerRoutePath(value)).toBe(false)
+    expect(redactForOutput(value)).toBe('[LOCAL_PATH]')
+    expect(findSensitiveMaterial(value)).toEqual([{ kind: 'local-path', path: [] }])
+    expect(RedactedDetailsSchema.safeParse({ nextStep: value }).success).toBe(false)
+  })
+
+  it('keeps a route with a trailing slash in a sentence intact', () => {
+    const step = 'Open /app/billing/ in the OpenCloudBox web app to buy credit.'
+    expect(redactForOutput(step)).toBe(step)
+    expect(findSensitiveMaterial(step)).toEqual([])
+    expect(RedactedDetailsSchema.safeParse({ nextStep: step }).success).toBe(true)
+  })
+})
+
+/**
+ * The four classifiers must agree on every input: `redactForOutput` and
+ * `findSensitiveMaterial` report a local path exactly when `hasHostLocalPath`
+ * does, and `RedactedDetailsSchema` refuses the same strings. This corpus holds
+ * the ten hosted next steps, the host-local shapes main caught, and every K14
+ * gap case, so a rule change on one side that drifts from the other fails here.
+ */
+describe('the four classifiers agree on a shared corpus', () => {
+  type Case = { readonly value: string; readonly hostLocal: boolean }
+
+  const CORPUS: readonly Case[] = [
+    ...SERVER_NEXT_STEPS.map((value) => ({ value, hostLocal: false })),
+    ...HOST_LOCAL_PATHS.map(({ value }) => ({ value, hostLocal: true })),
+    // Gap 1: non-http URL schemes and the https links that stay.
+    { value: 'Open file:///home/ada/.ssh/id_rsa to continue.', hostLocal: true },
+    { value: 'Read file://localhost/etc/passwd first.', hostLocal: true },
+    { value: 'Read file:///C:/Users/Ada/x first.', hostLocal: true },
+    { value: 'Read file:/home/ada first.', hostLocal: true },
+    { value: 'Fetch ftp://files.example.com/pub/ada and retry.', hostLocal: true },
+    { value: 'Copy from smb://host/share/ada, then retry.', hostLocal: true },
+    { value: 'Open https://opencloudbox.dev/app/billing to buy credit.', hostLocal: false },
+    { value: 'See http://localhost:8080/docs for the local mock.', hostLocal: false },
+    { value: 'https://x', hostLocal: false },
+    // Gap 2: doubled-separator drive paths and real URLs.
+    { value: 'C://foo', hostLocal: true },
+    { value: 'C://Users/Ada', hostLocal: true },
+    { value: 'D://data/x', hostLocal: true },
+    { value: 'See C://foo for the build.', hostLocal: true },
+    { value: 'https://docs.example.test/a', hostLocal: false },
+    // Gap 3: one trailing slash stays a route, two stay a path.
+    { value: '/app/billing/', hostLocal: false },
+    { value: '/v1/sizes/', hostLocal: false },
+    { value: '/v1/projects/{projectId}/environments/', hostLocal: false },
+    { value: 'Open /app/billing/ in the web app.', hostLocal: false },
+    { value: '/app/billing//', hostLocal: true },
+    { value: '/v1/sizes//', hostLocal: true },
+    // Route-shaped tricks that stay host-local.
+    { value: '/app/elsewhere', hostLocal: true },
+    { value: '/app/elsewhere/', hostLocal: true },
+    { value: '/app/home/ada/.ssh/id_rsa', hostLocal: true },
+    { value: '/v1/home/alice/x', hostLocal: true },
+    { value: '/', hostLocal: true },
+  ]
+
+  it.each(CORPUS)('agrees on whether a value is host-local: $value', ({ value, hostLocal }) => {
+    const outputRedacted = redactForOutput(value)
+    const outputHidIt =
+      typeof outputRedacted === 'string' && outputRedacted.includes('[LOCAL_PATH]')
+    const found = findSensitiveMaterial(value)
+    const schemaRefused = !RedactedDetailsSchema.safeParse({ nextStep: value }).success
+
+    expect(hasHostLocalPath(value)).toBe(hostLocal)
+    expect(found.some((finding) => finding.kind === 'local-path')).toBe(hostLocal)
+    // `redactForOutput` hides a local path exactly when one is present. A value
+    // that is host-local and made only of the path becomes the whole marker; a
+    // value with prose keeps the prose around it.
+    expect(outputHidIt).toBe(hostLocal)
+    expect(schemaRefused).toBe(hostLocal)
   })
 })
 

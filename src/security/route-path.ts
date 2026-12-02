@@ -12,15 +12,33 @@
  */
 
 /**
- * A local-path token: a Windows drive path (`C:\x`, `C:/x`), a UNC path
- * (`\\host\share`), or a rooted POSIX path. The leading separator the rule
+ * A host-local token: a Windows drive path (`C:\x`, `C:/x`, `C://x`), a UNC
+ * path (`\\host\share`), or a rooted POSIX path. The leading separator the rule
  * consumes (whitespace, `"`, `'`, the backtick that wraps a path in prose, `(`
  * or `=`) stays in the match, so a caller that keeps a token can keep it whole.
- * A bare `/` is a token too. The forward-slash drive form skips a `//` that
- * would make the match part of a URL.
+ * A bare `/` is a token too.
+ *
+ * Two URL shapes are tokens as well:
+ *
+ * - A non-http(s) URL with a scheme, `://` and a path (`file:///home/ada`,
+ *   `ftp://host/pub/x`, `smb://host/share`) names a location outside the hosted
+ *   service at best and the caller's own filesystem at worst, so it stays a
+ *   host-local token. The scheme alternative requires two or more characters so
+ *   `C://x` is read as a drive path, not as the one-letter scheme `C`, and a
+ *   path so a scheme-only origin (`wss://gateway.example`) is not swept up. Plain
+ *   `http://` and `https://` URLs are deliberately not tokens: the service
+ *   links to its own pages over https, and K13 keeps those intact.
+ * - `file:` with a single slash (`file:/home/ada`) is the same location spelled
+ *   without an authority, so it is a token too.
+ *
+ * The single-slash drive form skips a following `/` so `https://x` is never
+ * read as the drive path `s://x`; the `//` drive form has the same guard as a
+ * lookbehind, which also keeps it out of every longer scheme. A drive path that
+ * merely ends a longer word (`aC:\Users\Ada`) stays caught by the backslash
+ * form, exactly as main had it.
  */
 export const HOST_PATH_TOKEN =
-  /(?:[A-Za-z]:\\[^\s"']*|[A-Za-z]:\/(?!\/)[^\s"']*|\\\\[^\\]+\\[^\s"']*|(?:^|[\s"'`(=])\/(?!\/)(?:[^\s"']+|$))/g
+  /(?:(?<![A-Za-z0-9])(?!https?:\/\/)[A-Za-z][A-Za-z0-9+.-]+:\/\/[^\s"']*\/[^\s"']*|(?<![A-Za-z0-9])file:\/[^\s"']+|[A-Za-z]:\\[^\s"']*|[A-Za-z]:\/(?!\/)[^\s"']*|(?<![A-Za-z0-9])[A-Za-z]:\/\/[^\s"']*|\\\\[^\\]+\\[^\s"']*|(?:^|[\s"'`(=])\/(?!\/)(?:[^\s"']+|$))/gi
 
 /**
  * The route templates the hosted service names in next steps and messages,
@@ -151,6 +169,9 @@ function withoutSentenceEnd(token: string): string {
 function matchesTemplate(path: string, template: string): boolean {
   const expected = template.split('/')
   const actual = path.split('/')
+  // One optional trailing slash names the same route (`/app/billing/`,
+  // `/v1/sizes/`); two or more stay host-local so `/v1/sizes//` is not a page.
+  if (actual.length === expected.length + 1 && actual.at(-1) === '') actual.pop()
   if (expected.length !== actual.length) return false
   return expected.every((segment, index) => {
     const value = actual[index] ?? ''
@@ -179,13 +200,21 @@ export function isServerRoutePath(path: string): boolean {
 }
 
 /**
- * The rule main applied to every candidate string, unchanged: a drive path
- * anywhere (so a value that merely ends in one, like `aC:\Users\Ada`, is still
- * caught), a UNC path, or a rooted POSIX token at a separator, a bare `/`
- * included. It lives beside the route classifier so both definition sites test
- * the same text with the same rule instead of two drifting copies.
+ * The rule main applied to every candidate string, widened by the two shapes
+ * K13's token rule used to let through: a drive path with a doubled separator
+ * (`C://foo`) and any non-http(s) URL that carries a path (`file:///home/ada`,
+ * `ftp://host/pub/x`). The rest is main's, unchanged: a drive path anywhere (so
+ * a value that merely ends in one, like `aC:\Users\Ada`, is still caught), a UNC
+ * path, or a rooted POSIX token at a separator, a bare `/` included.
+ *
+ * `https?://` must be set aside explicitly: `https://host/x` contains
+ * `s://host/x`, and main's case-insensitive drive-path alternative reads that
+ * as the drive path `s://…`. The token rule already excludes a `http(s)://`
+ * that starts a token; a URL written mid-word (`abchttps://x`) is left to the
+ * base rule, which does not match it either.
  */
-export const LOCAL_PATH_BASE = /(?:[A-Za-z]:[\\/]|\\\\[^\\]+\\|(?:^|[\s"'`(=])\/(?!\/)(?:\S|$))/
+export const LOCAL_PATH_BASE =
+  /(?:(?<![A-Za-z0-9])(?!https?:\/\/)[A-Za-z][A-Za-z0-9+.-]+:\/\/|(?<![A-Za-z0-9])file:\/|[A-Za-z]:[\\/]|\\\\[^\\]+\\|(?:^|[\s"'`(=])\/(?!\/)(?:\S|$))/i
 
 /**
  * True when the value would leak a host-local path once server routes are set
