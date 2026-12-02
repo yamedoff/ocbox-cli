@@ -64,6 +64,22 @@ function withoutManagedHeaders(
   return result
 }
 
+/**
+ * The generated client's `ApiResult` shape for a hand-written route. The
+ * snapshot routes answer with the same replay and retry headers the generated
+ * operations publish, so a replayed create or delete is reported as a replay
+ * instead of being mistaken for a fresh acceptance.
+ */
+function apiResultOf(response: Response, body: unknown): ApiResult<unknown> {
+  return {
+    body,
+    replay: response.headers.get('idempotency-replayed') === 'true',
+    requestId: response.headers.get('x-request-id'),
+    retryAfter: response.headers.get('retry-after'),
+    status: response.status,
+  }
+}
+
 const tracedTokenManagers = new WeakSet<HostedTokenManager>()
 
 /**
@@ -251,9 +267,11 @@ export class OcboxApiClient {
   }
 
   /**
-   * Captures a snapshot of one Session. The pinned generated client predates
-   * this route, so it is requested through the same authenticated transport and
-   * the same failure mapping as `listSizes`.
+   * Captures a snapshot of one Session (`POST /v1/sessions/{sessionId}/snapshots`).
+   * The published contract accepts a durable operation and answers 202 with the
+   * Operation; the pinned generated client predates the route, so it travels
+   * through the same authenticated transport and failure mapping as `listSizes`.
+   * The snapshot id is not part of that answer: it is learned from the list.
    */
   async createSnapshot(
     sessionId: string,
@@ -278,18 +296,14 @@ export class OcboxApiClient {
     } catch {
       // A body that is not JSON is judged by its status alone; never echoed.
     }
-    return {
-      body,
-      replay: false,
-      requestId: response.headers.get('x-request-id'),
-      status: response.status,
-    }
+    return apiResultOf(response, body)
   }
 
   /**
-   * Lists the snapshots of one Session. The pinned generated client predates
-   * this route, so it is requested through the same authenticated transport and
-   * the same failure mapping as `listSizes`.
+   * Lists the snapshots of one Session (`GET /v1/sessions/{sessionId}/snapshots`).
+   * The published contract answers `{ snapshots: [{ id, createdAt, sizeBytes? }] }`
+   * newest first; the pinned generated client predates the route, so it travels
+   * through the same authenticated transport and failure mapping as `listSizes`.
    */
   async listSnapshots(sessionId: string, signal?: AbortSignal): Promise<ApiResult<unknown>> {
     const base = this.#protocol.issuer.replace(/\/v1\/?$/, '').replace(/\/$/, '')
@@ -306,18 +320,14 @@ export class OcboxApiClient {
     } catch {
       // A body that is not JSON is judged by its status alone; never echoed.
     }
-    return {
-      body,
-      replay: false,
-      requestId: response.headers.get('x-request-id'),
-      status: response.status,
-    }
+    return apiResultOf(response, body)
   }
 
   /**
-   * Restores one Session snapshot. The pinned generated client predates this
-   * route, so it is requested through the same authenticated transport and the
-   * same failure mapping as `listSizes`.
+   * Restores one Session snapshot
+   * (`POST /v1/sessions/{sessionId}/snapshots/{snapshotId}/restore`). The
+   * published contract accepts a durable operation and answers 202 with the
+   * Operation; the box keeps its id and comes back from the named snapshot.
    */
   async restoreSnapshot(
     sessionId: string,
@@ -345,18 +355,14 @@ export class OcboxApiClient {
     } catch {
       // A body that is not JSON is judged by its status alone; never echoed.
     }
-    return {
-      body,
-      replay: false,
-      requestId: response.headers.get('x-request-id'),
-      status: response.status,
-    }
+    return apiResultOf(response, body)
   }
 
   /**
-   * Deletes one Session snapshot. The pinned generated client predates this
-   * route, so it is requested through the same authenticated transport and the
-   * same failure mapping as `listSizes`.
+   * Deletes one Session snapshot
+   * (`DELETE /v1/sessions/{sessionId}/snapshots/{snapshotId}`). The published
+   * contract accepts a durable operation and answers 202 with the Operation;
+   * the server treats an id the box no longer keeps as already deleted.
    */
   async deleteSnapshot(
     sessionId: string,
@@ -384,12 +390,7 @@ export class OcboxApiClient {
     } catch {
       // A body that is not JSON is judged by its status alone; never echoed.
     }
-    return {
-      body,
-      replay: false,
-      requestId: response.headers.get('x-request-id'),
-      status: response.status,
-    }
+    return apiResultOf(response, body)
   }
 
   get issuer(): string {

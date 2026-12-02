@@ -5,12 +5,13 @@ import type { OcboxApiClient } from '../../api/client/index.js'
 import type { ApiResult } from '../../api/generated/client.js'
 import { runtimeFlags } from '../../cli/base-command.js'
 import type { RuntimeFlags } from '../../cli/runtime.js'
-import { OcboxError } from '../../errors/index.js'
+import { OcboxError, type OcboxErrorCode } from '../../errors/index.js'
 import { parseHostedResponse } from '../../hosted/response.js'
+import { SafeErrorSchema } from '../../hosted/safe-error.js'
 import { resolveHostedSessionRef } from '../../hosted/session-ref.js'
-import { HostedOperationSchema } from '../../metadata/client.js'
 import { hostedFlags } from '../../metadata/command.js'
 import { waitForHostedOperation } from '../../providers/ocbox/operations.js'
+import { parseRetryAfterSeconds } from '../../providers/ocbox/retry.js'
 
 const USAGE = [
   'Take, list, restore and delete snapshots of a Session.',
@@ -55,27 +56,35 @@ export const snapshotFlags = {
 }
 
 /**
- * One user snapshot as the hosted route publishes it. `sizeBytes` is optional
- * because an older or newer service may not know the size yet.
+ * One user snapshot as the published `SessionSnapshot` (openapi.yaml:3580-3593):
+ * `id` and `createdAt` required, `sizeBytes` present only when the box reports
+ * one. The schema is loose so a later server field is ignored instead of
+ * turning the whole answer into INTERNAL; the fields the CLI renders stay
+ * typed and bounded.
  */
-export const SessionSnapshotSchema = z.strictObject({
+export const SessionSnapshotSchema = z.looseObject({
   id: z.string().min(1).max(256),
   createdAt: z.iso.datetime({ offset: true }),
   sizeBytes: z.number().int().min(0).optional(),
 })
 export type SessionSnapshot = z.infer<typeof SessionSnapshotSchema>
 
-export const SessionSnapshotListSchema = z.strictObject({
+/** The published `SessionSnapshotList` (openapi.yaml:3595-3604): `snapshots` newest first. */
+export const SessionSnapshotListSchema = z.looseObject({
   snapshots: z.array(SessionSnapshotSchema),
 })
 export type SessionSnapshotList = z.infer<typeof SessionSnapshotListSchema>
 
 /**
- * Names the snapshot a save created. The snapshot routes do not return the new
- * id from the Operation, so the id is learned by diffing the box's list before
- * and after the wait. Two new ids (parallel saves) are ambiguous; none means
- * the list could not be refreshed. `id` stays null in those cases and the
- * printed message says the id could not be determined.
+ * Names the snapshot a save created. The published contract's create answers
+ * 202 with the durable Operation (openapi.yaml:504-521), and the published
+ * `Operation` carries no snapshot id (openapi.yaml:3085-3132); the new id is a
+ * fact of the box and only appears in `listSnapshots` (openapi.yaml:3580-3604).
+ * The id is therefore learned by diffing the box's list before and after the
+ * wait, and a server answer that does return it still wins in the probe. Two
+ * new ids (parallel saves) are ambiguous; none means the list could not be
+ * refreshed. `id` stays null in those cases and the printed message says the id
+ * could not be determined.
  */
 export interface SavedSnapshot {
   readonly id: string | null
@@ -117,6 +126,32 @@ export interface SnapshotOperation {
   readonly requestId: string
   readonly error: SnapshotOperationError | null
 }
+
+/**
+ * The published `Operation` (openapi.yaml:3085-3132) the snapshot routes answer
+ * with: every listed field required except none, `additionalProperties: false`.
+ * The schema is loose, like `SafeErrorSchema`, so a later server field is
+ * ignored instead of turning a successful acceptance into INTERNAL; every field
+ * the commands read stays required and typed.
+ */
+export const SnapshotOperationSchema = z.looseObject({
+  id: z.string().min(1),
+  createdAt: z.iso.datetime({ offset: true }),
+  updatedAt: z.iso.datetime({ offset: true }),
+  kind: z.string().min(1).max(64),
+  projectId: z.string().min(1).nullable(),
+  sessionId: z.string().min(1).nullable(),
+  state: z.enum(['pending', 'running', 'succeeded', 'cancelled', 'failed']),
+  progress: z.number().int().min(0).max(100),
+  requestId: z.string().min(1).max(128),
+  error: SafeErrorSchema.nullable(),
+  resource: z
+    .looseObject({
+      type: z.enum(['project', 'environment', 'session', 'execution', 'sourceManifest', 'preview']),
+      id: z.string().min(1),
+    })
+    .nullable(),
+})
 
 function amount(bytes: number): string {
   if (bytes >= 1024 ** 3) {
@@ -166,10 +201,57 @@ export function resolveSnapshotSession(
 /**
  * The API's session-not-found reason, whichever spelling a route used. The
  * snapshot routes and the MCP tools name the same cause; the CLI prints the
- * session spelling so save, list, restore and delete agree.
+ * session spelling so save, list, restore and delete agree. The durable lanes
+ * answer `api_session_not_found`, and the older generic spelling folds onto it.
  */
 function snapshotReasonCode(reasonCode: string | undefined): string | undefined {
   return reasonCode === 'api_resource_not_found' ? 'api_session_not_found' : reasonCode
+}
+
+/**
+ * The CLI code a snapshot reason maps to.
+ *
+ * The server publishes the closed snapshot reasons `snapshot_unsupported`,
+ * `snapshot_limit_reached`, `snapshot_not_found`, `snapshot_in_use`,
+ * `snapshot_box_not_running`, `snapshot_box_gone` and the `provider_*` family;
+ * the pinned contract names four of them in the snapshot routes' descriptions
+ * (openapi.yaml:489, 511, 560). The CLI catalogue has no snapshot entry, so
+ * each one names the closest public code; the reason code itself still travels
+ * in `details.reasonCode` and is what the human writer prints.
+ *
+ * `snapshot_unsupported` is a capability of the box, not a transient state, so
+ * it joins `CAPABILITY_UNSUPPORTED` rather than the 409-derived
+ * `OPERATION_CONFLICT` the generic status mapping would pick. A `provider_*`
+ * reason keeps the envelope's own `SERVICE_UNAVAILABLE` code.
+ */
+export function snapshotFailureCode(reasonCode: string | undefined): OcboxErrorCode | undefined {
+  switch (reasonCode) {
+    case 'snapshot_unsupported':
+      return 'CAPABILITY_UNSUPPORTED'
+    case 'snapshot_not_found':
+      return 'SANDBOX_NOT_FOUND'
+    case 'snapshot_limit_reached':
+      return 'USAGE_LIMIT'
+    case 'snapshot_in_use':
+    case 'snapshot_box_not_running':
+    case 'snapshot_box_gone':
+      return 'INVALID_STATE'
+    default:
+      return undefined
+  }
+}
+
+/**
+ * Rewrites a snapshot reason the catalogue does not carry onto the CLI code
+ * the same cause takes elsewhere. `serverCode` is the envelope's own code and
+ * is the fallback when the reason maps to nothing.
+ */
+function snapshotServerCode(
+  reasonCode: string | undefined,
+  serverCode: string | undefined,
+): string | undefined {
+  const mapped = snapshotFailureCode(reasonCode)
+  return mapped ?? serverCode
 }
 
 /**
@@ -177,7 +259,8 @@ function snapshotReasonCode(reasonCode: string | undefined): string | undefined 
  * command prints. The rewrite happens before the message is built, so a
  * `snapshot_limit_reached` refusal names `ocbox snapshot delete` in both the
  * message and the next step, even when the API embedded its next step in the
- * message.
+ * message. The server names the code it publishes for the cause; the envelope
+ * code is used when the reason maps to no CLI code.
  */
 function throwSnapshotFailure(operation: string, response: ApiResult<unknown>): never {
   const envelope = envelopeOf(response.body)
@@ -186,8 +269,9 @@ function throwSnapshotFailure(operation: string, response: ApiResult<unknown>): 
     operation,
     requestId: response.requestId ?? envelope.requestId ?? null,
     responseRequestId: envelope.requestId ?? response.requestId ?? null,
-    retryAfterSeconds: envelope.retryAfterSeconds ?? null,
-    serverCode: envelope.code,
+    retryAfterSeconds:
+      parseRetryAfterSeconds(response.retryAfter) ?? envelope.retryAfterSeconds ?? null,
+    serverCode: snapshotServerCode(reasonCode, envelope.code),
     serverMessage: snapshotText(reasonCode, envelope.message),
     reason: envelope.reason,
     reasonCode,
@@ -210,7 +294,7 @@ function operationOf(
     operation,
     response,
     [202],
-    HostedOperationSchema,
+    SnapshotOperationSchema,
     'operation',
   )
   return resource as SnapshotOperation
@@ -301,13 +385,15 @@ export async function waitForSnapshotOperation(
       requestId: toRequestId(operation.requestId),
     })
   }
-  const failure = operation.error
+  const failure: SnapshotOperationError | null = operation.error
   const reasonCode = snapshotReasonCode(failure?.reasonCode)
+  // The Operation's own `error.code` is the code the refusals carry; a reason
+  // the catalogue lacks still names the same CLI code a direct refusal does.
   throw mapApiFailureToOcboxError({
     operation: 'snapshot',
     requestId: operation.requestId,
     responseRequestId: operation.requestId,
-    serverCode: failure?.code,
+    serverCode: snapshotServerCode(reasonCode, failure?.code),
     serverMessage: snapshotText(reasonCode, failure?.message),
     reasonCode,
     nextStep: snapshotText(reasonCode, failure?.nextStep),
