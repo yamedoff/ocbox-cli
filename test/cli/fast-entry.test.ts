@@ -182,31 +182,34 @@ describe('fast auth status rendering', () => {
 
   // Only Linux puts the credential directory under XDG_STATE_HOME; on macOS and Windows it is
   // derived from the real home directory, which the test cannot isolate on a shared runner.
-  it('does not call the network on the local path, with or without a stored expiry', async () => {
-    const stateDirectory = join(root, 'no-network-state')
-    await mkdir(stateDirectory, { recursive: true })
-    // The fast path chooses the not-logged-in answer from disk; a fetch would be
-    // both wrong (no server is named) and slow. Count any attempt to make one.
-    const originalFetch = globalThis.fetch
-    let fetches = 0
-    globalThis.fetch = (() => {
-      fetches += 1
-      throw new TypeError('the fast auth status path must not call the network')
-    }) as typeof fetch
-    try {
-      const stdout = memoryStream()
-      const code = runFastAuthStatus(['auth', 'status', '--state-dir', stateDirectory], {
-        environment: { ...process.env, XDG_STATE_HOME: join(root, 'xdg') },
-        stderr: memoryStream() as unknown as NodeJS.WriteStream,
-        stdout: stdout as unknown as NodeJS.WriteStream,
-      })
-      expect(fetches).toBe(0)
-      expect(code).toBe(1)
-      expect(stdout.text()).toBe('Not logged in\n')
-    } finally {
-      globalThis.fetch = originalFetch
-    }
-  })
+  it.skipIf(process.platform !== 'linux')(
+    'does not call the network on the local path, with or without a stored expiry',
+    async () => {
+      const stateDirectory = join(root, 'no-network-state')
+      await mkdir(stateDirectory, { recursive: true })
+      // The fast path chooses the not-logged-in answer from disk; a fetch would be
+      // both wrong (no server is named) and slow. Count any attempt to make one.
+      const originalFetch = globalThis.fetch
+      let fetches = 0
+      globalThis.fetch = (() => {
+        fetches += 1
+        throw new TypeError('the fast auth status path must not call the network')
+      }) as typeof fetch
+      try {
+        const stdout = memoryStream()
+        const code = runFastAuthStatus(['auth', 'status', '--state-dir', stateDirectory], {
+          environment: { ...process.env, XDG_STATE_HOME: join(root, 'xdg') },
+          stderr: memoryStream() as unknown as NodeJS.WriteStream,
+          stdout: stdout as unknown as NodeJS.WriteStream,
+        })
+        expect(fetches).toBe(0)
+        expect(code).toBe(1)
+        expect(stdout.text()).toBe('Not logged in\n')
+      } finally {
+        globalThis.fetch = originalFetch
+      }
+    },
+  )
 
   it('never answers --verify locally: it falls through to the command that may call /v1/me', () => {
     // The server-asking mode is the real command's job; the fast renderer must
@@ -214,6 +217,8 @@ describe('fast auth status rendering', () => {
     expect(parseFastAuthStatusArguments(['auth', 'status', '--verify'])).toBeUndefined()
   })
 
+  // Only Linux puts the credential directory under XDG_STATE_HOME; on macOS and Windows it is
+  // derived from the real home directory, which the test cannot isolate on a shared runner.
   it.skipIf(process.platform !== 'linux')(
     'prints Not logged in when no state exists at all',
     async () => {
