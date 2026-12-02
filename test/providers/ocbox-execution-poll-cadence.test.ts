@@ -71,7 +71,10 @@ function terminalEvent(sequence: number, kind: 'completed' | 'failed' | 'cancell
  * the next one. The first entry has no predecessor and reports 0.
  */
 function waitBefore(calls: readonly RouteCall[], index: number): number {
-  return index === 0 ? 0 : calls[index]!.at - calls[index - 1]!.at
+  const previous = calls[index - 1]
+  const current = calls[index]
+  if (previous === undefined || current === undefined) return 0
+  return current.at - previous.at
 }
 
 const NOMINAL_START = new Date('2026-09-12T10:00:00.000Z').valueOf()
@@ -158,9 +161,9 @@ describe('execution poll cadence', () => {
     // The end was in the page, so no state read was needed to see it.
     expect(stateReads).toBe(0)
     // The waits grow from the base: 125, 200, 320, then the 500 ms ceiling.
-    const gaps = calls.map((call, index) => waitBefore(calls, index))
+    const gaps = calls.map((_call, index) => waitBefore(calls, index))
     const pageGaps = calls
-      .map((call, index) => (call.path.includes('/events') ? gaps[index]! : null))
+      .map((call, index) => (call.path.includes('/events') ? gaps[index] : null))
       .filter((gap): gap is number => gap !== null)
     expect(pageGaps.slice(1)).toEqual([125, 200, 320, 500])
   })
@@ -183,9 +186,8 @@ describe('execution poll cadence', () => {
       if (url.includes('/result')) return jsonResponse(completedResult())
       return jsonResponse(executionFixture('running'))
     })
-    const gaps = calls.map((call, index) => waitBefore(calls, index))
     const chattyGaps = calls
-      .map((call, index) => ({ at: call.at - NOMINAL_START, gap: gaps[index]! }))
+      .map((call, index) => ({ at: call.at - NOMINAL_START, gap: waitBefore(calls, index) }))
       .filter((call) => call.at < NOVEL_OUTPUT_MS && call.gap > 0)
     // Inside one second a reset cadence polls at least eight times; an idle
     // cadence from 125 ms (125, 200, 320, 512, then the cap) fits only four
@@ -286,6 +288,36 @@ describe('execution poll cadence', () => {
     expect(stateReads).toBe(1)
   })
 
+  it('probes while a backlog keeps every page on a continuation cursor', async () => {
+    // A backlog of stored events pages through cursors: every page but the
+    // last has a non-null nextCursor, so it never reaches the `nextCursor ===
+    // null` branch. The probe must still fire every eight pages, or a lost
+    // terminal event is only found once the backlog drains.
+    let pages = 0
+    const { calls } = await collectUnderFakeClock(async (input) => {
+      const url = String(input)
+      if (url.includes('/events')) {
+        pages += 1
+        if (pages <= 30)
+          return jsonResponse({
+            data: [stdoutEvent(pages, `${pages}\n`)],
+            nextCursor: `cursor-${pages + 1}`,
+          })
+        return jsonResponse({ data: [terminalEvent(pages, 'completed')], nextCursor: null })
+      }
+      if (url.includes('/result')) return jsonResponse(completedResult())
+      return jsonResponse(executionFixture('running'))
+    })
+    const eventPages = calls.filter((call) => call.path.includes('/events')).length
+    const stateReads = calls.filter((call) =>
+      /\/v1\/executions\/[^/]+$/.test(new URL(call.path).pathname),
+    ).length
+    // Pages 8, 16 and 24 are probe turns while cursors continue; the terminal
+    // event on page 31 ends the run.
+    expect(eventPages).toBe(31)
+    expect(stateReads).toBe(3)
+  })
+
   it('reports a timeout within one wait of the deadline, not one probe cycle later', async () => {
     // Empty pages forever and a deadline of 900 ms: the waits (125, 200, 320)
     // leave 255 ms, and the next would be 500, so an unclipped wait would
@@ -299,7 +331,9 @@ describe('execution poll cadence', () => {
     )
     expect(error).toMatchObject({ code: 'OPERATION_TIMEOUT' })
     expect(settledAt).toBe(deadlineMilliseconds)
-    const lastCallAt = calls[calls.length - 1]!.at - NOMINAL_START
+    const lastCall = calls.at(-1)
+    expect(lastCall).toBeDefined()
+    const lastCallAt = (lastCall?.at ?? 0) - NOMINAL_START
     expect(lastCallAt).toBe(645)
     // Pages at 0, 125, 325 and 645: no further request is sent past the deadline.
     const eventPages = calls.filter((call) => call.path.includes('/events')).length
