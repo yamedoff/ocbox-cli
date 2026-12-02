@@ -1,6 +1,6 @@
 ---
 name: update-map
-description: Update the repo's architecture map (map.json) and its how-it-works guides so they match the code. Use at the end of a coding session that added, removed or changed a service, worker, queue, store, outside service, a call between parts, an entry point, a limit, or a user-facing flow. Also use when asked to "update the map", when `map check` fails, or when CI lists map warnings.
+description: Update the repo's architecture map (map.json) and its how-it-works guides so they match the code. The map is paused (owner, 2 Dec 2026): use this only when the owner explicitly asks to "update the map", never at the end of a coding session or because map check fails.
 ---
 
 # Update the architecture map

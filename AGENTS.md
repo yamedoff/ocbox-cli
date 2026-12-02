@@ -1,6 +1,8 @@
 <!-- architecture-map:start -->
 ## Architecture map (map.json)
 
+**Paused (owner, 2 Dec 2026).** The map was rebuilt on 2 Dec and is not updated in the current batches of work. Do not edit `map.json`, `map.dependencies.json` or `docs/architecture/` as part of a code change, and do not run the update-map skill, unless the owner asks for a map update. A map that has drifted from the code is expected while this note is here.
+
 This repo keeps an architecture map in `map.json`, with a "how it works" guide per building under `docs/architecture/` (spec: `MAP_SPEC.md`). **Everything in them is public**: write only what a reader of this repository can already see.
 
 **When a session changes behavior, or when asked to "update the map":**
