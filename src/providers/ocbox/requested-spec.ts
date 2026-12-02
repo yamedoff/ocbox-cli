@@ -23,34 +23,33 @@ export interface HostedRequestedSpec extends Record<string, unknown> {
 
 const BYTES_PER_MIB = 1024 ** 2
 
+const MIB_PER_GIB = 1024
+
 /**
- * Converts a memory amount in bytes to the whole MiB the create contract
- * takes. A whole-MiB boundary is sent as is; a byte count between two
- * boundaries is rounded up, so a request never asks for less memory than
- * configured. Anything below 1 MiB is refused instead of rounded, because
- * rounding it up would silently request more memory than was asked for.
+ * Converts a memory amount in bytes to the MiB the create contract takes,
+ * rounding a byte count between two MiB boundaries up so a request never asks
+ * for less than configured. It never throws: a local command that only reads
+ * the config (`ls`, `stop`, `destroy`) must keep working whatever the memory
+ * setting is. The create path checks the value with `assertHostedMemoryMib`.
  */
 export function hostedMemoryMib(bytes: number): number {
-  if (!Number.isSafeInteger(bytes) || bytes < BYTES_PER_MIB)
-    throw invalidMemoryError(
-      `Requested memory must be at least 1 MiB (${BYTES_PER_MIB} bytes); got ${bytes} bytes.`,
-    )
-  const mib = Math.ceil(bytes / BYTES_PER_MIB)
-  if (!Number.isSafeInteger(mib))
-    throw invalidMemoryError(
-      `Requested memory is too large to send as whole MiB; got ${bytes} bytes.`,
-    )
-  return mib
+  return Math.ceil(bytes / BYTES_PER_MIB)
 }
 
-function invalidMemoryError(message: string): OcboxError {
-  return new OcboxError({
+/**
+ * The hosted create accepts memory only as a whole number of GiB, at least
+ * 1 GiB (the server's `requestedMemoryMib`); anything else would be refused
+ * remotely, so it is refused here first with the unit the customer typed.
+ */
+export function assertHostedMemoryMib(mib: number): void {
+  if (Number.isSafeInteger(mib) && mib >= MIB_PER_GIB && mib % MIB_PER_GIB === 0) return
+  throw new OcboxError({
     code: 'INVALID_SPEC',
-    message,
+    message: `Requested memory must be a whole number of GiB, at least 1 GiB; got ${mib} MiB.`,
     requestId: newRequestId(),
     details: {
       nextStep:
-        'Pass --memory with a byte count of at least 1048576, or set sandbox.resources.memoryBytes in opencloudbox.toml.',
+        'Pass --memory as a whole number of GiB in bytes (for example 4294967296 for 4 GiB), or set sandbox.resources.memoryBytes in opencloudbox.toml the same way.',
     },
   })
 }
