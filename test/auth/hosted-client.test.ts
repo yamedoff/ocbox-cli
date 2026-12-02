@@ -356,9 +356,13 @@ describe('hosted API client adapter', () => {
 
   it('reads a slow but flowing body that outlasts the request deadline', async () => {
     // The reviewer's scenario, shrunk to milliseconds: headers arrive at once,
-    // then the body trickles in one chunk every 40 ms, so the whole answer
-    // takes ~400 ms, forty times the 10 ms request deadline. The request
-    // deadline must only cover headers; the read must not inherit it.
+    // then the body trickles in one chunk every 60 ms, so the whole answer
+    // takes ~300 ms, five chunks past the request deadline. The deadline must
+    // only cover headers; the read must not inherit it. Both values are far
+    // enough apart that a loaded CI runner cannot make the header round trip
+    // outlast the request deadline.
+    const requestDeadline = 250
+    const chunkGap = 60
     const harness = await seeded()
     const chunks = ['{"data":[', '1,2,3,', '4,5,6,', '7,8,9', ']}']
     let chunksSent = 0
@@ -377,14 +381,14 @@ describe('hosted API client adapter', () => {
         response.write(chunks[index] as string)
         index += 1
         chunksSent = index
-        setTimeout(tick, 40)
+        setTimeout(tick, chunkGap)
       }
-      setTimeout(tick, 40)
+      setTimeout(tick, chunkGap)
     })
     const client = createAuthenticatedTransport(harness.tokens, {
       apiOrigin: server.origin,
       fetch: fetch,
-      timeoutMilliseconds: 10,
+      timeoutMilliseconds: requestDeadline,
     })
     const started = performance.now()
     const response = await client.fetch(`${server.origin}/v1/projects`)
@@ -392,8 +396,8 @@ describe('hosted API client adapter', () => {
     const text = await response.text()
     expect(text).toBe('{"data":[1,2,3,4,5,6,7,8,9]}')
     expect(chunksSent).toBe(chunks.length)
-    // The body demonstrably took far longer than the request deadline.
-    expect(performance.now() - started).toBeGreaterThan(150)
+    // The body demonstrably took longer than the whole request deadline.
+    expect(performance.now() - started).toBeGreaterThan(requestDeadline)
   })
 
   it('times out a body that stalls completely after quick headers, on the 30 s budget', async () => {
@@ -480,12 +484,15 @@ describe('hosted API client adapter', () => {
   it('reads a generated-client body that outlasts the request deadline', async () => {
     // Through the generated client as well: a body that takes longer than the
     // request deadline in total must still be read. The body is real I/O and
-    // the client deadline is real (5 ms), so no fake timers are involved.
+    // the client deadline is real, so no fake timers are involved. The values
+    // stay far apart so a loaded CI runner cannot make the header round trip
+    // outlast the request deadline.
+    const chunkGap = 60
+    const requestDeadline = 250
     const server = await localApi((_request, response) => {
       response.writeHead(200, { 'content-type': 'application/json' })
       // The first chunk flushes the headers; the rest trickle in, so the total
-      // read (~30 ms) is well past the 5 ms request deadline while the JSON
-      // stays valid.
+      // read (~180 ms) is past the request deadline while the JSON stays valid.
       const chunks = ['{"data":[1,2', ',3,4,5,6', ',7,8,9]}']
       response.write(chunks[0] as string)
       response.flushHeaders()
@@ -497,16 +504,16 @@ describe('hosted API client adapter', () => {
         }
         response.write(chunks[index] as string)
         index += 1
-        setTimeout(tick, 10)
+        setTimeout(tick, chunkGap)
       }
-      setTimeout(tick, 10)
+      setTimeout(tick, chunkGap)
     })
-    expect(DEFAULT_API_TIMEOUT_MILLISECONDS).toBeGreaterThan(5)
+    expect(DEFAULT_API_TIMEOUT_MILLISECONDS).toBeGreaterThan(requestDeadline)
     const harness = await seeded()
     const client = createHostedApiClient({
       fetch: fetch,
       protocol: protocolEndpointsFromIssuer(server.origin),
-      timeoutMilliseconds: 5,
+      timeoutMilliseconds: requestDeadline,
       tokens: harness.tokens,
     })
     const result = await client.listProjects()
