@@ -10,6 +10,7 @@ import {
 } from '../../src/providers/ocbox/provider.js'
 import {
   ADMISSION_MESSAGES,
+  assertHostedMemoryMib,
   hostedMemoryMib,
   requestedSpecFromConfig,
   requestedSpecFromFlags,
@@ -1184,29 +1185,52 @@ describe('hosted create request and admission', () => {
     expect(requestedSpecFromFlags({ memory: 512 * 2 ** 20 })).toEqual({ memory: 512 })
   })
 
-  it('rounds a byte count up to the next whole MiB', () => {
-    // A whole MiB (and a GiB) is unchanged: only a byte count between two
-    // boundaries is rounded, always upward.
+  it('rounds a byte count up to the next whole MiB and never throws', () => {
+    // Building the spec never refuses: commands that only read the config
+    // (ls, stop, destroy) must work whatever the memory setting is.
     expect(hostedMemoryMib(2 ** 20)).toBe(1)
     expect(hostedMemoryMib(4 * 2 ** 30)).toBe(4096)
     expect(hostedMemoryMib(2 ** 20 + 1)).toBe(2)
-    expect(hostedMemoryMib(4096 * 2 ** 20 + 1)).toBe(4097)
+    expect(hostedMemoryMib(4096)).toBe(1)
     expect(requestedSpecFromFlags({ memory: 2 ** 20 + 1 })).toEqual({ memory: 2 })
+    expect(
+      requestedSpecFromConfig(
+        DEFAULT_PROJECT_CONFIG.replace('memoryBytes = 2147483648', 'memoryBytes = 4096'),
+      ).memory,
+    ).toBe(1)
   })
 
-  it('refuses a memory below 1 MiB instead of rounding it up', () => {
-    // 1 byte is not rounded to one MiB: that would ask for a megabyte more
-    // memory than the customer configured.
-    for (const bytes of [0, -1, 1, 2 ** 20 - 1])
-      expect(() => hostedMemoryMib(bytes)).toThrow(
-        `Requested memory must be at least 1 MiB (1048576 bytes); got ${bytes} bytes.`,
+  it('accepts only a whole number of GiB, the hosted create rule', () => {
+    for (const mib of [1024, 2048, 4096]) expect(() => assertHostedMemoryMib(mib)).not.toThrow()
+    for (const mib of [0, 1, 512, 1023, 1536, 4097])
+      expect(() => assertHostedMemoryMib(mib)).toThrow(
+        `Requested memory must be a whole number of GiB, at least 1 GiB; got ${mib} MiB.`,
       )
-    expect(() => requestedSpecFromFlags({ memory: 1 })).toThrow('at least 1 MiB')
-    expect(() =>
-      requestedSpecFromConfig(
-        DEFAULT_PROJECT_CONFIG.replace('memoryBytes = 2147483648', 'memoryBytes = 1023'),
+  })
+
+  it('refuses a create with a memory that is not whole GiB before calling the API', async () => {
+    let posted = false
+    const route = routeFetch('happy')
+    const { api } = await seededApi((input, init) => {
+      if (String(input).endsWith('/sessions') && init?.method === 'POST') posted = true
+      return route(input, init)
+    })
+    const provider = new OcboxSandboxProvider({
+      api,
+      hostedProjectId: HOSTED_PROJECT,
+      requestedSpec: requestedSpecFromFlags({ memory: 512 * 2 ** 20 }),
+    })
+    await expect(
+      provider.create(
+        operationContext() as never,
+        {
+          projectId: LOCAL_IDS.project,
+          sessionId: LOCAL_IDS.session,
+          specification: testSpec(),
+        } as never,
       ),
-    ).toThrow('at least 1 MiB')
+    ).rejects.toMatchObject({ code: 'INVALID_SPEC' })
+    expect(posted).toBe(false)
   })
 
   it('sends the config memory as whole MiB, the contract unit', () => {
