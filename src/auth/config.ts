@@ -29,6 +29,22 @@ export const CLI_CREDENTIAL_ACCOUNT_ID = 'default'
 
 export const DEFAULT_EXPIRY_SKEW_MILLISECONDS = 30_000
 export const DEFAULT_LOGIN_TIMEOUT_MILLISECONDS = 5 * 60_000
+/**
+ * Deadline for one API data request (the `/v1` routes: sizes, projects,
+ * sessions, executions, operations). A command that reaches a deployment which
+ * accepts the connection and never answers must not hang for half a minute;
+ * every route the CLI polls answers an acceptance or state quickly, and the
+ * routes that wait server-side are bounded below this value (the
+ * `createExecution` completion window is documented at 8000 ms), so 10 s is
+ * well clear of any legitimate wait.
+ */
+export const DEFAULT_API_TIMEOUT_MILLISECONDS = 10_000
+/**
+ * Deadline for one OAuth protocol request (token exchange, refresh, revoke).
+ * These are single short exchanges against the authorization server; the
+ * longer budget covers a slow interactive login rather than steady-state data
+ * reads, which use `DEFAULT_API_TIMEOUT_MILLISECONDS`.
+ */
 export const DEFAULT_HTTP_TIMEOUT_MILLISECONDS = 30_000
 
 /**

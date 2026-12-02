@@ -652,7 +652,14 @@ describe('authenticated HTTP client retries after a dropped connection', () => {
   const dropped = (code: string): Error =>
     new TypeError('fetch failed', { cause: Object.assign(new Error('network'), { code }) })
 
-  async function clientWith(fetchImpl: FetchPort, apiOrigin = 'https://api.test') {
+  /** `'production'` means "omit the override" so the client's own table applies. */
+  type DelayChoice = readonly number[] | 'production'
+
+  async function clientWith(
+    fetchImpl: FetchPort,
+    apiOrigin = 'https://api.test',
+    delays: DelayChoice = [1, 1],
+  ) {
     const store = new MemoryCredentialStore()
     await store.set(TEST_KEY, credentialFromTokenPair(tokenPair('a'), TEST_NOW))
     const tokens = new HostedTokenManager({
@@ -665,7 +672,9 @@ describe('authenticated HTTP client retries after a dropped connection', () => {
     return new AuthenticatedHttpClient({
       apiOrigin,
       fetch: fetchImpl,
-      retryDelaysMilliseconds: [1, 1],
+      // Default to 1 ms pauses for the non-timing tests; the timing test asks
+      // for the production table explicitly.
+      ...(delays === 'production' ? {} : { retryDelaysMilliseconds: delays }),
       timeoutMilliseconds: 1_000,
       tokens,
     })
@@ -681,7 +690,7 @@ describe('authenticated HTTP client retries after a dropped connection', () => {
     return { fetchImpl, keys }
   }
 
-  it('sends a read again and succeeds', async () => {
+  it('sends a read again after a connect timeout and succeeds', async () => {
     const { fetchImpl, keys } = failing([dropped('UND_ERR_CONNECT_TIMEOUT')])
     const client = await clientWith(fetchImpl)
     const result = await client.request({ method: 'GET', url: API })
@@ -707,14 +716,76 @@ describe('authenticated HTTP client retries after a dropped connection', () => {
     }
   })
 
-  it('resends an unkeyed write only when the connection never opened', async () => {
-    const { fetchImpl, keys } = failing([dropped('ECONNREFUSED')])
+  it('retries an unkeyed write only when the connection never opened and may heal', async () => {
+    const { fetchImpl, keys } = failing([dropped('EAI_AGAIN')])
     const client = await clientWith(fetchImpl)
     await client.request({ method: 'POST', url: API })
     expect(keys).toHaveLength(2)
   })
 
-  it('stops after three attempts and names the cause', async () => {
+  it('fails a refused read or write on the first attempt without waiting', async () => {
+    vi.useFakeTimers()
+    try {
+      for (const method of ['GET', 'POST']) {
+        let calls = 0
+        const timersBefore = vi.getTimerCount()
+        const fetchImpl: FetchPort = () => {
+          calls += 1
+          return Promise.reject(dropped('ECONNREFUSED'))
+        }
+        // Delays long enough that a retry would be unmistakable under fake time.
+        const client = await clientWith(fetchImpl, 'https://api.test', [1_000, 2_000])
+        // Observe the rejection immediately so fake-timer advancement cannot
+        // surface it as an unhandled rejection.
+        const request = client.request({ method, url: API }).catch((value: unknown) => value)
+        // Settle the pending refresh gate and fetch before asserting.
+        await vi.advanceTimersByTimeAsync(0)
+        const error = await request
+        expect(error).toMatchObject({
+          code: 'PROVIDER_UNAVAILABLE',
+          message: 'The hosted service could not be reached (ECONNREFUSED, 1 attempt)',
+          details: {
+            nextStep:
+              'Check the network connection and the configured API URL, then retry the command.',
+          },
+        })
+        expect(calls).toBe(1)
+        // No retry pause was ever scheduled: the timer count is back where it started.
+        expect(vi.getTimerCount()).toBe(timersBefore)
+      }
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('fails DNS and unreachable-host reads on the first attempt', async () => {
+    for (const code of ['ENOTFOUND', 'EHOSTUNREACH', 'ENETUNREACH']) {
+      const { fetchImpl, keys } = failing([dropped(code)])
+      const client = await clientWith(fetchImpl)
+      await expect(client.request({ method: 'GET', url: API })).rejects.toMatchObject({
+        code: 'PROVIDER_UNAVAILABLE',
+        message: `The hosted service could not be reached (${code}, 1 attempt)`,
+      })
+      expect(keys).toHaveLength(1)
+    }
+  })
+
+  it('fails a locally blocked port on the first attempt and names it', async () => {
+    // undici rejects a fetch to a blocked port before any socket call; its
+    // cause carries no code, only `message === 'bad port'` (verified on Node
+    // 22/24). The request never left the machine, so it must not be retried.
+    const { fetchImpl, keys } = failing([
+      new TypeError('fetch failed', { cause: new Error('bad port') }),
+    ])
+    const client = await clientWith(fetchImpl)
+    await expect(client.request({ method: 'GET', url: API })).rejects.toMatchObject({
+      code: 'PROVIDER_UNAVAILABLE',
+      message: 'The hosted service could not be reached (bad port, 1 attempt)',
+    })
+    expect(keys).toHaveLength(1)
+  })
+
+  it('stops a transient failure after three attempts and names the cause', async () => {
     const failure = dropped('ETIMEDOUT')
     const { fetchImpl, keys } = failing([failure, failure, failure, failure])
     const client = await clientWith(fetchImpl)
@@ -723,6 +794,31 @@ describe('authenticated HTTP client retries after a dropped connection', () => {
       message: 'The hosted service could not be reached (ETIMEDOUT, 3 attempts)',
     })
     expect(keys).toHaveLength(3)
+  })
+
+  it('waits only 100 ms then 300 ms between attempts by default', async () => {
+    vi.useFakeTimers()
+    try {
+      const failure = dropped('ETIMEDOUT')
+      const elapsed: number[] = []
+      let calls = 0
+      const fetchImpl: FetchPort = () => {
+        calls += 1
+        elapsed.push(Date.now())
+        return Promise.reject(failure)
+      }
+      // Ask for the production table: this test measures the client's own
+      // default pauses, not a test override.
+      const client = await clientWith(fetchImpl, 'https://api.test', 'production')
+      const started = Date.now()
+      const request = client.request({ method: 'GET', url: API }).catch((error: unknown) => error)
+      await vi.advanceTimersByTimeAsync(10_000)
+      await request
+      expect(calls).toBe(3)
+      expect(elapsed.map((at) => at - started)).toEqual([0, 100, 400])
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('does not retry after the request timed out', async () => {
@@ -750,6 +846,10 @@ describe('authenticated HTTP client retries after a dropped connection', () => {
     })
     await expect(client.request({ method: 'GET', url: API })).rejects.toMatchObject({
       code: 'PROVIDER_TIMEOUT',
+      details: {
+        nextStep:
+          'Check the network connection and the configured API URL, then retry the command.',
+      },
     })
     expect(calls).toBe(1)
   })
@@ -760,7 +860,7 @@ describe('authenticated HTTP client retries after a dropped connection', () => {
     const fetchImpl: FetchPort = () => {
       calls += 1
       controller.abort()
-      return Promise.reject(dropped('ECONNREFUSED'))
+      return Promise.reject(dropped('ETIMEDOUT'))
     }
     const client = await clientWith(fetchImpl)
     await expect(
@@ -769,21 +869,27 @@ describe('authenticated HTTP client retries after a dropped connection', () => {
     expect(calls).toBe(1)
   })
 
-  it('recognises the failure real fetch raises when nothing is listening', async () => {
+  it('recognises the failure real fetch raises when nothing is listening and fails fast', async () => {
     const server = createServer()
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
     const { port } = server.address() as AddressInfo
     await new Promise((resolve) => server.close(resolve))
     let calls = 0
+    const started = performance.now()
     const fetchImpl: FetchPort = (input, init) => {
       calls += 1
       return fetch(input, init)
     }
     const origin = `http://127.0.0.1:${port}`
-    const client = await clientWith(fetchImpl, origin)
+    // The production delay table would dominate a non-fast path; keep it
+    // explicit so this measures the real fetch failure, not a retry sleep.
+    const client = await clientWith(fetchImpl, origin, [500, 1_500])
     await expect(client.request({ method: 'POST', url: `${origin}/v1/x` })).rejects.toMatchObject({
-      message: 'The hosted service could not be reached (ECONNREFUSED, 3 attempts)',
+      message: 'The hosted service could not be reached (ECONNREFUSED, 1 attempt)',
     })
-    expect(calls).toBe(3)
+    expect(calls).toBe(1)
+    // A genuine refusal resolves in a few milliseconds; 500 ms is the whole
+    // first production retry delay, so exceeding it would mean a sleep ran.
+    expect(performance.now() - started).toBeLessThan(500)
   })
 })

@@ -6,7 +6,7 @@ import {
 import { OcboxError } from '../errors/index.js'
 import { assertCliVersionSupported } from '../version/gate.js'
 import { AuthenticatedHttpClient } from './authenticated-client.js'
-import { type HostedProtocolEndpoints, DEFAULT_HTTP_TIMEOUT_MILLISECONDS } from './config.js'
+import { DEFAULT_API_TIMEOUT_MILLISECONDS, type HostedProtocolEndpoints } from './config.js'
 import { AuthBindingError, newRequestId } from './errors.js'
 import type { FetchPort } from './ports.js'
 import type { HostedTokenManager } from './token-manager.js'
@@ -234,7 +234,7 @@ export function createAuthenticatedTransport(
       'An authenticated transport requires an explicit API base or an issuer-bound token manager',
     )
   }
-  const timeoutMilliseconds = options.timeoutMilliseconds ?? DEFAULT_HTTP_TIMEOUT_MILLISECONDS
+  const timeoutMilliseconds = options.timeoutMilliseconds ?? DEFAULT_API_TIMEOUT_MILLISECONDS
   const maxResponseBytes = options.maxResponseBytes ?? DEFAULT_HOSTED_RESPONSE_LIMIT_BYTES
   if (!Number.isSafeInteger(maxResponseBytes) || maxResponseBytes <= 0) {
     throw new TypeError('The hosted response limit must be a positive integer')

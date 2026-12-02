@@ -1,4 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
+import {
+  DEFAULT_API_TIMEOUT_MILLISECONDS,
+  protocolEndpointsFromIssuer,
+} from '../../src/auth/config.js'
 import { AuthBindingError } from '../../src/auth/errors.js'
 import {
   createAuthenticatedTransport,
@@ -6,7 +10,6 @@ import {
 } from '../../src/auth/hosted-client.js'
 import type { FetchPort } from '../../src/auth/ports.js'
 import { credentialFromTokenPair, HostedTokenManager } from '../../src/auth/token-manager.js'
-import { protocolEndpointsFromIssuer } from '../../src/auth/config.js'
 import { fixedClock, MemoryCredentialStore, TEST_KEY, TEST_NOW, tokenPair } from './doubles.js'
 
 const ACCESS_A = 'a'.repeat(48)
@@ -277,6 +280,46 @@ describe('hosted API client adapter', () => {
     expect(seen[0]?.body).toBeUndefined()
     expect(seen[0]?.signal).toBeInstanceOf(AbortSignal)
     expect(seen[0]?.signal).not.toBe(requestController.signal)
+  })
+
+  it('applies the 10 s API deadline to a hung data call without sharing the OAuth budget', async () => {
+    vi.useFakeTimers()
+    try {
+      const harness = await seeded()
+      let abortedAt: number | undefined
+      const neverAnswers: FetchPort = (_input, init) => {
+        const startedAt = Date.now()
+        return new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            abortedAt = Date.now() - startedAt
+            reject(new Error('aborted'))
+          })
+        })
+      }
+      const client = createHostedApiClient({
+        fetch: neverAnswers,
+        protocol: protocolEndpointsFromIssuer('https://api.test'),
+        tokens: harness.tokens,
+      })
+      const request = client.listProjects().then(
+        () => 'resolved',
+        (error: unknown) => error,
+      )
+      // Settle the credential read, then stop just short of the API deadline.
+      await vi.advanceTimersByTimeAsync(DEFAULT_API_TIMEOUT_MILLISECONDS - 1)
+      let settled = false
+      void request.then(() => {
+        settled = true
+      })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(settled).toBe(false)
+      // One more millisecond trips the API deadline, not the 30 s OAuth one.
+      await vi.advanceTimersByTimeAsync(1)
+      await expect(request).resolves.toMatchObject({ code: 'PROVIDER_TIMEOUT' })
+      expect(abortedAt).toBe(DEFAULT_API_TIMEOUT_MILLISECONDS)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('bounds and times out generated-client response-body reads', async () => {

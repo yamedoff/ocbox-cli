@@ -6,7 +6,7 @@ import {
 } from '../generated/client.js'
 import { createAuthenticatedTransport } from '../../auth/hosted-client.js'
 import {
-  DEFAULT_HTTP_TIMEOUT_MILLISECONDS,
+  DEFAULT_API_TIMEOUT_MILLISECONDS,
   type HostedProtocolEndpoints,
 } from '../../auth/config.js'
 import type { FetchPort } from '../../auth/ports.js'
@@ -107,7 +107,7 @@ export class OcboxApiClient {
       apiOrigin: options.protocol.issuer,
       fetch: options.fetch,
       maxResponseBytes: options.maxResponseBytes,
-      timeoutMilliseconds: options.timeoutMilliseconds ?? DEFAULT_HTTP_TIMEOUT_MILLISECONDS,
+      timeoutMilliseconds: options.timeoutMilliseconds ?? DEFAULT_API_TIMEOUT_MILLISECONDS,
     })
     this.#protocol = options.protocol
     this.#transport = transport
