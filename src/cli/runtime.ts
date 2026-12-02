@@ -17,7 +17,6 @@ import { NOT_LOGGED_IN_MESSAGE } from '../errors/messages.js'
 import {
   AccountStateClaimError,
   claimSharedLifecycleState,
-  hasClaimMarker,
   UnconfirmedAccountError,
 } from '../lifecycle/account-claim.js'
 import { LifecycleService, LifecycleStore, projectIdForPath } from '../lifecycle/index.js'
@@ -233,17 +232,18 @@ function accountDirectory(stateDirectory: string, subject: string): string {
  * directory (the account's `lifecycle/` exists, so no later claim would move
  * it), and a partial claim can leave the shared root without the sessions.
  *
- * When the subject is unknown (no cached subject and `/v1/me` unreachable):
+ * When the subject is unknown (no cached subject and `/v1/me` unreachable), the
+ * run fails closed with {@link UnconfirmedAccountError} and never falls back to
+ * the shared root, with or without a claim marker. Returning the shared root on
+ * a first-ever login would let an offline command write a box record there
+ * before any account has claimed the folder, and the next account to sign in
+ * would then claim the folder whole and inherit that record. Refusing the run
+ * is the one rule that closes that window for reads and writes alike without
+ * every command having to declare which it is; the next step names the only
+ * action that can confirm the account, a reconnect and retry.
  *
- *   - With no claim marker, the shared root is returned as before. This is the
- *     pre-claim world only: the first account that resolves writes the marker
- *     even when there is nothing to move, so there is never a later window in
- *     which an unknown-subject run could put a box list in the shared root
- *     that another account would then claim whole.
- *   - With a claim marker, the shared root belongs to an account, so a read
- *     would hide this caller's sessions and a write would strand them. The run
- *     fails closed with {@link UnconfirmedAccountError} instead of touching
- *     the shared root.
+ * `AUTH_REQUIRED` is not an unknown subject: nobody is signed in, and that
+ * error already tells the user to run `ocbox auth login`.
  */
 /**
  * Whether this workspace routes through the hosted provider, so its local
@@ -278,12 +278,17 @@ export async function resolveAccountStateDirectory(
           await metadataStore.save({ ...metadata, subject }, signal).catch(() => {})
       } catch (error) {
         // A failed identity read says nothing about which account is signed
-        // in. Only the legacy shared root is still safe to use, and only
-        // before any account has claimed it.
+        // in. There is no directory this run could attribute to the caller: the
+        // shared root may already belong to an account, and even before any
+        // account resolved there a box record written to it would be inherited
+        // by the next account that claims the folder. Refuse both reads and
+        // writes rather than open that window. Nobody is signed in
+        // (`AUTH_REQUIRED`) is not an unknown subject; that error already names
+        // its own next step.
+        if (error instanceof OcboxError && error.code === 'AUTH_REQUIRED') throw error
         const reason = error instanceof OcboxError ? error.code : 'identity unavailable'
         trace.phase('account-state', { claim: 'unconfirmed', reason })
-        if (await hasClaimMarker(stateDirectory)) throw new UnconfirmedAccountError()
-        return stateDirectory
+        throw new UnconfirmedAccountError()
       }
     }
     const directory = accountDirectory(stateDirectory, subject)

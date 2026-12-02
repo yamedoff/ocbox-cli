@@ -445,6 +445,9 @@ async function hostedLifecycle() {
     scopes: infrastructure.DEFAULT_SCOPES,
     expiresAt: credential.expiresAt,
     identity: key,
+    // `auth login` records the account subject, and the resolver refuses to
+    // guess a state directory without one; this fixture logs in the same way.
+    subject: 'hosted-lifecycle-subject',
     updatedAt: now,
   }
   const track = (pending) => {

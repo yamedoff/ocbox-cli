@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { protocolEndpointsFromIssuer } from '../../src/auth/config.js'
 import { AuthBindingError } from '../../src/auth/errors.js'
 import {
   createAuthenticatedTransport,
@@ -7,7 +8,6 @@ import {
 } from '../../src/auth/hosted-client.js'
 import type { FetchPort } from '../../src/auth/ports.js'
 import { credentialFromTokenPair, HostedTokenManager } from '../../src/auth/token-manager.js'
-import { protocolEndpointsFromIssuer } from '../../src/auth/config.js'
 import { fixedClock, MemoryCredentialStore, TEST_KEY, TEST_NOW, tokenPair } from './doubles.js'
 
 const ACCESS_A = 'a'.repeat(48)
@@ -343,6 +343,33 @@ describe('hosted API client adapter', () => {
     expect(requests[0]?.headers.get('user-agent')).toMatch(/^ocbox-cli\//)
     // Its own deadline signal travels to fetch, so a hung server cannot outlive it.
     expect(requests[0]?.signal).not.toBeNull()
+  })
+
+  it('builds the login identity URL with the shared route helper on a subpath deployment', async () => {
+    // The login reader used to rebuild `/v1/me` by its own string surgery. It
+    // now shares `hostedApiUrl`, so it must agree with the API client on the
+    // deployment subpath, a trailing `/v1`, and a trailing slash.
+    const urls: string[] = []
+    for (const apiOrigin of [
+      'https://api.test/deploy',
+      'https://api.test/deploy/v1',
+      'https://api.test/deploy/v1/',
+    ]) {
+      const reader = createLoginSubjectReader({
+        apiOrigin,
+        fetch: (input) => {
+          urls.push(String(input))
+          return Promise.resolve(jsonResponse({ actor: { userId: 'user-from-login' } }))
+        },
+        timeoutMilliseconds: 1_000,
+      })
+      await reader.readSubject('t'.repeat(48))
+    }
+    expect(urls).toEqual([
+      'https://api.test/deploy/v1/me',
+      'https://api.test/deploy/v1/me',
+      'https://api.test/deploy/v1/me',
+    ])
   })
 
   it('ends a hung login read at its deadline and reports no subject', async () => {

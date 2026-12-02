@@ -7,7 +7,12 @@ import { OcboxError } from '../errors/index.js'
 import { assertCliVersionSupported } from '../version/gate.js'
 import { cliVersion } from '../version/current.js'
 import { AuthenticatedHttpClient } from './authenticated-client.js'
-import { type HostedProtocolEndpoints, DEFAULT_HTTP_TIMEOUT_MILLISECONDS } from './config.js'
+import {
+  DEFAULT_HTTP_TIMEOUT_MILLISECONDS,
+  HOSTED_IDENTITY_PATH,
+  type HostedProtocolEndpoints,
+  hostedApiUrl,
+} from './config.js'
 import { AuthBindingError, newRequestId } from './errors.js'
 import { identityFromMe } from './identity.js'
 import type { FetchPort } from './ports.js'
@@ -340,7 +345,6 @@ export function createLoginSubjectReader(options: LoginSubjectReaderOptions): Lo
     retryDelaysMilliseconds: [],
     timeoutMilliseconds,
   })
-  const base = options.apiOrigin.replace(/\/v1\/?$/, '').replace(/\/$/, '')
   return {
     async readSubject(accessToken: string, signal?: AbortSignal): Promise<string | null> {
       // The startup gate already told the user to update; do not send a
@@ -354,7 +358,7 @@ export function createLoginSubjectReader(options: LoginSubjectReaderOptions): Lo
           },
           method: 'GET',
           ...(signal === undefined ? {} : { signal }),
-          url: new URL(`${base}/v1/me`),
+          url: hostedApiUrl(options.apiOrigin, HOSTED_IDENTITY_PATH),
         },
         accessToken,
       )
