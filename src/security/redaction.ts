@@ -1,4 +1,4 @@
-import { isServerRoutePath } from './route-path.js'
+import { HOST_PATH_TOKEN, hasHostLocalPath, isServerRouteToken } from './route-path.js'
 
 /** JSON values accepted by output, logging, and telemetry boundaries. */
 export type JsonValue =
@@ -27,27 +27,6 @@ const PROVIDER_BYOK_NAME =
   /(?:^|_)(?:API_KEY|ACCESS_KEY|SECRET_KEY|TOKEN|PASSWORD|CREDENTIALS?)(?:$|_)/i
 const SECRET_VALUE =
   /(?:-----BEGIN [A-Z ]+PRIVATE KEY-----|\bsk-[A-Za-z0-9_-]{8,}|\bgh[pousr]_[A-Za-z0-9]{8,}|\bAKIA[A-Z0-9]{12,}|\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/-]+=*|(?:(?:proxy-)?authorization|(?:set-)?cookie|password|token|secret|api[_-]?key)\s*[:=]\s*\S+|[a-z][a-z0-9+.-]*:\/\/[^\s/@]+:[^\s/@]+@)/i
-const LOCAL_PATH_GLOBAL =
-  /(?:(?<![A-Za-z0-9])[A-Za-z]:[\\/](?:[^\s"']+)|\\\\[^\\\s]+\\[^\s"']+|(?:^|[\s"'(=])\/(?!\/)[^\s"']+)/gi
-/**
- * A slash token may be a web-app page or API route the hosted service names in
- * a message or next step; those describe the service, not the caller's machine,
- * so they are not local paths. Every other slash token stays host-local.
- * A match may begin with the separator the rule consumes (` `, `"`, `(`, `=`);
- * it is returned separately so output redaction can keep it.
- */
-function splitLocalPathMatch(match: string): { readonly separator: string; readonly path: string } {
-  if (match.startsWith('/') || /^[A-Za-z]:[\\/]/.test(match) || match.startsWith('\\\\')) {
-    return { separator: '', path: match }
-  }
-  return { separator: match.slice(0, 1), path: match.slice(1) }
-}
-
-function isServerRouteMatch(match: string): boolean {
-  const { path } = splitLocalPathMatch(match)
-  return path.startsWith('/') && isServerRoutePath(path)
-}
-
 export type SensitiveMaterialKind =
   | 'command-output'
   | 'credential-field'
@@ -128,9 +107,7 @@ export function findSensitiveMaterial(
   if (typeof value === 'string') {
     const findings: SensitiveMaterialFinding[] = []
     if (SECRET_VALUE.test(value)) findings.push({ kind: 'credential-value', path })
-    if ([...value.matchAll(LOCAL_PATH_GLOBAL)].some((match) => !isServerRouteMatch(match[0]))) {
-      findings.push({ kind: 'local-path', path })
-    }
+    if (hasHostLocalPath(value)) findings.push({ kind: 'local-path', path })
     return findings
   }
   if (value === null || typeof value !== 'object') return []
@@ -169,10 +146,9 @@ export function redactForOutput(value: unknown, seen: ReadonlySet<object> = new 
   if (value === null) return null
   if (typeof value === 'string') {
     if (SECRET_VALUE.test(value)) return REDACTED_VALUE
-    return value.replace(LOCAL_PATH_GLOBAL, (match) => {
-      if (isServerRouteMatch(match)) return match
-      return `${splitLocalPathMatch(match).separator}${REDACTED_LOCAL_PATH}`
-    })
+    return value.replace(HOST_PATH_TOKEN, (match) =>
+      isServerRouteToken(match) ? match : REDACTED_LOCAL_PATH,
+    )
   }
   if (typeof value === 'number') return Number.isFinite(value) ? value : String(value)
   if (typeof value === 'boolean') return value
