@@ -17,6 +17,7 @@ import {
 import { OperationIdSchema, SessionIdSchema } from '../../src/domain/ids.js'
 import { UtcTimestampSchema } from '../../src/domain/timestamps.js'
 import { OcboxError } from '../../src/errors/index.js'
+import { LoginRequiredError, SAVED_LOGIN_REFUSED_MESSAGE } from '../../src/auth/errors.js'
 import {
   AccountStateClaimError,
   claimSharedLifecycleState,
@@ -54,6 +55,27 @@ async function serve(): Promise<string> {
   const server = createServer((request, response: ServerResponse) => {
     if (request.url === '/v1/me') {
       const userId = request.headers.authorization === 'Bearer token-b' ? 'user-b' : 'user-a'
+      // The token `token-refused` is a saved login the server no longer
+      // accepts, answered the way the Worker refuses a dead bearer: flat, with
+      // a reason code and a request reference.
+      if (request.headers.authorization === 'Bearer token-refused') {
+        response.writeHead(401, {
+          'content-type': 'application/json',
+          'www-authenticate': 'Bearer',
+          'x-request-id': 'req_abcdef123456',
+        })
+        response.end(
+          JSON.stringify({
+            code: 'AUTH_REFUSED',
+            message: 'server wording that must not be shown',
+            nextStep: 'server next step that must not be shown',
+            reasonCode: 'auth_token_invalid',
+            requestId: 'req_abcdef123456',
+            retryable: false,
+          }),
+        )
+        return
+      }
       response.writeHead(200, { 'content-type': 'application/json' })
       response.end(
         JSON.stringify({
@@ -502,11 +524,16 @@ describe('claiming the shared session state for the first account', () => {
       code: 'PROVIDER_UNAVAILABLE',
       retryable: true,
       details: {
-        // The next step names the action that can confirm the account; logout
-        // and login may again commit without a subject on the same network.
-        nextStep: 'Reconnect and retry the command.',
+        reasonCode: 'account_state_unconfirmed',
+        // Both remedies name the account: the retry reaches /v1/me once the
+        // network is back, and a fresh login re-reads the identity with the
+        // new token even when the retry keeps failing for another reason.
+        nextStep: expect.stringContaining('Check your connection and retry'),
       },
     })
+    expect((error as OcboxError).details?.['nextStep']).toContain(
+      'run `ocbox auth logout` then `ocbox auth login`',
+    )
     // The legacy sessions are untouched, still unclaimed and unmarked.
     expect(
       await new LifecycleStore(stateDirectory, projectIdForPath(workspace)).load(),
@@ -514,6 +541,37 @@ describe('claiming the shared session state for the first account', () => {
     await expect(stat(join(stateDirectory, 'accounts', 'claimed.json'))).rejects.toThrow()
     // Nothing was written into the account tree either.
     await expect(stat(join(stateDirectory, 'accounts'))).rejects.toThrow()
+  })
+
+  it('says a 401 on /v1/me means the saved login needs a fresh login, not that nobody is signed in', async () => {
+    // The token exchanged at login is accepted, the credential is stored, but
+    // `/v1/me` refuses it: the login is dead (expired, revoked, or its session
+    // ended) even though a credential was presented. The generic
+    // "Authentication is required; run `ocbox auth login`" would read like
+    // nobody signed in, so the resolver says what actually happened.
+    await setToken('token-refused')
+    const error = await resolveAccountStateDirectory(
+      { 'state-dir': stateDirectory, 'api-url': origin },
+      stateDirectory,
+      true,
+    ).catch((caught: unknown) => caught)
+    expect(error).toBeInstanceOf(LoginRequiredError)
+    expect(error).toMatchObject({
+      code: 'AUTH_REQUIRED',
+      message: SAVED_LOGIN_REFUSED_MESSAGE,
+    })
+    expect(SAVED_LOGIN_REFUSED_MESSAGE).toBe(
+      'The saved login is no longer valid; run `ocbox auth login` again',
+    )
+    // The server's own wording and next step are never echoed.
+    expect(JSON.stringify(error)).not.toContain('server wording')
+    expect(JSON.stringify(error)).not.toContain('server next step')
+    // A 401 is not an unknown subject: it fails like a dead login, not with
+    // the offline-account refusal.
+    expect(error).not.toBeInstanceOf(UnconfirmedAccountError)
+    // The transport compared and cleared the refused credential, exactly as
+    // before; only the wording changed.
+    expect(await createCredentialStore().get(defaultCredentialKey())).toBeNull()
   })
 
   it('never lets an offline first login hand its box record to the next account (walk B)', async () => {
@@ -585,7 +643,7 @@ describe('claiming the shared session state for the first account', () => {
     })
   })
 
-  it('reports a claim failure as a typed OcboxError carrying the claim reason', async () => {
+  it('reports a claim failure as a typed OcboxError with the fixed reason code', async () => {
     const legacy = '11111111-1111-4111-8111-111111111111'
     await seedLifecycle(stateDirectory, legacy)
     await setToken('token-a')
@@ -597,10 +655,18 @@ describe('claiming the shared session state for the first account', () => {
     ).catch((caught: unknown) => caught)
     expect(error).toBeInstanceOf(OcboxError)
     expect(error).toBeInstanceOf(AccountStateClaimError)
-    expect((error as AccountStateClaimError).claimReason).toMatch(/^[A-Z]+$/)
-    // The next step must name a command that actually shows the account:
-    // `auth status` prints login facts only and no subject.
-    expect((error as OcboxError).details?.['nextStep']).not.toMatch(/auth status/)
+    // The raw claim reason (an errno or marker text) stays in the trace; the
+    // typed error carries the stable public reason code instead of publishing
+    // an unread field.
+    expect((error as OcboxError).details?.['reasonCode']).toBe('account_state_claim_failed')
+    expect(error as OcboxError).not.toHaveProperty('claimReason')
+    // The next step names the obstruction a claim can actually hit, not only
+    // permissions and disk space: here a file sits where the account folder
+    // belongs. `auth status` would not show the account, so it is not named.
+    const nextStep = (error as OcboxError).details?.['nextStep']
+    expect(nextStep).toEqual(expect.stringContaining('nothing is in the way'))
+    expect(nextStep).toEqual(expect.stringContaining('`claimed.json`'))
+    expect(nextStep).not.toMatch(/auth status/)
   })
 
   it('marks a fresh install as the first account’s before anything is written there', async () => {

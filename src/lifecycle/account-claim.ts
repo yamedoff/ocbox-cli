@@ -181,8 +181,8 @@ export interface ClaimOutcome {
   readonly kind: 'claimed' | 'skipped' | 'failed'
   /**
    * Why the claim was skipped or failed, or that it only wrote the marker; an
-   * error code or a short marker, safe to put in a debug line and in a typed
-   * error's `reasonCode`.
+   * error code or a short marker, safe to put in a debug line. The typed claim
+   * error carries its own fixed `reasonCode`, not this value.
    */
   readonly reason?: string
 }
@@ -194,7 +194,7 @@ export interface ClaimOutcome {
  * and state written there now would never be associated with an account.
  */
 export class AccountStateClaimError extends OcboxError {
-  constructor(reason: string) {
+  constructor() {
     super({
       code: 'OPERATION_CONFLICT',
       message:
@@ -203,19 +203,16 @@ export class AccountStateClaimError extends OcboxError {
       details: {
         reasonCode: 'account_state_claim_failed',
         // A claim failure is a local filesystem problem (a permissions refusal,
-        // a full or read-only disk, a path that is not a directory), so the
-        // next step points at the state folder rather than at login: logging
-        // in again would attempt the same move against the same folder.
+        // a full or read-only disk, a path that is not a directory — including
+        // a folder sitting where the marker file belongs), so the next step
+        // points at the state folder rather than at login: logging in again
+        // would attempt the same move against the same folder.
         nextStep:
-          "Check that the state folder's `accounts` subfolder can be created and written by your user account and that the disk has free space, then retry the command.",
+          "Check that the state folder's `accounts` subfolder can be created and written by your user account, that nothing is in the way (such as a folder named `claimed.json`), and that the disk has free space, then retry the command.",
       },
     })
     this.name = 'AccountStateClaimError'
-    this.claimReason = reason
   }
-
-  /** The safe error code or marker the claim reported, never a path. */
-  readonly claimReason: string
 }
 
 /**
@@ -234,10 +231,13 @@ export class UnconfirmedAccountError extends OcboxError {
       requestId: newRequestId(),
       details: {
         reasonCode: 'account_state_unconfirmed',
-        // A reconnect and retry is the only step that can name the account: a
-        // new login may again commit without a subject, while the retry reaches
-        // `/v1/me` (or the cached subject) and the marker is written then.
-        nextStep: 'Reconnect and retry the command.',
+        // Both remedies can name the account: a retry reaches `/v1/me` (or
+        // the cached subject) once the network is back, and a fresh login
+        // re-reads the identity with the new token, so a subject is committed
+        // then. A login that again commits without a subject (offline) still
+        // logs the user in; the retry is what writes the marker.
+        nextStep:
+          'Check your connection and retry; if it keeps failing, run `ocbox auth logout` then `ocbox auth login`.',
       },
     })
     this.name = 'UnconfirmedAccountError'
@@ -268,8 +268,9 @@ export async function claimSharedLifecycleState(
 ): Promise<ClaimOutcome> {
   const { stateDirectory, accountDirectory, owner } = options
   // The common case after the first run: the account already holds its
-  // sessions. Answer without taking a lock, so a read-only command on a fresh
-  // install never creates a lock file just to learn there is nothing to claim.
+  // sessions. Answer without taking a lock, so a later command never creates
+  // a lock file just to learn there is nothing to claim. (A fresh install does
+  // take the lock below to write the marker.)
   if (await exists(join(accountDirectory, 'lifecycle'))) {
     return { kind: 'skipped', reason: 'account directory already has state' }
   }
@@ -282,7 +283,7 @@ export async function claimSharedLifecycleState(
     return { kind: 'skipped', reason: 'shared state was claimed by another account' }
   }
   // This account already marked the root and there is nothing left in it:
-  // answer without a lock, so a read-only command does not create one.
+  // answer without a lock, so a later command does not create one.
   if (marker !== null && !(await exists(join(stateDirectory, 'lifecycle')))) {
     return { kind: 'skipped', reason: 'shared state is empty' }
   }

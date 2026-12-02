@@ -73,7 +73,9 @@ as every other call, and never through the credential store) to record
 other failure leaves the metadata without a subject and does not fail the
 login. Ctrl+C during the read cancels the login, and nothing is saved. A subject the
 metadata guards would refuse (for example a path-shaped user id) is dropped,
-so the login still commits.
+so the login still commits. In both those cases the login succeeded but the
+account is unconfirmed: the human output prints one line on stderr saying the
+next command needs the network (structured output stays one clean envelope).
 `--no-browser` forces the manual-open path, which prints the same safe
 authorization URL and keeps the listener active. `status` reports only
 logged-in/expiry/scope facts; when the access token has expired it

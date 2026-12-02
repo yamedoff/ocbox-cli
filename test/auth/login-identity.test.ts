@@ -188,6 +188,9 @@ describe('the login identity read', () => {
     expect(h.credentials.sets).toHaveLength(1)
     expect(h.credentials.sets[0]?.accessToken).toBe(ACCESS_TOKEN)
     expect((await storedMetadata(h.stateDirectory)).subject).toBeUndefined()
+    // The view says so, so `ocbox auth login` can print its one-line notice
+    // that the next command will need the network.
+    expect(result.accountUnconfirmed).toBe(true)
   })
 
   it('cancels the login when Ctrl+C arrives during the identity read', async () => {
@@ -240,6 +243,7 @@ describe('the login identity read', () => {
         `login hung for subject ${subject}`,
       )
       expect(result.loggedIn, subject).toBe(true)
+      expect(result.accountUnconfirmed, subject).toBe(true)
       expect(h.credentials.sets, subject).toHaveLength(1)
       expect((await storedMetadata(h.stateDirectory)).subject, subject).toBeUndefined()
     }
@@ -255,6 +259,7 @@ describe('the login identity read', () => {
       'login hung for a relative-path subject',
     )
     expect(result.loggedIn).toBe(true)
+    expect(result.accountUnconfirmed).toBe(false)
     expect((await storedMetadata(h.stateDirectory)).subject).toBe('user/42')
   })
 })

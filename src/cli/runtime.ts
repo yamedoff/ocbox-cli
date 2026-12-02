@@ -3,7 +3,7 @@ import { open, readFile, writeFile } from 'node:fs/promises'
 import { basename, join, resolve } from 'node:path'
 import { Flags } from '@oclif/core'
 import { parse, stringify } from 'smol-toml'
-import { newRequestId } from '../auth/errors.js'
+import { LoginRequiredError, newRequestId, SAVED_LOGIN_REFUSED_MESSAGE } from '../auth/errors.js'
 import { readHostedIdentity } from '../auth/identity.js'
 import { AuthMetadataStore } from '../auth/metadata.js'
 import { createCredentialStore } from '../auth/runtime.js'
@@ -239,11 +239,11 @@ function accountDirectory(stateDirectory: string, subject: string): string {
  * before any account has claimed the folder, and the next account to sign in
  * would then claim the folder whole and inherit that record. Refusing the run
  * is the one rule that closes that window for reads and writes alike without
- * every command having to declare which it is; the next step names the only
- * action that can confirm the account, a reconnect and retry.
+ * every command having to declare which it is; the next step names the two
+ * actions that can confirm the account, a reconnect and retry or a fresh login.
  *
- * `AUTH_REQUIRED` is not an unknown subject: nobody is signed in, and that
- * error already tells the user to run `ocbox auth login`.
+ * `AUTH_REQUIRED` is not an unknown subject: nobody is signed in, or the saved
+ * login was presented and refused, and the refusal then names a fresh login.
  */
 /**
  * Whether this workspace routes through the hosted provider, so its local
@@ -283,9 +283,20 @@ export async function resolveAccountStateDirectory(
         // account resolved there a box record written to it would be inherited
         // by the next account that claims the folder. Refuse both reads and
         // writes rather than open that window. Nobody is signed in
-        // (`AUTH_REQUIRED`) is not an unknown subject; that error already names
-        // its own next step.
-        if (error instanceof OcboxError && error.code === 'AUTH_REQUIRED') throw error
+        // (`AUTH_REQUIRED`) is not an unknown subject.
+        if (error instanceof OcboxError && error.code === 'AUTH_REQUIRED') {
+          // A 401 here means the stored bearer was presented and refused after
+          // the transport's one refresh-and-retry: this saved login is dead
+          // (expired, revoked, or its session ended), which is not the same as
+          // nobody being signed in. It keeps `AUTH_REQUIRED`, and the
+          // transport's compare-and-delete of the refused generation stands;
+          // only the wording says what actually happened. With no saved login
+          // on this machine nothing was presented, so the generic sign-in
+          // guidance is already exact and passes through unchanged.
+          if (metadata !== null)
+            throw new LoginRequiredError(error.requestId, SAVED_LOGIN_REFUSED_MESSAGE)
+          throw error
+        }
         const reason = error instanceof OcboxError ? error.code : 'identity unavailable'
         trace.phase('account-state', { claim: 'unconfirmed', reason })
         throw new UnconfirmedAccountError()
@@ -303,9 +314,10 @@ export async function resolveAccountStateDirectory(
     })
     // A skip is the normal case (already claimed or the account has state).
     // A failure means the account directory could not be made to hold this
-    // account's sessions; this run must not fall back to the shared root.
-    if (outcome.kind === 'failed')
-      throw new AccountStateClaimError(outcome.reason ?? 'claim failed')
+    // account's sessions; this run must not fall back to the shared root. The
+    // outcome's reason is already in the trace line above; the error carries
+    // its own fixed reasonCode.
+    if (outcome.kind === 'failed') throw new AccountStateClaimError()
     return directory
   } finally {
     if (started !== undefined) {

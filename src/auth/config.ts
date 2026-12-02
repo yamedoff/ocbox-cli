@@ -177,6 +177,9 @@ function versionedApiBase(normalizedIssuer: string): string {
  * Every caller that reads the identity (login, `auth status --verify`, and the
  * account resolver) builds it through {@link hostedApiUrl}, so the URL model
  * stays one helper instead of per-call string surgery.
+ *
+ * This is the server's `GET /v1/me` (the product contract publishes it as
+ * `/me` under `/v1`); it is not `/v1/auth/me`, so do not "fix" it to that.
  */
 export const HOSTED_IDENTITY_PATH = '/v1/me'
 
