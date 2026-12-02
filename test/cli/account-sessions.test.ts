@@ -40,7 +40,7 @@ async function serve(): Promise<string> {
             via: 'bearer',
             clientId: 'ocb_cli',
             scopes: [...DEFAULT_SCOPES],
-            expiresAt: '2026-12-09T15:00:00.000Z',
+            expiresAt: '2099-12-09T15:00:00.000Z',
           },
         }),
       )

@@ -15,6 +15,7 @@ import {
 import { OcboxError } from '../errors/index.js'
 import { NOT_LOGGED_IN_MESSAGE } from '../errors/messages.js'
 import { LifecycleService, LifecycleStore, projectIdForPath } from '../lifecycle/index.js'
+import { claimSharedLifecycleState } from '../lifecycle/account-claim.js'
 import {
   createMetadataClient,
   ProjectPageSchema,
@@ -202,9 +203,12 @@ export function createRegistry(
     .register('ocbox', () => createOcboxProvider({ environment, stateDirectory, ...hostedOptions }))
 }
 
+function accountKey(subject: string): string {
+  return createHash('sha256').update(subject).digest('hex').slice(0, 32)
+}
+
 function accountDirectory(stateDirectory: string, subject: string): string {
-  const key = createHash('sha256').update(subject).digest('hex').slice(0, 32)
-  return join(stateDirectory, 'accounts', key)
+  return join(stateDirectory, 'accounts', accountKey(subject))
 }
 
 /**
@@ -212,6 +216,14 @@ function accountDirectory(stateDirectory: string, subject: string): string {
  * metadata and credential stay at the shared state root so login is unchanged.
  * A server without `/auth/me`, or an offline token, keeps the legacy shared
  * directory instead of failing local commands.
+ *
+ * Before the identity read worked, every hosted command failed it and fell
+ * back to the shared root, so real users' sessions live in
+ * `<state>/lifecycle/<projectId>.json`. The first account that resolves after
+ * the fix claims that shared state once; see `claimSharedLifecycleState` for
+ * every entry that moves and every entry that stays shared. A claim that
+ * cannot complete falls back to the shared root for this run, so the sessions
+ * are never hidden behind an error.
  */
 export async function resolveAccountStateDirectory(
   flags: RuntimeFlags,
@@ -225,11 +237,31 @@ export async function resolveAccountStateDirectory(
     const metadataStore = new AuthMetadataStore(join(stateDirectory, 'auth.json'))
     try {
       const metadata = await metadataStore.load(signal)
-      if (metadata?.subject !== undefined) return accountDirectory(stateDirectory, metadata.subject)
-      const identity = await readHostedIdentity(flags, process.env, signal)
-      if (metadata !== null)
-        await metadataStore.save({ ...metadata, subject: identity.subject }, signal).catch(() => {})
-      return accountDirectory(stateDirectory, identity.subject)
+      let subject = metadata?.subject
+      if (subject === undefined) {
+        const identity = await readHostedIdentity(flags, process.env, signal)
+        subject = identity.subject
+        if (metadata !== null)
+          await metadataStore.save({ ...metadata, subject }, signal).catch(() => {})
+      }
+      const directory = accountDirectory(stateDirectory, subject)
+      const outcome = await claimSharedLifecycleState({
+        stateDirectory,
+        accountDirectory: directory,
+        owner: accountKey(subject),
+      })
+      // A skip is the normal case (already claimed or the account has state).
+      // A fallback means the claim could not complete; the run keeps reading
+      // the shared root so the sessions stay visible instead of vanishing.
+      if (outcome.kind === 'fallback') {
+        trace.phase('account-state', { claim: 'fallback', reason: outcome.reason ?? 'unknown' })
+        return stateDirectory
+      }
+      trace.phase('account-state', {
+        claim: outcome.kind,
+        ...(outcome.reason === undefined ? {} : { reason: outcome.reason }),
+      })
+      return directory
     } catch {
       return stateDirectory
     }
