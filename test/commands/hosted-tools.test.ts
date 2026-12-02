@@ -949,23 +949,187 @@ describe('operation cancel command', () => {
 })
 
 describe('hosted features the service does not serve yet', () => {
-  it.each([
-    ['preview create', PreviewCreate, ['--session', 'ses_1', '--port', '8080'], 'Previews'],
-    ['usage list', UsageList, [], 'Billing usage'],
-    ['wallet get', WalletGet, [], 'The billing wallet'],
-  ] as const)(
-    '%s is hidden and refuses without a request',
-    async (_label, command, args, feature) => {
-      const fetchSpy = vi.fn()
-      vi.stubGlobal('fetch', fetchSpy)
-      expect(command.hidden).toBe(true)
+  it('hides preview create and refuses without a request', async () => {
+    const fetchSpy = vi.fn()
+    vi.stubGlobal('fetch', fetchSpy)
+    expect(PreviewCreate.hidden).toBe(true)
 
-      await command.run([...runArguments(), ...args], { root: process.cwd() })
+    await PreviewCreate.run([...runArguments(), '--session', 'ses_1', '--port', '8080'], {
+      root: process.cwd(),
+    })
 
-      expect(process.exitCode).toBe(1)
-      expect(fetchSpy).not.toHaveBeenCalled()
-      expect(output(stderrSpy)).toContain(`${feature}`)
-      expect(output(stderrSpy)).toContain('is not available on the hosted service yet')
-    },
-  )
+    expect(process.exitCode).toBe(1)
+    expect(fetchSpy).not.toHaveBeenCalled()
+    expect(output(stderrSpy)).toContain('Previews')
+    expect(output(stderrSpy)).toContain('is not available on the hosted service yet')
+  })
+})
+
+describe('wallet get command', () => {
+  it('reads the account billing state from GET /v1/billing', async () => {
+    const calls: string[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: unknown) => {
+        calls.push(new URL(String(input)).pathname)
+        return jsonResponse({
+          plan: 'starter',
+          billing: 'credit',
+          creditMicroUsd: '12345678',
+          boxHoursUsed: 12.5,
+          boxHoursCap: 100,
+          maxActiveBoxes: 4,
+          month: '2026-12',
+        })
+      }),
+    )
+
+    await WalletGet.run([...runArguments()], { root: process.cwd() })
+
+    expect(process.exitCode ?? 0).toBe(0)
+    expect(calls).toEqual(['/v1/billing'])
+    expect(output(stdoutSpy)).toBe(
+      'plan starter; billing credit; credit $12.345678; box-hours 12.5 of 100; max boxes at once 4; month 2026-12\n',
+    )
+  })
+
+  it('shows absent optional fields as - and keeps an uncapped plan readable', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => jsonResponse({ plan: 'none', boxHoursCap: null })),
+    )
+
+    await WalletGet.run([...runArguments()], { root: process.cwd() })
+
+    expect(process.exitCode ?? 0).toBe(0)
+    expect(output(stdoutSpy)).toBe(
+      'plan none; billing -; credit -; box-hours - of no cap; max boxes at once -; month -\n',
+    )
+  })
+
+  it('carries the published state in the JSON result envelope', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        jsonResponse({
+          plan: 'payg',
+          billing: 'credit',
+          creditMicroUsd: '-500000',
+          boxHoursUsed: 0,
+          boxHoursCap: null,
+          maxActiveBoxes: 1,
+          month: '2026-12',
+        }),
+      ),
+    )
+
+    await WalletGet.run([...runArguments(), '--json'], { root: process.cwd() })
+
+    expect(process.exitCode ?? 0).toBe(0)
+    const envelope = JSON.parse(output(stdoutSpy))
+    expect(envelope.kind).toBe('result')
+    expect(envelope.name).toBe('wallet.inspected')
+    expect(envelope.data.billing).toEqual({
+      plan: 'payg',
+      billing: 'credit',
+      creditMicroUsd: '-500000',
+      boxHoursUsed: 0,
+      boxHoursCap: null,
+      maxActiveBoxes: 1,
+      month: '2026-12',
+    })
+  })
+
+  it('drops unknown fields a newer service publishes', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        jsonResponse({ plan: 'starter', billing: 'credit', futureField: 'ignored' }),
+      ),
+    )
+
+    await WalletGet.run([...runArguments(), '--json'], { root: process.cwd() })
+
+    expect(process.exitCode ?? 0).toBe(0)
+    const envelope = JSON.parse(output(stdoutSpy))
+    expect(envelope.data.billing).toEqual({ plan: 'starter', billing: 'credit' })
+  })
+
+  it('says billing is not enabled on a 404 and exits non-zero', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        jsonResponse(
+          {
+            error: {
+              code: 'NOT_FOUND',
+              message: 'Resource was not found',
+              reasonCode: 'api_resource_not_found',
+              nextStep: 'Check the identifier and try again.',
+            },
+            requestId: 'request-1',
+          },
+          404,
+        ),
+      ),
+    )
+
+    await WalletGet.run([...runArguments(), '--json'], { root: process.cwd() })
+
+    expect(process.exitCode).toBe(1)
+    const envelope = JSON.parse(output(stderrSpy))
+    expect(envelope.data.code).toBe('CAPABILITY_UNSUPPORTED')
+    expect(envelope.data.message).toBe('Billing is not enabled for this deployment')
+    expect(envelope.data.details.reasonCode).toBe('cli_billing_not_enabled')
+  })
+
+  it('prints the same 404 refusal for a human reader', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('', { status: 404 })),
+    )
+
+    await WalletGet.run([...runArguments()], { root: process.cwd() })
+
+    expect(process.exitCode).toBe(1)
+    expect(output(stderrSpy)).toContain('Billing is not enabled for this deployment')
+    expect(output(stderrSpy)).toContain('Reason cli_billing_not_enabled.')
+  })
+
+  it('passes a non-404 failure through the standard API mapping', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        jsonResponse(
+          {
+            error: { code: 'SERVICE_UNAVAILABLE', message: 'Billing is down' },
+            requestId: 'request-1',
+          },
+          503,
+        ),
+      ),
+    )
+
+    await WalletGet.run([...runArguments()], { root: process.cwd() })
+
+    expect(process.exitCode).toBe(1)
+    expect(output(stderrSpy)).toContain('Billing is down')
+    expect(output(stderrSpy)).not.toContain('not enabled')
+  })
+})
+
+describe('usage list command', () => {
+  it('is hidden and explains that usage events are no longer published', async () => {
+    const fetchSpy = vi.fn()
+    vi.stubGlobal('fetch', fetchSpy)
+    expect(UsageList.hidden).toBe(true)
+
+    await UsageList.run([...runArguments(), '--limit', '10'], { root: process.cwd() })
+
+    expect(process.exitCode).toBe(1)
+    expect(fetchSpy).not.toHaveBeenCalled()
+    expect(output(stderrSpy)).toContain('Billing usage events are no longer published')
+    expect(output(stderrSpy)).toContain('Reason cli_billing_usage_removed.')
+    expect(output(stderrSpy)).toContain('`ocbox wallet get`')
+  })
 })
