@@ -69,9 +69,11 @@ import { AtomicJsonStore } from './atomic-json-store.js'
  *                            and CAS state are read there by every account
  *
  * The claim runs once, when an account directory has no lifecycle state yet and
- * the shared root holds unclaimed state. A marker in the shared root records
- * which account took it, so a second account that signs in later starts empty
- * instead of inheriting the first account's sessions.
+ * the shared root holds unclaimed state, and it also runs on a fresh install
+ * where there is nothing to move. A marker in the shared root records which
+ * account resolved first, so a second account that signs in later starts empty
+ * instead of inheriting the first account's sessions, and an unknown-subject
+ * run fails closed instead of writing to a root that already has an owner.
  */
 
 /**
@@ -198,7 +200,7 @@ export class AccountStateClaimError extends OcboxError {
       details: {
         reasonCode: 'account_state_claim_failed',
         nextStep:
-          'Retry the command. If it keeps failing, run `ocbox auth status` to confirm the signed-in account, then retry.',
+          'Retry the command. If it keeps failing, run `ocbox auth logout` then `ocbox auth login`, and retry.',
       },
     })
     this.name = 'AccountStateClaimError'
@@ -273,11 +275,17 @@ export async function claimSharedLifecycleState(
   if (marker !== null && marker.owner !== owner) {
     return { kind: 'skipped', reason: 'shared state was claimed by another account' }
   }
-  // A fresh install has no shared sessions to claim and no marker; answer
-  // without a lock, so no lock file is created just to find an empty root.
-  if (!(await exists(join(stateDirectory, 'lifecycle'))) && marker === null) {
+  // This account already marked the root and there is nothing left in it:
+  // answer without a lock, so a read-only command does not create one.
+  if (marker !== null && !(await exists(join(stateDirectory, 'lifecycle')))) {
     return { kind: 'skipped', reason: 'shared state is empty' }
   }
+  // Everything else — including a fresh install with nothing to move — runs
+  // under the lock, so the first account to resolve writes the marker exactly
+  // once. An unknown-subject run only ever uses the shared root while no
+  // account owns it, so writing the marker now keeps a later offline run from
+  // putting a box list there that the next account would then claim whole.
+  //
   // One claim at a time, across processes: the same `ExclusiveFileLock` the
   // auth gate and the lifecycle stores use. The lock lives in the shared root,
   // not under `accounts/`, so creating it cannot pre-create the account tree.
@@ -315,8 +323,6 @@ async function claimUnderLock(options: ClaimSharedStateOptions): Promise<ClaimOu
   for (const entry of CLAIMABLE_ENTRIES) {
     if (await exists(join(stateDirectory, entry))) movable.push(entry)
   }
-  if (movable.length === 0) return { kind: 'skipped', reason: 'shared state is empty' }
-
   // Move first, marker last. `lifecycle` is the only entry today, so a move
   // that succeeds leaves the account directory populated and every later run
   // sees the state as claimed. A move that fails leaves the shared root intact
@@ -328,14 +334,26 @@ async function claimUnderLock(options: ClaimSharedStateOptions): Promise<ClaimOu
   for (const entry of movable) {
     await moveIntoAccountDirectory(join(stateDirectory, entry), join(accountDirectory, entry))
   }
-  // The state already moved, so a marker that cannot be written must not turn
-  // this into a shared-root read (the shared root no longer has the sessions).
-  // It is best-effort bookkeeping for a later second account; with `lifecycle`
-  // gone from the shared root that account's claim finds nothing to move.
+  // The marker is written even when there was nothing to move: it names the
+  // account that resolved here first, so a later run whose subject cannot be
+  // confirmed fails closed instead of writing to the shared root. With no
+  // marker, such a run would strand a new box list there and the next account
+  // to claim the folder would inherit it.
+  const moved = movable.length > 0
   try {
     await writeClaimMarker(stateDirectory, owner, options.now ?? Date.now)
-    return { kind: 'claimed' }
-  } catch {
+    return moved ? { kind: 'claimed' } : { kind: 'skipped', reason: 'shared state is empty' }
+  } catch (error) {
+    // Nothing moved, so this run may still read the shared root exactly as
+    // before the marker existed (there is no account state to trust yet, but
+    // there is nothing to hide either). The caller's normal empty-root skip
+    // applies.
+    if (!moved) return { kind: 'skipped', reason: errorCode(error) ?? 'claim marker not written' }
+    // The state already moved, so a marker that cannot be written must not turn
+    // this into a shared-root read (the shared root no longer has the sessions).
+    // It is best-effort bookkeeping for a later second account; with
+    // `lifecycle` gone from the shared root that account's claim finds nothing
+    // to move.
     return { kind: 'claimed', reason: 'claim marker not written' }
   }
 }

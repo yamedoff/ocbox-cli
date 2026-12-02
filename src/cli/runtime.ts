@@ -235,15 +235,15 @@ function accountDirectory(stateDirectory: string, subject: string): string {
  *
  * When the subject is unknown (no cached subject and `/v1/me` unreachable):
  *
- *   - With no claim marker, the shared root is returned as before. It is the
- *     legacy location, no account owns it yet, and the first account that
- *     resolves will claim it whole; because such a run writes only under the
- *     account directory, the shared `lifecycle/` it claims is still only the
- *     legacy state.
- *   - With a claim marker, the shared root belongs to another account, so a
- *     read would hide this caller's sessions and a write would strand them.
- *     The run fails closed with {@link UnconfirmedAccountError} instead of
- *     touching the shared root.
+ *   - With no claim marker, the shared root is returned as before. This is the
+ *     pre-claim world only: the first account that resolves writes the marker
+ *     even when there is nothing to move, so there is never a later window in
+ *     which an unknown-subject run could put a box list in the shared root
+ *     that another account would then claim whole.
+ *   - With a claim marker, the shared root belongs to an account, so a read
+ *     would hide this caller's sessions and a write would strand them. The run
+ *     fails closed with {@link UnconfirmedAccountError} instead of touching
+ *     the shared root.
  */
 /**
  * Whether this workspace routes through the hosted provider, so its local

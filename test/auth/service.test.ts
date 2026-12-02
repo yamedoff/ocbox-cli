@@ -76,7 +76,7 @@ function harness(
     refresh?: (refreshToken: string) => Promise<ReturnType<typeof tokenPair>>
     revoke?: () => Promise<void>
     openResult?: boolean
-    readIdentity?: (accessToken: string) => Promise<string | null>
+    readIdentity?: (accessToken: string, signal?: AbortSignal) => Promise<string | null>
   } = {},
 ): Harness {
   const credentials = new MemoryCredentialStore()
@@ -182,13 +182,17 @@ describe('auth session service', () => {
     // account over the network; an offline first command then could not name
     // it. The subject is not a secret, so it may sit beside the issuer.
     const seen: string[] = []
+    const signals: Array<AbortSignal | undefined> = []
+    const controller = new AbortController()
     const h = harness({
-      readIdentity: async (accessToken) => {
+      readIdentity: async (accessToken, signal) => {
         seen.push(accessToken)
+        signals.push(signal)
         return 'user-a'
       },
     })
     await h.service.login({
+      signal: controller.signal,
       onAuthorizationUrl: (url) => {
         const redirectUri = new URL(url).searchParams.get('redirect_uri') ?? ''
         const state = new URL(url).searchParams.get('state') ?? ''
@@ -196,6 +200,8 @@ describe('auth session service', () => {
       },
     })
     expect(seen).toEqual(['a'.repeat(48)])
+    // The read carries the login's own cancellation signal, so Ctrl+C stops it.
+    expect(signals).toEqual([controller.signal])
     expect(h.metadata.value?.subject).toBe('user-a')
     // The subject read happens before the commit, so a listener-visible login
     // never returns with metadata a later command would have to re-resolve.

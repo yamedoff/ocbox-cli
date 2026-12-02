@@ -541,5 +541,71 @@ describe('claiming the shared session state for the first account', () => {
     expect(error).toBeInstanceOf(OcboxError)
     expect(error).toBeInstanceOf(AccountStateClaimError)
     expect((error as AccountStateClaimError).claimReason).toMatch(/^[A-Z]+$/)
+    // The next step must name a command that actually shows the account:
+    // `auth status` prints login facts only and no subject.
+    expect((error as OcboxError).details?.['nextStep']).not.toMatch(/auth status/)
+  })
+
+  it('marks a fresh install as the first account’s before anything is written there', async () => {
+    // LEAK2 from the re-review: on a fresh install account A runs offline with
+    // an unknown subject, writes a box list to the shared root (no marker
+    // exists yet, so that pre-claim fallback applies), then account B signs in
+    // and would claim the whole folder including A's box. Resolving account A
+    // once must record the marker even though there was nothing to move.
+    const flags = { 'state-dir': stateDirectory, 'api-url': origin }
+    await setToken('token-a')
+    // A fresh install: no shared lifecycle state, no marker.
+    expect(await resolveAccountStateDirectory(flags, stateDirectory, true)).toBe(
+      accountDirectory('user-a'),
+    )
+    const marker = JSON.parse(
+      await readFile(join(stateDirectory, 'accounts', 'claimed.json'), 'utf8'),
+    ) as { owner: string }
+    expect(marker.owner).toBe(accountKey('user-a'))
+
+    // A later login leaves the metadata subjectless again (it ran offline, or
+    // the server sent a refused id). Account A's command then cannot confirm
+    // the subject. A command that resolved to the shared root here would
+    // write its box list there; the shared root now has an owner, so the
+    // resolver must fail closed instead. Without the fresh-install marker the
+    // resolver returns the shared root, and the box is written there — where
+    // account B's claim then inherits it.
+    const leakedBox = '55555555-5555-4555-8555-555555555555'
+    await setToken('token-a')
+    const unreachable = { 'state-dir': stateDirectory, 'api-url': origin.replace(/:\d+$/, ':1') }
+    const offline = await resolveAccountStateDirectory(unreachable, stateDirectory, true).then(
+      (directory) => ({ directory }),
+      (error: unknown) => ({ error }),
+    )
+    if ('directory' in offline) await seedLifecycle(offline.directory, leakedBox)
+
+    // Account B signs in and must not see A's box list.
+    subject = 'user-b'
+    await setToken('token-b')
+    expect(await listedSessions()).toEqual([])
+    const projectId = projectIdForPath(workspace)
+    expect(
+      (await new LifecycleStore(accountDirectory('user-b'), projectId).load()).activeSessionId,
+    ).toBeNull()
+    expect(offline).toMatchObject({
+      error: {
+        code: 'PROVIDER_UNAVAILABLE',
+        message: expect.stringContaining('Cannot confirm which account is signed in'),
+        retryable: true,
+      },
+    })
+  })
+
+  it('keeps the pre-claim fallback for an unknown subject while no marker exists', async () => {
+    // The no-marker fallback exists only for the pre-claim world: the very
+    // first unknown-subject run on a machine no account has resolved on yet
+    // may still use the shared root. A marker is written by the first account
+    // that resolves, so that window closes with the first successful command.
+    await setToken('token-a')
+    const unreachable = { 'state-dir': stateDirectory, 'api-url': origin.replace(/:\d+$/, ':1') }
+    expect(await resolveAccountStateDirectory(unreachable, stateDirectory, true)).toBe(
+      stateDirectory,
+    )
+    await expect(stat(join(stateDirectory, 'accounts', 'claimed.json'))).rejects.toThrow()
   })
 })

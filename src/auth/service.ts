@@ -16,7 +16,12 @@ import {
 import type { EntropyPort } from './entropy.js'
 import { isLoginRequired, newRequestId } from './errors.js'
 import type { LoopbackListener, LoopbackListenerFactory } from './loopback.js'
-import { type AuthMetadata, type AuthMetadataRepository, AuthMetadataSchema } from './metadata.js'
+import {
+  type AuthMetadata,
+  type AuthMetadataRepository,
+  AuthMetadataSchema,
+  isPersistableAuthMetadata,
+} from './metadata.js'
 import type { CliOAuthClientPort, RevokeInput } from './oauth-client.js'
 import { codeChallengeS256, generateCodeVerifier, generateState } from './pkce.js'
 import type { BrowserOpenerPort } from './ports.js'
@@ -78,10 +83,14 @@ export interface AuthSessionServiceOptions {
   readonly sessionGate?: SessionGate | undefined
   /**
    * Reads the new token's `/v1/me` subject so later commands can pick the
-   * account directory without a network call. Best effort: a failure leaves the
-   * metadata without a subject, as before, and never fails the login.
+   * account directory without a network call. Best effort: the read carries
+   * the login's own cancellation signal and its own deadline, a failure leaves
+   * the metadata without a subject, as before, and never fails or delays the
+   * login beyond that deadline.
    */
-  readonly readIdentity?: ((accessToken: string) => Promise<string | null>) | undefined
+  readonly readIdentity?:
+    | ((accessToken: string, signal?: AbortSignal | undefined) => Promise<string | null>)
+    | undefined
 }
 
 function statusFrom(
@@ -202,22 +211,47 @@ export class AuthSessionService {
       // The token exchange carries no subject, so it takes one `/v1/me` read
       // with the fresh token before the commit. Without it the first hosted
       // command after login would have to learn the account over the network,
-      // and an offline first command would be unable to name it at all.
+      // and an offline first command would be unable to name it at all. The
+      // read gets the login's cancellation signal, and any failure (a timeout,
+      // a cancel, a refusal) leaves the subject out instead of failing or
+      // delaying the login. Ctrl+C therefore still cancels the login here.
       const subject =
-        (await this.#options.readIdentity?.(credential.accessToken).catch(() => null)) ?? null
+        (await this.#options
+          .readIdentity?.(credential.accessToken, options.signal)
+          .catch(() => null)) ?? null
+      // A cancel that arrived during the read is not a failed subject: Ctrl+C
+      // stops the login here, before anything is committed.
+      if (options.signal?.aborted === true) {
+        throw new OcboxError({
+          code: 'OPERATION_CANCELLED',
+          message: 'The login was cancelled',
+          requestId: newRequestId(),
+        })
+      }
       // Prior state is snapshotted under the session gate immediately before
       // the commit so a failed metadata commit restores exactly what was on
       // disk for this generation instead of leaving a half-written pair.
-      const metadata = AuthMetadataSchema.parse({
+      const withoutSubject = {
         clientId: endpoints.clientId,
         expiresAt: credential.expiresAt,
         identity: this.#options.credentialKey,
         issuer: endpoints.issuer,
-        schemaVersion: 1,
+        schemaVersion: 1 as const,
         scopes: credential.scopes,
         updatedAt: new Date(now).toISOString(),
+      }
+      const candidate = AuthMetadataSchema.parse({
+        ...withoutSubject,
         ...(subject === null ? {} : { subject }),
       })
+      // The subject is optional bookkeeping: if the metadata guards would
+      // refuse it (a path-shaped server user id, for example), the login must
+      // still commit. Dropping the subject leaves exactly the metadata earlier
+      // versions wrote; the account resolver reads `/v1/me` later as before.
+      const metadata =
+        candidate.subject !== undefined && !isPersistableAuthMetadata(candidate)
+          ? AuthMetadataSchema.parse(withoutSubject)
+          : candidate
       await this.#gated(() => this.#commit(credential, metadata, options.signal), options.signal)
       const status = statusFrom(metadata, credential, now)
       return { ...status, browserOpened: opened }
