@@ -136,10 +136,13 @@ describe('moving legacy state into the account directory', () => {
     const destination = join(root, 'account', 'lifecycle', 'project.json')
     await mkdir(join(root, 'shared', 'lifecycle'), { recursive: true })
     await writeFile(source, '{"kept":true}\n')
-    // On this (non-Windows) host, even EACCES is not retried by the helper.
-    renameProbe.failures.push({ code: 'EACCES' })
+    // EIO is not one of the Windows sharing codes (EACCES/EBUSY/EPERM), so no
+    // host retries it. The previous fixture pushed EACCES, which real Windows
+    // retries by design; the retry then landed on the real rename and the move
+    // succeeded there instead of rejecting.
+    renameProbe.failures.push({ code: 'EIO' })
 
-    await expect(moveIntoAccountDirectory(source, destination)).rejects.toThrow(/EACCES/)
+    await expect(moveIntoAccountDirectory(source, destination)).rejects.toThrow(/EIO/)
     expect(renameProbe.calls).toHaveLength(1)
     expect(await readFile(source, 'utf8')).toBe('{"kept":true}\n')
     await expect(stat(destination)).rejects.toThrow()
