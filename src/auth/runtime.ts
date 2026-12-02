@@ -28,6 +28,7 @@ import {
 } from './config.js'
 import { type EntropyPort, SystemEntropy } from './entropy.js'
 import { newRequestId } from './errors.js'
+import { identityFromMe } from './identity.js'
 import { type LoopbackListenerFactory, startLoopbackListener } from './loopback.js'
 import { AuthMetadataStore } from './metadata.js'
 import { CliOAuthClient } from './oauth-client.js'
@@ -156,6 +157,35 @@ export function createCredentialStore(
   )
 }
 
+/**
+ * Reads `/v1/me` with one just-issued access token, without the refresh or
+ * binding machinery of the metadata client: the token is not in the store yet,
+ * and a failure here must never disturb the login. It derives the route from
+ * the login's own issuer, the way `OcboxApiClient.getMe` does, and uses the
+ * login's fetch port, so an override or test harness answers it exactly as it
+ * answers the token exchange. Only the subject is kept; `identityFromMe`
+ * validates the whole body first, so an unexpected answer yields no subject.
+ */
+async function readSubjectFromToken(options: {
+  readonly accessToken: string
+  readonly endpoints: AuthEndpoints
+  readonly fetchPort: FetchPort
+}): Promise<string | null> {
+  const base = options.endpoints.issuer.replace(/\/v1\/?$/, '').replace(/\/$/, '')
+  const response = await options.fetchPort(new URL(`${base}/v1/me`), {
+    method: 'GET',
+    headers: { accept: 'application/json', authorization: `Bearer ${options.accessToken}` },
+  })
+  if (response.status !== 200) return null
+  try {
+    return identityFromMe((await response.json()) as unknown).subject
+  } catch {
+    // An unreadable body is not a login failure; the first hosted command
+    // retries the identity read and reports its own typed error.
+    return null
+  }
+}
+
 export interface CreateAuthSessionServiceOptions {
   readonly flags: AuthCommandFlags
   readonly environment?: NodeJS.ProcessEnv
@@ -176,16 +206,25 @@ export function createAuthSessionService(
   const stateDirectory = resolveStateDirectory(options.flags, environment)
   const fetchPort = options.fetch ?? defaultFetch
   const clock = options.clock ?? systemClock
+  const endpoints = options.endpoints ?? null
   return new AuthSessionService({
     browser: options.browser ?? new PlatformBrowserOpener(),
     clock,
     credentialKey: defaultCredentialKey(),
     credentialStore: options.credentialStore ?? createCredentialStore(environment),
-    endpoints: options.endpoints ?? null,
+    endpoints,
     entropy: options.entropy ?? new SystemEntropy(),
     listenerFactory: options.listenerFactory ?? startLoopbackListener,
     loginTimeoutMilliseconds: DEFAULT_LOGIN_TIMEOUT_MILLISECONDS,
     metadataStore: new AuthMetadataStore(join(stateDirectory, 'auth.json')),
+    // One `/v1/me` read with the fresh token records the subject in `auth.json`
+    // at login, so the very next command can pick the account directory
+    // offline. It reuses the login's own endpoints and fetch port, and any
+    // failure leaves the metadata subjectless rather than failing the login.
+    readIdentity:
+      endpoints === null
+        ? undefined
+        : (accessToken) => readSubjectFromToken({ accessToken, endpoints, fetchPort }),
     // Login/status/logout snapshot-and-commit sections run under a bounded
     // cross-process lock so two CLI processes never interleave their reads
     // with another actor's credential/metadata writes.

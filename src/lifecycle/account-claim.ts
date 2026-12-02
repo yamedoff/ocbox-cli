@@ -1,9 +1,12 @@
+import { randomUUID } from 'node:crypto'
 import { constants as fsConstants } from 'node:fs'
-import { chmod, copyFile, cp, mkdir, readFile, rename, rm, stat } from 'node:fs/promises'
+import { chmod, copyFile, cp, mkdir, readFile, rm, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { z } from 'zod'
+import { newRequestId } from '../auth/errors.js'
+import { OcboxError } from '../errors/index.js'
+import { ExclusiveFileLock, replaceFileAtomically } from '../state/exclusive-file-lock.js'
 import { AtomicJsonStore } from './atomic-json-store.js'
-import { ExclusiveFileLock } from '../state/exclusive-file-lock.js'
 
 /**
  * What lives in the shared state root `<state>`, and which entries follow the
@@ -17,6 +20,24 @@ import { ExclusiveFileLock } from '../state/exclusive-file-lock.js'
  *     (`src/lifecycle/store.ts:18`), and `LifecycleService` binds that same
  *     store to the provider (`src/lifecycle/service.ts:1160`), so the hosted
  *     mappings of these sessions live here too.
+ *
+ *     Every reader of the shared `lifecycle/` must take the resolved account
+ *     directory, or it silently reads a directory the claim has already
+ *     emptied:
+ *
+ *       - `createLifecycleService` and `LifecycleStore` through
+ *         `resolveAccountStateDirectory` (`src/cli/runtime.ts:300`,
+ *         `src/lifecycle/store.ts:18`) and its callers `exec`
+ *         (`src/commands/exec.ts:92`), `sync` (`src/sync/command.ts:38`), and
+ *         `resolveHostedSessionRef` (`src/hosted/session-ref.ts:37`)
+ *       - `resolveSessionSelection` -> `lifecycleStateFile`, the Codex
+ *         adapter's read of the selected Session (`src/agents/codex/io.ts:73,
+ *         127`), reached from `agent setup` (`src/commands/agent/setup.ts:73`)
+ *         and `agent doctor` (`src/commands/agent/doctor.ts:65`). Both commands
+ *         pass the same `resolveAccountStateDirectory` result as the lifecycle
+ *         commands.
+ *
+ *     A new reader belongs in this list and must take the account directory.
  *
  * Not account-scoped, and left in place:
  *
@@ -117,17 +138,24 @@ async function exists(path: string): Promise<boolean> {
  * original or a complete copy, never a partial file under the destination
  * name. A file copy is verified by its size before the source is removed; a
  * directory copy is `fs.cp` and its completion is the rename's success.
+ *
+ * On Windows a destination directory can be held open briefly by an antivirus
+ * scanner or an indexer, and `MoveFileEx` then fails with `EPERM`, `EBUSY` or
+ * `EACCES` (https://learn.microsoft.com/windows/win32/api/winbase/nf-winbase-movefileexw).
+ * The move therefore uses the same bounded retry as `replaceFileAtomically`
+ * (`src/state/exclusive-file-lock.ts:57`), for both the direct rename and the
+ * EXDEV copy's final rename: atomic replacement, retried, never delete-and-move.
  */
 export async function moveIntoAccountDirectory(source: string, destination: string): Promise<void> {
   await mkdir(dirname(destination), { recursive: true, mode: 0o700 })
   try {
-    await rename(source, destination)
+    await replaceFileAtomically(source, destination)
     return
   } catch (error) {
     if (errorCode(error) !== 'EXDEV') throw error
   }
   const sourceStat = await stat(source)
-  const temporary = `${destination}.claim.${process.pid}.${Math.random().toString(16).slice(2)}`
+  const temporary = `${destination}.claim.${process.pid}.${randomUUID()}`
   try {
     if (sourceStat.isDirectory()) {
       await cp(source, temporary, { errorOnExist: true, force: false, recursive: true })
@@ -137,7 +165,7 @@ export async function moveIntoAccountDirectory(source: string, destination: stri
       const copied = await stat(temporary)
       if (copied.size !== sourceStat.size) throw new Error('Size mismatch after cross-device copy')
     }
-    await rename(temporary, destination)
+    await replaceFileAtomically(temporary, destination)
   } catch (error) {
     await rm(temporary, { force: true, recursive: true }).catch(() => {})
     throw error
@@ -146,9 +174,61 @@ export async function moveIntoAccountDirectory(source: string, destination: stri
 }
 
 export interface ClaimOutcome {
-  readonly kind: 'claimed' | 'skipped' | 'fallback'
-  /** Why the claim was skipped or fell back; safe to put in a debug line. */
+  readonly kind: 'claimed' | 'skipped' | 'failed'
+  /**
+   * Why the claim was skipped or failed; an error code or a short marker, safe
+   * to put in a debug line and in a typed error's `reasonCode`.
+   */
   readonly reason?: string
+}
+
+/**
+ * The claim could not finish, so this run has no account directory it can
+ * trust. The caller must fail closed rather than read or write the shared
+ * root: after a partial claim the shared root may be missing the sessions,
+ * and state written there now would never be associated with an account.
+ */
+export class AccountStateClaimError extends OcboxError {
+  constructor(reason: string) {
+    super({
+      code: 'OPERATION_CONFLICT',
+      message:
+        "Could not move this machine's saved box list into your account's folder; no state was changed",
+      requestId: newRequestId(),
+      details: {
+        reasonCode: 'account_state_claim_failed',
+        nextStep:
+          'Retry the command. If it keeps failing, run `ocbox auth status` to confirm the signed-in account, then retry.',
+      },
+    })
+    this.name = 'AccountStateClaimError'
+    this.claimReason = reason
+  }
+
+  /** The safe error code or marker the claim reported, never a path. */
+  readonly claimReason: string
+}
+
+/**
+ * No account can be named for this run while the shared state has already been
+ * claimed by one. Reading or writing the shared root now would either hide the
+ * owner's sessions or strand new state there, so the run fails closed.
+ */
+export class UnconfirmedAccountError extends OcboxError {
+  constructor() {
+    super({
+      code: 'PROVIDER_UNAVAILABLE',
+      message:
+        'Cannot confirm which account is signed in, and this machine’s saved boxes already belong to an account',
+      requestId: newRequestId(),
+      details: {
+        reasonCode: 'account_state_unconfirmed',
+        nextStep:
+          'Retry when the hosted service is reachable. If it keeps failing, run `ocbox auth logout` then `ocbox auth login`.',
+      },
+    })
+    this.name = 'UnconfirmedAccountError'
+  }
 }
 
 export class ClaimConflictError extends Error {
@@ -170,6 +250,11 @@ export interface ClaimSharedStateOptions {
   readonly lock?: ExclusiveFileLock
 }
 
+/** True when a readable claim marker names any account. */
+export async function hasClaimMarker(stateDirectory: string): Promise<boolean> {
+  return (await readClaimMarker(stateDirectory)) !== null
+}
+
 export async function claimSharedLifecycleState(
   options: ClaimSharedStateOptions,
 ): Promise<ClaimOutcome> {
@@ -180,12 +265,17 @@ export async function claimSharedLifecycleState(
   if (await exists(join(accountDirectory, 'lifecycle'))) {
     return { kind: 'skipped', reason: 'account directory already has state' }
   }
+  // A marker owned by another account settles this run without the lock: the
+  // shared state belongs to that account, and this one must never claim it.
+  // Checking before the lock keeps a second account's commands from waiting on
+  // (or creating) a lock that only matters to the owner.
+  const marker = await readClaimMarker(stateDirectory)
+  if (marker !== null && marker.owner !== owner) {
+    return { kind: 'skipped', reason: 'shared state was claimed by another account' }
+  }
   // A fresh install has no shared sessions to claim and no marker; answer
   // without a lock, so no lock file is created just to find an empty root.
-  if (
-    !(await exists(join(stateDirectory, 'lifecycle'))) &&
-    !(await exists(claimMarkerPath(stateDirectory)))
-  ) {
+  if (!(await exists(join(stateDirectory, 'lifecycle'))) && marker === null) {
     return { kind: 'skipped', reason: 'shared state is empty' }
   }
   // One claim at a time, across processes: the same `ExclusiveFileLock` the
@@ -202,7 +292,9 @@ export async function claimSharedLifecycleState(
       claimUnderLock(options),
     )
   } catch (error) {
-    return { kind: 'fallback', reason: errorCode(error) ?? 'claim failed' }
+    // A failed claim is not a reason to read the shared root: once the account
+    // directory is known, only that directory may be read or written.
+    return { kind: 'failed', reason: errorCode(error) ?? 'claim failed' }
   }
 }
 
@@ -227,17 +319,18 @@ async function claimUnderLock(options: ClaimSharedStateOptions): Promise<ClaimOu
 
   // Move first, marker last. `lifecycle` is the only entry today, so a move
   // that succeeds leaves the account directory populated and every later run
-  // sees the state as claimed. A move that fails leaves the shared root intact,
-  // no marker behind, and the caller reading the shared root for this run, so
-  // the sessions are never hidden. A crash after the account directory is
-  // populated but before the marker is written is caught by the account
-  // directory check at the top on the next run.
+  // sees the state as claimed. A move that fails leaves the shared root intact
+  // with no marker behind, and the caller fails closed for this run instead of
+  // reading or writing the shared root, so nothing new is stranded there. A
+  // crash after the account directory is populated but before the marker is
+  // written is caught by the account directory check at the top on the next
+  // run.
   for (const entry of movable) {
     await moveIntoAccountDirectory(join(stateDirectory, entry), join(accountDirectory, entry))
   }
   // The state already moved, so a marker that cannot be written must not turn
-  // this into a fallback read (the shared root no longer has the sessions). It
-  // is best-effort bookkeeping for a later second account; with `lifecycle`
+  // this into a shared-root read (the shared root no longer has the sessions).
+  // It is best-effort bookkeeping for a later second account; with `lifecycle`
   // gone from the shared root that account's claim finds nothing to move.
   try {
     await writeClaimMarker(stateDirectory, owner, options.now ?? Date.now)

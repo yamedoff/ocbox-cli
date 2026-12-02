@@ -22,12 +22,16 @@ import {
   resolveSessionSelection,
 } from '../../agents/codex/index.js'
 import { OcboxCommand, runtimeFlags } from '../../cli/base-command.js'
-import { resolveStateDirectory } from '../../cli/runtime.js'
 import {
+  isHostedProject,
+  resolveAccountStateDirectory,
+  resolveStateDirectory,
+} from '../../cli/runtime.js'
+import {
+  type FlagMetadata,
   flagProvidedChecker,
   irrelevantFlagWarnings,
   warnIrrelevantFlags,
-  type FlagMetadata,
 } from './adapter-flags.js'
 
 async function runCodexDoctor(
@@ -62,8 +66,16 @@ async function runCodexDoctor(
         'A legacy single-layer manifest exists; run setup or remove to repair its owned fragments by strict ownership.'
     }
   }
-  const selection = await resolveSessionSelection(
+  // Same account-scoped directory as setup and the lifecycle commands: the
+  // claim moves `lifecycle/` there, so the shared root may no longer hold the
+  // selected Session's record.
+  const lifecycleStateDirectory = await resolveAccountStateDirectory(
+    flags as never,
     stateDirectory,
+    await isHostedProject(flags as never),
+  )
+  const selection = await resolveSessionSelection(
+    lifecycleStateDirectory,
     projectDirectory,
     (flags['session'] as string | undefined) ?? manifest?.sessionId,
   )

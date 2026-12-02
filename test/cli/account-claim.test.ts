@@ -13,10 +13,15 @@ import {
   DEFAULT_PROJECT_CONFIG,
   resolveAccountStateDirectory,
 } from '../../src/cli/runtime.js'
+import { resolveSessionSelection } from '../../src/agents/codex/io.js'
+import { OcboxError } from '../../src/errors/index.js'
 import { OperationIdSchema, SessionIdSchema } from '../../src/domain/ids.js'
 import { UtcTimestampSchema } from '../../src/domain/timestamps.js'
 import { CLAIMABLE_ENTRIES, LifecycleStore, projectIdForPath } from '../../src/lifecycle/index.js'
-import { claimSharedLifecycleState } from '../../src/lifecycle/account-claim.js'
+import {
+  AccountStateClaimError,
+  claimSharedLifecycleState,
+} from '../../src/lifecycle/account-claim.js'
 import { ExclusiveFileLock } from '../../src/state/exclusive-file-lock.js'
 
 /**
@@ -105,7 +110,7 @@ const TOKEN_EXPIRES_AT = UtcTimestampSchema.parse(
   new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
 )
 
-async function setToken(token: string): Promise<void> {
+async function setToken(token: string, options: { subject?: boolean } = {}): Promise<void> {
   const key = defaultCredentialKey()
   await createCredentialStore().set(key, {
     accessToken: token,
@@ -121,6 +126,9 @@ async function setToken(token: string): Promise<void> {
     expiresAt: TOKEN_EXPIRES_AT,
     identity: key,
     updatedAt: UtcTimestampSchema.parse(new Date().toISOString()),
+    // Default: `auth login` predates the cached subject (or ran offline), so
+    // the first hosted command learns the account from `/v1/me`.
+    ...(options.subject === true ? { subject: token === 'token-b' ? 'user-b' : 'user-a' } : {}),
   })
 }
 
@@ -217,8 +225,8 @@ describe('claiming the shared session state for the first account', () => {
     await seedLifecycle(stateDirectory, legacy)
 
     // A live owner holds the claim lock, so the claim times out. It reports
-    // the failure instead of throwing; the caller then reads the shared root
-    // for that run (covered end to end by the damaged-directory test below).
+    // the failure instead of throwing, and the shared root is left untouched:
+    // no marker, the sessions still there, nothing moved.
     await writeFile(
       join(stateDirectory, 'account-claim.lock'),
       `${JSON.stringify({ createdAtEpochMilliseconds: Date.now(), nonce: 'other-run', pid: 1 })}\n`,
@@ -236,20 +244,24 @@ describe('claiming the shared session state for the first account', () => {
         isProcessAlive: (pid) => pid === 1,
       }),
     })
-    expect(outcome.kind).toBe('fallback')
+    expect(outcome.kind).toBe('failed')
     expect(
       (await new LifecycleStore(stateDirectory, projectIdForPath(workspace)).load())
         .activeSessionId,
     ).toBe(legacy)
+    await expect(stat(join(stateDirectory, 'accounts', 'claimed.json'))).rejects.toThrow()
   })
 
-  it('does not hide a damaged account directory behind an error', async () => {
+  it('settles an account that already has state in its own folder without the claim lock', async () => {
+    // Scenario 1 from the re-review: a run that resolved to the shared root
+    // while the account folder already had state wrote a new box list there,
+    // where no later claim could ever move it. The account's own state is now
+    // answered before any lock, and nothing touches the shared root.
     const legacy = '11111111-1111-4111-8111-111111111111'
+    const own = '22222222-2222-4222-8222-222222222222'
     await seedLifecycle(stateDirectory, legacy)
+    await seedLifecycle(accountDirectory(), own)
     await setToken('token-a')
-    // The account directory's parent is a file, so the move cannot create its
-    // destination. The claim reports the failure and the run still lists.
-    await writeFile(join(stateDirectory, 'accounts'), 'not a directory')
 
     expect(
       await resolveAccountStateDirectory(
@@ -257,12 +269,73 @@ describe('claiming the shared session state for the first account', () => {
         stateDirectory,
         true,
       ),
-    ).toBe(stateDirectory)
-    expect(await listedSessions()).toEqual([legacy])
+    ).toBe(accountDirectory())
+    expect(await listedSessions()).toEqual([own])
+    const shared = await new LifecycleStore(stateDirectory, projectIdForPath(workspace)).load()
+    expect(shared.activeSessionId).toBe(legacy)
+    expect(Object.keys(shared.sessions)).toEqual([legacy])
+    await expect(stat(join(stateDirectory, 'account-claim.lock'))).rejects.toThrow()
+  })
+
+  it('fails closed with a typed retryable error instead of writing outside the account', async () => {
+    // The claim cannot complete for a fresh account while the shared root
+    // still holds the legacy sessions. The resolver must throw (never return
+    // the shared root, which the old code did), and must leave the shared root
+    // exactly as it was: no marker, no new state.
+    const legacy = '11111111-1111-4111-8111-111111111111'
+    await seedLifecycle(stateDirectory, legacy)
+    await setToken('token-b')
+
+    // A live owner holds the claim lock, so the resolver's own claim times
+    // out (the default 5 s wait). It must wait, then fail closed.
+    await writeFile(
+      join(stateDirectory, 'account-claim.lock'),
+      `${JSON.stringify({ createdAtEpochMilliseconds: Date.now(), nonce: 'other-run', pid: 1 })}\n`,
+    )
+    await expect(
+      resolveAccountStateDirectory(
+        { 'state-dir': stateDirectory, 'api-url': origin },
+        stateDirectory,
+        true,
+      ),
+    ).rejects.toMatchObject({
+      code: 'OPERATION_CONFLICT',
+      message: expect.stringContaining('Could not move this machine'),
+      retryable: true,
+    })
+    const shared = await new LifecycleStore(stateDirectory, projectIdForPath(workspace)).load()
+    expect(shared.activeSessionId).toBe(legacy)
+    expect(Object.keys(shared.sessions)).toEqual([legacy])
+    await expect(stat(join(stateDirectory, 'accounts', 'claimed.json'))).rejects.toThrow()
+    await expect(stat(accountDirectory('user-b'))).rejects.toThrow()
+  })
+
+  it('does not hide a damaged account directory behind an error', async () => {
+    const legacy = '11111111-1111-4111-8111-111111111111'
+    await seedLifecycle(stateDirectory, legacy)
+    await setToken('token-a')
+    // The account directory's parent is a file, so the move cannot create its
+    // destination. The command fails closed with a typed, retryable error and
+    // the sessions stay where they were, instead of a silent shared-root read.
+    await writeFile(join(stateDirectory, 'accounts'), 'not a directory')
+
+    await expect(
+      resolveAccountStateDirectory(
+        { 'state-dir': stateDirectory, 'api-url': origin },
+        stateDirectory,
+        true,
+      ),
+    ).rejects.toMatchObject({
+      code: 'OPERATION_CONFLICT',
+      message: expect.stringContaining('Could not move this machine'),
+      retryable: true,
+    })
     expect(
       (await new LifecycleStore(stateDirectory, projectIdForPath(workspace)).load())
         .activeSessionId,
     ).toBe(legacy)
+    // No marker and no account state were written anywhere.
+    await expect(stat(join(stateDirectory, 'accounts', 'claimed.json'))).rejects.toThrow()
   })
 
   it('claims only the per-account lifecycle state and leaves shared state in place', async () => {
@@ -343,5 +416,130 @@ describe('claiming the shared session state for the first account', () => {
     const sessionB = (await new LifecycleStore(accountDirectory('user-b'), projectId).load())
       .activeSessionId
     expect([sessionA, sessionB].filter((id) => id === legacy)).toHaveLength(1)
+  })
+
+  it('never hands a second account a box list written to the shared root before the claim', async () => {
+    // Scenario 2 from the re-review: one account writes a box list to the
+    // shared root while no marker exists, and the next account to claim the
+    // folder inherits it. With a marker, an unknown-subject run now fails
+    // closed instead of returning the shared root, so it can never be the run
+    // that writes there after the folder has an owner.
+    const legacy = '11111111-1111-4111-8111-111111111111'
+    await seedLifecycle(stateDirectory, legacy)
+    await setToken('token-a', { subject: true })
+    expect(await listedSessions()).toEqual([legacy])
+    // The claim moved the legacy file out of the shared root and marked the
+    // folder as account A's.
+    const projectId = projectIdForPath(workspace)
+    await expect(stat(join(stateDirectory, 'lifecycle', `${projectId}.json`))).rejects.toThrow()
+
+    // Account B logs in while the identity read cannot reach an answer, so no
+    // subject is cached. The old resolver returned the shared root here, which
+    // that run would then read and write.
+    await setToken('token-b')
+    const unreachable = { 'state-dir': stateDirectory, 'api-url': origin.replace(/:\d+$/, ':1') }
+    await expect(
+      resolveAccountStateDirectory(unreachable, stateDirectory, true),
+    ).rejects.toMatchObject({
+      code: 'PROVIDER_UNAVAILABLE',
+      message: expect.stringContaining('Cannot confirm which account is signed in'),
+      retryable: true,
+    })
+    // Nothing was written to the shared root, and the owner's box list is
+    // still exactly the one legacy box list.
+    await expect(stat(join(stateDirectory, 'lifecycle'))).rejects.toThrow()
+    const owner = await new LifecycleStore(accountDirectory('user-a'), projectId).load()
+    expect(owner.activeSessionId).toBe(legacy)
+    expect(Object.keys(owner.sessions)).toEqual([legacy])
+  })
+
+  it('skips a marker owned by another account before the claim lock, answering fast under contention', async () => {
+    // Decision C: a second account must not wait 5 s for the claim lock (then
+    // fail closed) only to learn its own folder is the answer. The marker is
+    // read first, so the skip is immediate and the lock is never created.
+    const legacy = '11111111-1111-4111-8111-111111111111'
+    await seedLifecycle(stateDirectory, legacy)
+    await setToken('token-a')
+    expect(await listedSessions()).toEqual([legacy])
+
+    await writeFile(
+      join(stateDirectory, 'account-claim.lock'),
+      `${JSON.stringify({ createdAtEpochMilliseconds: Date.now(), nonce: 'other-run', pid: 1 })}\n`,
+    )
+    subject = 'user-b'
+    await setToken('token-b')
+    const started = Date.now()
+    const outcome = await claimSharedLifecycleState({
+      stateDirectory,
+      accountDirectory: accountDirectory('user-b'),
+      owner: accountKey('user-b'),
+    })
+    const elapsed = Date.now() - started
+    expect(outcome).toEqual({
+      kind: 'skipped',
+      reason: 'shared state was claimed by another account',
+    })
+    expect(elapsed).toBeLessThan(1_000)
+    expect(await listedSessions()).toEqual([])
+  })
+
+  it('keeps the shared root when the subject is unknown and no account has claimed it', async () => {
+    // Decision B: with no cached subject, no reachable `/v1/me`, and no claim
+    // marker, nothing is ambiguous yet. The shared root is the legacy
+    // location, no account owns it, and the first account that resolves will
+    // claim it whole.
+    const legacy = '11111111-1111-4111-8111-111111111111'
+    await seedLifecycle(stateDirectory, legacy)
+    await setToken('token-a')
+    // A refused identity read: the stored token is not accepted.
+    const flags = { 'state-dir': stateDirectory, 'api-url': origin.replace(/:\d+$/, ':1') }
+    expect(await resolveAccountStateDirectory(flags, stateDirectory, true)).toBe(stateDirectory)
+    expect(
+      await new LifecycleStore(stateDirectory, projectIdForPath(workspace)).load(),
+    ).toMatchObject({ activeSessionId: legacy })
+    await expect(stat(join(stateDirectory, 'accounts', 'claimed.json'))).rejects.toThrow()
+  })
+
+  it('finds the selected Session after the claim from the account directory agent setup reads', async () => {
+    // Scenario 3 from the re-review: `resolveSessionSelection` read the shared
+    // `<state>/lifecycle/<projectId>.json`, so after the claim the file was
+    // gone and setup refused with "not recorded in lifecycle state".
+    const legacy = '11111111-1111-4111-8111-111111111111'
+    await seedLifecycle(stateDirectory, legacy)
+    // The subject is cached (as `auth login` now does), so the claim can run
+    // from an account whose identity read is unreachable; the folders still
+    // move. With no cached subject and the read failing, the pre-change code
+    // stayed on the shared root and never claimed, which is the behaviour this
+    // test distinguishes from.
+    await setToken('token-a', { subject: true })
+    const flags = { 'state-dir': stateDirectory, 'api-url': origin.replace(/:\d+$/, ':1') }
+    const lifecycleStateDirectory = await resolveAccountStateDirectory(flags, stateDirectory, true)
+    expect(lifecycleStateDirectory).toBe(accountDirectory())
+    await expect(
+      resolveSessionSelection(lifecycleStateDirectory, workspace, undefined),
+    ).resolves.toEqual({ sessionId: legacy, recorded: true })
+    await expect(
+      resolveSessionSelection(lifecycleStateDirectory, workspace, legacy),
+    ).resolves.toEqual({ sessionId: legacy, recorded: true })
+    // The shared root is now empty, which is exactly what the old read followed.
+    await expect(resolveSessionSelection(stateDirectory, workspace, undefined)).resolves.toEqual({
+      sessionId: null,
+      recorded: false,
+    })
+  })
+
+  it('reports a claim failure as a typed OcboxError carrying the claim reason', async () => {
+    const legacy = '11111111-1111-4111-8111-111111111111'
+    await seedLifecycle(stateDirectory, legacy)
+    await setToken('token-a')
+    await writeFile(join(stateDirectory, 'accounts'), 'not a directory')
+    const error = await resolveAccountStateDirectory(
+      { 'state-dir': stateDirectory, 'api-url': origin },
+      stateDirectory,
+      true,
+    ).catch((caught: unknown) => caught)
+    expect(error).toBeInstanceOf(OcboxError)
+    expect(error).toBeInstanceOf(AccountStateClaimError)
+    expect((error as AccountStateClaimError).claimReason).toMatch(/^[A-Z]+$/)
   })
 })

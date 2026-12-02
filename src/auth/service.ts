@@ -13,8 +13,8 @@ import {
   normalizeIssuer,
   protocolEndpointsFromIssuer,
 } from './config.js'
-import { isLoginRequired, newRequestId } from './errors.js'
 import type { EntropyPort } from './entropy.js'
+import { isLoginRequired, newRequestId } from './errors.js'
 import type { LoopbackListener, LoopbackListenerFactory } from './loopback.js'
 import { type AuthMetadata, type AuthMetadataRepository, AuthMetadataSchema } from './metadata.js'
 import type { CliOAuthClientPort, RevokeInput } from './oauth-client.js'
@@ -76,6 +76,12 @@ export interface AuthSessionServiceOptions {
   readonly loginTimeoutMilliseconds: number
   /** Serializes session lifecycle snapshot-and-commit sections across processes. */
   readonly sessionGate?: SessionGate | undefined
+  /**
+   * Reads the new token's `/v1/me` subject so later commands can pick the
+   * account directory without a network call. Best effort: a failure leaves the
+   * metadata without a subject, as before, and never fails the login.
+   */
+  readonly readIdentity?: ((accessToken: string) => Promise<string | null>) | undefined
 }
 
 function statusFrom(
@@ -193,6 +199,12 @@ export class AuthSessionService {
       })
       const now = this.#options.clock.now()
       const credential = credentialFromTokenPair(pair, now)
+      // The token exchange carries no subject, so it takes one `/v1/me` read
+      // with the fresh token before the commit. Without it the first hosted
+      // command after login would have to learn the account over the network,
+      // and an offline first command would be unable to name it at all.
+      const subject =
+        (await this.#options.readIdentity?.(credential.accessToken).catch(() => null)) ?? null
       // Prior state is snapshotted under the session gate immediately before
       // the commit so a failed metadata commit restores exactly what was on
       // disk for this generation instead of leaving a half-written pair.
@@ -204,6 +216,7 @@ export class AuthSessionService {
         schemaVersion: 1,
         scopes: credential.scopes,
         updatedAt: new Date(now).toISOString(),
+        ...(subject === null ? {} : { subject }),
       })
       await this.#gated(() => this.#commit(credential, metadata, options.signal), options.signal)
       const status = statusFrom(metadata, credential, now)
