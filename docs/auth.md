@@ -203,6 +203,21 @@ the generated client can never disagree:
   secret values never reach stdout, stderr, diagnostics, fixtures, or project
   state.
 
+## Request deadline
+
+One hosted API request waits for its response headers for up to 10 s
+(`DEFAULT_API_TIMEOUT_MILLISECONDS` in `src/auth/config.ts`); a response body
+read has its own 30 s total budget from the headers onward. The server's
+documented waits are shorter than the request deadline: `createSession`
+answers within an 8 second provisioning budget (`openapi/openapi.yaml:378`) and
+`createExecution` with `wait: true` answers within its 8000 ms completion
+window (`openapi/openapi.yaml:4086`). There is no environment variable or CLI
+flag that raises the 10 s header deadline: the value is a compile-time constant,
+and every production caller (`src/api/client/client.ts:112`,
+`src/auth/hosted-client.ts:251`, `src/auth/runtime.ts:308`) falls back to it
+without an override, so a caller that needs a longer wait must change the code
+and rebuild.
+
 ## Integration gate
 
 The non-production host integration (a real browser completing login against a
