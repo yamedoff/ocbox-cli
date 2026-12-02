@@ -1,5 +1,6 @@
 import { z } from 'zod'
-import { RequestIdSchema, type RequestId } from '../domain/ids.js'
+import { type RequestId, RequestIdSchema } from '../domain/ids.js'
+import { isServerRoutePath } from '../security/route-path.js'
 import { OCBOX_ERROR_CODES, OCBOX_ERROR_REGISTRY, type OcboxErrorCode } from './codes.js'
 
 export type SafeJsonValue =
@@ -42,7 +43,23 @@ const FORBIDDEN_DETAIL_KEY_FRAGMENTS = [
   'cause',
 ] as const
 const FORBIDDEN_DETAIL_KEYS = new Set(['error', 'errors', 'rawerror'])
-const LOCAL_PATH = /(?:[A-Za-z]:[\\/]|\\\\[^\\]+\\|(?:^|[\s"'`(=])\/(?!\/)(?:\S|$))/
+const LOCAL_PATH =
+  /(?:(?<![A-Za-z0-9])[A-Za-z]:[\\/](?:[^\s"']+)|\\\\[^\\\s]+\\[^\s"']+|(?:^|[\s"'`(=])\/(?!\/)[^\s"']+)/gi
+/**
+ * A slash token may be a web-app page or API route the hosted service names in
+ * a message or next step; those describe the service, not the caller's machine,
+ * so they are not local paths. Every other slash token stays host-local.
+ */
+function hasHostLocalPath(value: string): boolean {
+  return [...value.matchAll(LOCAL_PATH)].some((match) => {
+    const token = match[0]
+    const path =
+      token.startsWith('/') || /^[A-Za-z]:[\\/]/.test(token) || token.startsWith('\\\\')
+        ? token
+        : token.slice(1)
+    return !(path.startsWith('/') && isServerRoutePath(path))
+  })
+}
 const SECRET_CANARY =
   /(?:-----BEGIN [A-Z ]+PRIVATE KEY-----|\bsk-[A-Za-z0-9_-]{8,}|\bgh[pousr]_[A-Za-z0-9]{8,}|\bAKIA[A-Z0-9]{12,}|\bBearer\s+[A-Za-z0-9._~+/-]+=*|(?:password|token|secret|api[_-]?key)\s*[:=]\s*\S+)/i
 
@@ -52,7 +69,7 @@ function inspectSafeValue(
   path: readonly (string | number)[] = [],
 ): void {
   if (typeof value === 'string') {
-    if (LOCAL_PATH.test(value)) {
+    if (hasHostLocalPath(value)) {
       report(path, 'Redacted details cannot contain a local filesystem path')
     }
     if (SECRET_CANARY.test(value)) {
@@ -95,7 +112,7 @@ const SafeHumanMessageSchema = z
   .trim()
   .min(1)
   .max(1_000)
-  .refine((message) => !LOCAL_PATH.test(message), 'Error message cannot contain a local path')
+  .refine((message) => !hasHostLocalPath(message), 'Error message cannot contain a local path')
   .refine(
     (message) => !SECRET_CANARY.test(message),
     'Error message cannot contain credential-like material',
@@ -107,7 +124,7 @@ const ProviderCodeSchema = z
   .max(128)
   .regex(/^[\x21-\x7e]+$/)
   .refine(
-    (providerCode) => !LOCAL_PATH.test(providerCode) && !SECRET_CANARY.test(providerCode),
+    (providerCode) => !hasHostLocalPath(providerCode) && !SECRET_CANARY.test(providerCode),
     'Provider code must contain only safe non-sensitive metadata',
   )
 
