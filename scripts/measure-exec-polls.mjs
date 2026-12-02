@@ -5,44 +5,59 @@
  * a fixed wall time after it is created — the way a real command does.
  *
  * Usage: node scripts/measure-exec-polls.mjs [--cli <path>] [--runs <n>]
- *        [--duration-ms <n>] [--latency-ms <n>] [--timeout-ms <n>]
+ *        [--duration-ms <n>] [--latency-ms <n>] [--chatty [--stdout-every-ms <n>]]
  *
- * The mock answers like the hosted execution service documents. Until
- * `--duration-ms` after the execution was created, the event page is empty
- * (`nextCursor: null`) and the execution reads `running`; a stdout line is
- * written at the halfway point so the output path is exercised too. Once that
- * time has passed, one page carries the output, the terminal event and the
- * final state, as the server writes them together. Every request is delayed by
- * `--latency-ms`, so a client that polls more slowly pays at most one poll
- * interval of tail latency, not one interval per empty page.
+ * The mock answers like the hosted execution service documents. It keeps an
+ * event journal and pages it by offset, the way the server's opaque cursor
+ * does: a page is at most 100 events from the requested offset and
+ * `nextCursor` is the next offset while more events remain, `null` otherwise.
+ * Until `--duration-ms` after the execution was created the journal holds only
+ * the started event and the execution reads `running`. A stdout event is
+ * written at the halfway point so the output path is exercised too, and with
+ * `--chatty` one more stdout event is written every `--stdout-every-ms`
+ * (default 100 ms) so a command that keeps talking is measured as well. Once
+ * that time has passed, the terminal event and the final state are written in
+ * the same step, as the server writes them together. Every request is delayed
+ * by `--latency-ms`, so a client that polls more slowly pays at most one poll
+ * interval of tail latency, not one interval per page.
  */
 import { execFile } from 'node:child_process'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 
 const execFileAsync = promisify(execFile)
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+/** The server's maximum event page size, from the vendored contract. */
+const PAGE_LIMIT = 100
 
 function parseArguments(argv) {
   const options = {
+    chatty: false,
     cli: join(repositoryRoot, 'dist', 'index.js'),
+    compare: [],
     durationMs: 2_000,
     latencyMs: 50,
     runs: 3,
+    stdoutEveryMs: 100,
   }
   for (let index = 0; index < argv.length; index += 1) {
     const argument = argv[index]
     const value = () => argv[++index]
-    if (argument === '--cli') options.cli = resolve(value())
+    if (argument === '--chatty') options.chatty = true
+    else if (argument === '--cli') options.cli = resolve(value())
+    else if (argument === '--compare') options.compare.push(resolve(value()))
     else if (argument === '--runs') options.runs = Number(value())
     else if (argument === '--duration-ms') options.durationMs = Number(value())
     else if (argument === '--latency-ms') options.latencyMs = Number(value())
+    else if (argument === '--stdout-every-ms') options.stdoutEveryMs = Number(value())
     else throw new Error(`Unknown argument: ${argument}`)
   }
+  if (!(options.stdoutEveryMs > 0))
+    throw new Error('--stdout-every-ms must be a positive number of milliseconds')
   return options
 }
 
@@ -147,10 +162,53 @@ async function main() {
   let executionEndsAt = 0
   let executionStarted = false
   const finished = () => executionStarted && Date.now() >= executionEndsAt
-  /** True once the command's halfway mark passed, so its output exists. */
-  const halfway = () =>
-    executionStarted &&
-    Date.now() >= executionCreatedAt + (executionEndsAt - executionCreatedAt) / 2
+  /**
+   * The execution's event journal, in sequence order, and the number of
+   * chatty stdout events written into it so far. The journal only ever grows:
+   * sequences are stable once written, which is what the client's dedup
+   * expects of the real journal.
+   */
+  const journal = []
+  let chattyEventsWritten = 0
+  const writeEvent = (kind, message) => {
+    journal.push({
+      sequence: journal.length,
+      at: now,
+      kind,
+      stream: kind === 'stdout' ? 'stdout' : null,
+      message,
+    })
+  }
+  /**
+   * Appends whatever the journal holds by now: the started event first, the
+   * halfway stdout line, the chatty lines that fell due, and finally the
+   * terminal event. Growing the journal lazily from the handlers means every
+   * request sees the events that were due when it arrived, as the server's
+   * journal would.
+   */
+  const advanceJournal = () => {
+    if (!executionStarted) return
+    if (journal.length === 0) writeEvent('started', '')
+    if (Date.now() >= executionCreatedAt + (executionEndsAt - executionCreatedAt) / 2) {
+      if (chattyEventsWritten === 0) {
+        writeEvent('stdout', 'measured\n')
+        chattyEventsWritten = 1
+      } else if (options.chatty) {
+        const due = Math.floor((Date.now() - executionCreatedAt) / options.stdoutEveryMs)
+        while (chattyEventsWritten < due) {
+          chattyEventsWritten += 1
+          writeEvent('stdout', `tick ${chattyEventsWritten}\n`)
+        }
+      }
+    }
+    if (finished() && journal.at(-1)?.kind !== 'completed') writeEvent('completed', '')
+  }
+  const pageEvents = (offset, limit) => {
+    const bounded = Math.min(Math.max(1, limit), PAGE_LIMIT)
+    const data = journal.slice(offset, offset + bounded)
+    const nextOffset = offset + data.length
+    return { data, nextCursor: nextOffset < journal.length ? String(nextOffset) : null }
+  }
   const handler = (request, response) => {
     request.resume()
     const path = new URL(request.url, 'http://127.0.0.1').pathname
@@ -186,20 +244,10 @@ async function main() {
     if (path === '/v1/sessions/measure_session/start' && request.method === 'POST')
       return send(operation('start', 'measure_session'), 202)
     if (path === '/v1/executions/measure_execution/events' && request.method === 'GET') {
-      if (!halfway() && !finished()) return send({ data: [], nextCursor: null })
-      // Sequences are stable once written: the client drops what it has seen.
-      const events = [{ sequence: 0, at: now, kind: 'started', stream: null, message: '' }]
-      if (halfway())
-        events.push({
-          sequence: 1,
-          at: now,
-          kind: 'stdout',
-          stream: 'stdout',
-          message: 'measured\n',
-        })
-      if (finished())
-        events.push({ sequence: 2, at: now, kind: 'completed', stream: null, message: '' })
-      return send({ data: events, nextCursor: null })
+      advanceJournal()
+      const query = new URL(request.url, 'http://127.0.0.1').searchParams
+      const offset = Number(query.get('cursor') ?? '0')
+      return send(pageEvents(offset, Number(query.get('limit') ?? PAGE_LIMIT)))
     }
     if (path === '/v1/executions/measure_execution' && request.method === 'GET') {
       return send({
@@ -233,6 +281,8 @@ async function main() {
       executionStarted = true
       executionCreatedAt = Date.now()
       executionEndsAt = executionCreatedAt + options.durationMs
+      journal.length = 0
+      chattyEventsWritten = 0
       return send(
         {
           id: 'measure_execution',
@@ -303,50 +353,64 @@ async function main() {
     })
   await warm(['init', '--json', '--provider', 'ocbox'])
   await warm(['start', '--json'])
+  /** One `exec` against the mock, with the request counts it caused. */
+  const measureRun = async () => {
+    counts.clear()
+    const startedAt = performance.now()
+    const result = await execFileAsync(
+      process.execPath,
+      [options.cli, 'exec', '--json', ...flags, '--', 'echo', 'measured'],
+      {
+        cwd: root,
+        env: environment,
+        encoding: 'utf8',
+        timeout: 120_000,
+        maxBuffer: 10_000_000,
+      },
+    )
+    const wallMs = performance.now() - startedAt
+    const parsed = JSON.parse(result.stdout)
+    if (parsed.outcome !== 'remote_result' || parsed.result.exitCode !== 0)
+      throw new Error(`unexpected result envelope: ${JSON.stringify(parsed)}`)
+    const requests = [...counts.entries()].reduce((sum, [, count]) => sum + count, 0)
+    return {
+      events: counts.get('GET /v1/executions/measure_execution/events') ?? 0,
+      requests,
+      stateReads: counts.get('GET /v1/executions/measure_execution') ?? 0,
+      wallMs: Math.round(wallMs),
+    }
+  }
+  // Interleave the CLIs run by run, so a host that slows down partway through
+  // moves every column together instead of burdening one side of the table.
+  const clis = [...new Set([options.cli, ...options.compare])]
+  const cliLabels = new Map(clis.map((cli) => [cli, relative(process.cwd(), cli)]))
   const rows = []
   try {
     for (let run = 1; run <= options.runs; run += 1) {
-      counts.clear()
-      const startedAt = performance.now()
-      const result = await execFileAsync(
-        process.execPath,
-        [options.cli, 'exec', '--json', ...flags, '--', 'echo', 'measured'],
-        {
-          cwd: root,
-          env: environment,
-          encoding: 'utf8',
-          timeout: 120_000,
-          maxBuffer: 10_000_000,
-        },
-      )
-      const wallMs = performance.now() - startedAt
-      const parsed = JSON.parse(result.stdout)
-      if (parsed.outcome !== 'remote_result' || parsed.result.exitCode !== 0)
-        throw new Error(`unexpected result envelope: ${JSON.stringify(parsed)}`)
-      const requests = [...counts.entries()].reduce((sum, [, count]) => sum + count, 0)
-      rows.push({
-        events: counts.get('GET /v1/executions/measure_execution/events') ?? 0,
-        requests,
-        run,
-        stateReads: counts.get('GET /v1/executions/measure_execution') ?? 0,
-        wallMs: Math.round(wallMs),
-      })
+      for (const cli of clis) {
+        options.cli = cli
+        rows.push({ cli, run, ...(await measureRun()) })
+      }
     }
   } finally {
     server.close()
     await rm(root, { recursive: true, force: true })
   }
   process.stdout.write(
-    `duration ${options.durationMs} ms, latency ${options.latencyMs} ms, ${options.runs} runs\n`,
+    `duration ${options.durationMs} ms, latency ${options.latencyMs} ms, ${options.runs} runs${options.chatty ? `, chatty stdout every ${options.stdoutEveryMs} ms` : ''}\n`,
   )
-  for (const row of rows)
-    process.stdout.write(
-      `run ${row.run}: requests ${row.requests} (events ${row.events}, execution reads ${row.stateReads}), wall ${row.wallMs} ms\n`,
-    )
   const median = (values) => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)]
-  process.stdout.write(
-    `median: requests ${median(rows.map((row) => row.requests))}, wall ${median(rows.map((row) => row.wallMs))} ms\n`,
-  )
+  for (const cli of clis) {
+    const own = rows.filter((row) => row.cli === cli)
+    const label = clis.length > 1 ? ` [${cliLabels.get(cli)}]` : ''
+    for (const row of own)
+      process.stdout.write(
+        `run ${row.run}${label}: requests ${row.requests} (events ${row.events}, execution reads ${row.stateReads}), wall ${row.wallMs} ms\n`,
+      )
+    process.stdout.write(
+      `median${label}: requests ${median(own.map((row) => row.requests))}, events ${median(own.map((row) => row.events))}, execution reads ${median(own.map((row) => row.stateReads))}, wall ${median(own.map((row) => row.wallMs))} ms\n`,
+    )
+  }
 }
 
 await main()

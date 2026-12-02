@@ -59,14 +59,17 @@ const defaultSleep = async (
  * first wait after a page that carried new output is this value, each further
  * empty page grows it by `EXECUTION_POLL_GROWTH`, and the ceiling bounds the
  * idle wait. The server commits a command's end and its terminal event in one
- * write, so an empty page cannot hide a finished run; the read of the
- * execution resource is kept only as a periodic probe for an ending the event
- * page never carried (see `stateProbeEveryEmptyPages`).
+ * write, so a page that carries the end ends the wait without a state read;
+ * the read of the execution resource is kept only as a periodic probe for a
+ * journal that is present but empty, where the terminal event never appears on
+ * a page (see `stateProbeEveryEventPages`).
  */
 export const DEFAULT_EXECUTION_POLL_MILLISECONDS = 125
 export const DEFAULT_EXECUTION_POLL_MAX_MILLISECONDS = 500
 /** The factor each empty page multiplies the previous wait by, before the cap. */
 export const EXECUTION_POLL_GROWTH = 1.6
+/** Event pages between execution-resource probes; see `stateProbeEveryEventPages`. */
+export const DEFAULT_EXECUTION_STATE_PROBE_EVERY_PAGES = 8
 
 /**
  * The next empty-page wait. `current` is the wait that preceded the page
@@ -92,13 +95,17 @@ export interface PollExecutionOptions {
   /** Ceiling for the idle wait; defaults to `DEFAULT_EXECUTION_POLL_MAX_MILLISECONDS`. */
   readonly pollMaxMilliseconds?: number | undefined
   /**
-   * Empty pages between execution-resource reads. Every way the server ends a
-   * run writes a terminal event in the same store write as the state, but a
-   * `null` `nextCursor` alone cannot tell an empty page from the page that
-   * held the end; the probe detects an ending the event page never carried
-   * (deploy skew, a pruned journal) without charging every poll a request.
+   * Event pages between execution-resource reads, counted whether or not a
+   * page carried output. Every way the server ends a run writes a terminal
+   * event in the same store write as the state, and a page that carries that
+   * event ends the wait at once, so the probe only covers a journal that is
+   * present but empty: a pruned journal 404s the events route and fails
+   * immediately, while an empty one never shows the terminal event and needs
+   * the state read to be seen. Counting pages rather than empty pages keeps a
+   * chatty command probing once per fixed number of pages instead of once per
+   * page, and bounds how long a lost terminal event can wait.
    */
-  readonly stateProbeEveryEmptyPages?: number | undefined
+  readonly stateProbeEveryEventPages?: number | undefined
   readonly signal?: AbortSignal | undefined
   readonly sleep?: ((milliseconds: number) => Promise<void>) | undefined
   readonly now?: (() => number) | undefined
@@ -156,7 +163,10 @@ export async function collectExecutionEvents(
     options.pollIntervalMilliseconds ??
     DEFAULT_EXECUTION_POLL_MILLISECONDS
   const pollMaxMs = options.pollMaxMilliseconds ?? DEFAULT_EXECUTION_POLL_MAX_MILLISECONDS
-  const stateProbeEvery = Math.max(1, options.stateProbeEveryEmptyPages ?? 8)
+  const stateProbeEvery = Math.max(
+    1,
+    options.stateProbeEveryEventPages ?? DEFAULT_EXECUTION_STATE_PROBE_EVERY_PAGES,
+  )
   const eventLimit = options.eventPageLimit ?? 100
   const maxFailures = options.maxStreamFailures ?? 3
   const policy = options.policy ?? DEFAULT_RETRY_POLICY
@@ -172,11 +182,12 @@ export async function collectExecutionEvents(
   let attempt = 0
   /**
    * The wait that preceded the page last handled, `undefined` once a page
-   * carried new output, and the count of consecutive empty pages since then.
-   * Together they are the growing cadence and the probe clock.
+   * carried new output (the growing cadence), and the count of event pages
+   * since the last execution-resource read (the probe clock, which output
+   * does not reset).
    */
   let pollWaitMs: number | undefined
-  let emptyPages = 0
+  let pagesSinceStateRead = 0
 
   const pause = async (milliseconds: number): Promise<void> => {
     try {
@@ -377,15 +388,13 @@ export async function collectExecutionEvents(
       }
     }
     cursor = page.nextCursor
+    // The probe clock counts every event page, output or not, so a chatty
+    // command probes once per fixed number of pages instead of once per page.
+    pagesSinceStateRead += 1
     // A page that carried new output restarts the cadence at the base, so the
-    // next page is asked for almost at once and output stays live; an empty
-    // page grows the wait and advances the probe clock.
-    if (sawOutput || sawTerminal) {
-      pollWaitMs = undefined
-      emptyPages = 0
-    } else {
-      emptyPages += 1
-    }
+    // next page is asked for almost at once and output stays live; a page
+    // with nothing new keeps the wait growing.
+    if (sawOutput || sawTerminal) pollWaitMs = undefined
     options.onCheckpoint?.({ cursor, executionId, lastSequence })
     return { sawTerminal, sawOutput }
   }
@@ -541,10 +550,13 @@ export async function collectExecutionEvents(
       // write, so output written after this page was read is already visible
       // on the next page: an empty page is not proof that the run continues.
       // The execution read is the one answer that separates the two, but it
-      // costs a request on every poll; it is asked only after a run of empty
-      // pages, which detects an ending whose event page the stream never
-      // carried (deploy skew, a pruned journal) without charging every poll.
-      if (emptyPages % stateProbeEvery === 0) {
+      // costs a request on every poll; it is asked once every
+      // `stateProbeEvery` event pages, output or not, which detects an ending
+      // whose event page never carried its terminal event (a journal that is
+      // present but empty) without charging every poll. A pruned journal 404s
+      // the events route and fails at once, so it never reaches this probe.
+      if (pagesSinceStateRead >= stateProbeEvery) {
+        pagesSinceStateRead = 0
         const current = await readExecution()
         if (
           isTerminalExecutionState(

@@ -194,6 +194,60 @@ describe('execution poll cadence', () => {
     for (const { gap } of chattyGaps) expect(gap).toBe(DEFAULT_EXECUTION_POLL_MILLISECONDS)
   })
 
+  it('probes a chatty stream once every eight pages, not on every output page', async () => {
+    // A command that writes a stdout line on every page for thirty pages and
+    // only then reports its end: the probe clock counts pages, so it fires on
+    // pages 8, 16 and 24, and the terminal event on page 30 finishes without a
+    // state read. Counting empty pages instead resets on every output page and
+    // probes every time.
+    let pages = 0
+    const { calls } = await collectUnderFakeClock(async (input) => {
+      const url = String(input)
+      if (url.includes('/events')) {
+        pages += 1
+        if (pages < 30)
+          return jsonResponse({ data: [stdoutEvent(pages, `${pages}\n`)], nextCursor: null })
+        return jsonResponse({ data: [terminalEvent(pages, 'completed')], nextCursor: null })
+      }
+      if (url.includes('/result')) return jsonResponse(completedResult())
+      return jsonResponse(executionFixture('running'))
+    })
+    const eventPages = calls.filter((call) => call.path.includes('/events')).length
+    const stateReads = calls.filter((call) =>
+      /\/v1\/executions\/[^/]+$/.test(new URL(call.path).pathname),
+    ).length
+    expect(eventPages).toBe(30)
+    expect(stateReads).toBe(3)
+  })
+
+  it('notices a chatty stream whose terminal event never arrives before the deadline', async () => {
+    // Every page carries output, but the journal never shows the end; the
+    // state reads say completed. Counting empty pages would push the first
+    // probe past the deadline (no page here is empty), so the run would time
+    // out at 60 s instead of finishing after the eighth page.
+    let pages = 0
+    const { calls, error, settledAt } = await collectUnderFakeClock(
+      async (input) => {
+        const url = String(input)
+        if (url.includes('/events')) {
+          pages += 1
+          return jsonResponse({ data: [stdoutEvent(pages, `${pages}\n`)], nextCursor: null })
+        }
+        if (url.includes('/result')) return jsonResponse(completedResult())
+        return jsonResponse(executionFixture('completed'))
+      },
+      { deadlineMilliseconds: 60_000 },
+    )
+    expect(error).toBeNull()
+    expect(settledAt).toBeLessThan(2_000)
+    // Eight pages carry output; the probe after the eighth reads the terminal
+    // state, the drain reads one more page and the result follows.
+    expect(calls.filter((call) => call.path.includes('/events')).length).toBe(9)
+    expect(
+      calls.filter((call) => /\/v1\/executions\/[^/]+$/.test(new URL(call.path).pathname)).length,
+    ).toBe(1)
+  })
+
   it.each([
     ['completed', 'completed'],
     ['cancelled', 'cancelled'],
@@ -213,15 +267,12 @@ describe('execution poll cadence', () => {
   })
 
   it('probes the execution state after a run of empty pages and honours a terminal answer', async () => {
-    // The event page never reports the end (the journal was pruned between
-    // deploys); the eighth empty page's probe reads the terminal state.
-    let pages = 0
+    // The journal is present but empty: the events route answers, yet no page
+    // ever carries the terminal event, so the eighth empty page's probe reads
+    // the terminal state.
     const { calls } = await collectUnderFakeClock(async (input) => {
       const url = String(input)
-      if (url.includes('/events')) {
-        pages += 1
-        return jsonResponse({ data: [], nextCursor: null })
-      }
+      if (url.includes('/events')) return jsonResponse({ data: [], nextCursor: null })
       if (url.includes('/result')) return jsonResponse(completedResult())
       return jsonResponse(executionFixture('completed'))
     })
@@ -229,7 +280,7 @@ describe('execution poll cadence', () => {
     const stateReads = calls.filter((call) =>
       /\/v1\/executions\/[^/]+$/.test(new URL(call.path).pathname),
     ).length
-    // Eight empty pages, the terminal probe's state read, one drain page, and
+    // Eight empty pages, the terminal probe's state read, the drain page and
     // the result read; no per-poll state reads.
     expect(eventPages).toBe(9)
     expect(stateReads).toBe(1)
