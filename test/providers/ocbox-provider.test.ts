@@ -9,6 +9,7 @@ import {
 } from '../../src/providers/ocbox/provider.js'
 import {
   ADMISSION_MESSAGES,
+  hostedMemoryMib,
   requestedSpecFromConfig,
   requestedSpecFromFlags,
   SIZE_REFUSAL_MESSAGES,
@@ -1045,7 +1046,7 @@ describe('hosted create request and admission', () => {
   it('maps only explicit workspace fields to the five closed hosted names', () => {
     expect(requestedSpecFromConfig(DEFAULT_PROJECT_CONFIG)).toEqual({
       cpu: 1,
-      memory: 2147483648,
+      memory: 2048,
       image: 'fake-node-24',
       region: 'local',
       runtime: 'container',
@@ -1174,6 +1175,84 @@ describe('hosted create request and admission', () => {
       lifetimeSeconds: 3600,
     })
     expect(requestedSpecFromFlags({})).toEqual({})
+  })
+
+  it('sends the flags memory as whole MiB, the contract unit', () => {
+    // 4 GiB is 4096 MiB, and 512 MiB stays 512: the server reads the field as MiB.
+    expect(requestedSpecFromFlags({ memory: 4 * 2 ** 30 })).toEqual({ memory: 4096 })
+    expect(requestedSpecFromFlags({ memory: 512 * 2 ** 20 })).toEqual({ memory: 512 })
+  })
+
+  it('rounds a byte count up to the next whole MiB', () => {
+    // A whole MiB (and a GiB) is unchanged: only a byte count between two
+    // boundaries is rounded, always upward.
+    expect(hostedMemoryMib(2 ** 20)).toBe(1)
+    expect(hostedMemoryMib(4 * 2 ** 30)).toBe(4096)
+    expect(hostedMemoryMib(2 ** 20 + 1)).toBe(2)
+    expect(hostedMemoryMib(4096 * 2 ** 20 + 1)).toBe(4097)
+    expect(requestedSpecFromFlags({ memory: 2 ** 20 + 1 })).toEqual({ memory: 2 })
+  })
+
+  it('refuses a memory below 1 MiB instead of rounding it up', () => {
+    // 1 byte is not rounded to one MiB: that would ask for a megabyte more
+    // memory than the customer configured.
+    for (const bytes of [0, -1, 1, 2 ** 20 - 1])
+      expect(() => hostedMemoryMib(bytes)).toThrow(
+        `Requested memory must be at least 1 MiB (1048576 bytes); got ${bytes} bytes.`,
+      )
+    expect(() => requestedSpecFromFlags({ memory: 1 })).toThrow('at least 1 MiB')
+    expect(() =>
+      requestedSpecFromConfig(
+        DEFAULT_PROJECT_CONFIG.replace('memoryBytes = 2147483648', 'memoryBytes = 1023'),
+      ),
+    ).toThrow('at least 1 MiB')
+  })
+
+  it('sends the config memory as whole MiB, the contract unit', () => {
+    const gib = (amount: number) =>
+      DEFAULT_PROJECT_CONFIG.replace(
+        'memoryBytes = 2147483648',
+        `memoryBytes = ${amount * 2 ** 30}`,
+      )
+    expect(requestedSpecFromConfig(gib(4)).memory).toBe(4096)
+    expect(
+      requestedSpecFromConfig(
+        DEFAULT_PROJECT_CONFIG.replace(
+          'memoryBytes = 2147483648',
+          `memoryBytes = ${512 * 2 ** 20}`,
+        ),
+      ).memory,
+    ).toBe(512)
+    // The create body carries the MiB value as a string.
+    expect(
+      requestedSpecFromConfig(
+        DEFAULT_PROJECT_CONFIG.replace('memoryBytes = 2147483648', 'memoryBytes = 4294967296'),
+      ),
+    ).toMatchObject({ cpu: 1, memory: 4096 })
+  })
+
+  it('sends a 4 GiB box create the contract value "4096"', async () => {
+    let body: unknown
+    const route = routeFetch('happy')
+    const { api } = await seededApi((input, init) => {
+      if (String(input).endsWith('/sessions') && init?.method === 'POST')
+        body = JSON.parse(String(init.body))
+      return route(input, init)
+    })
+    const provider = new OcboxSandboxProvider({
+      api,
+      hostedProjectId: HOSTED_PROJECT,
+      requestedSpec: requestedSpecFromFlags({ memory: 4 * 2 ** 30 }),
+    })
+    await provider.create(
+      operationContext() as never,
+      {
+        projectId: LOCAL_IDS.project,
+        sessionId: LOCAL_IDS.session,
+        specification: testSpec(),
+      } as never,
+    )
+    expect(body).toEqual({ requestedSpec: { memory: '4096' } })
   })
 
   it('sends the size and lifetime the customer asked for', async () => {

@@ -4,9 +4,14 @@ import { parseProjectConfig } from '../../config/index.js'
 import type { RequestId } from '../../domain/ids.js'
 import { OcboxError, type OcboxErrorCode } from '../../errors/index.js'
 
-/** Hosted wire units: CPU cores and memory bytes; image is a reference string. */
+/**
+ * Hosted wire units: CPU cores and memory MiB, sent to the API as strings;
+ * image is a reference string. The CLI config and `--memory` flag take bytes,
+ * so both builders convert through `hostedMemoryMib`.
+ */
 export interface HostedRequestedSpec extends Record<string, unknown> {
   cpu?: number
+  /** Memory to request, in whole MiB, the contract's unit. */
   memory?: number
   image?: string
   region?: string
@@ -14,6 +19,40 @@ export interface HostedRequestedSpec extends Record<string, unknown> {
   /** Box size id from the sizes list, and the lifetime asked for it, in seconds. */
   sizeId?: string
   lifetimeSeconds?: number
+}
+
+const BYTES_PER_MIB = 1024 ** 2
+
+/**
+ * Converts a memory amount in bytes to the whole MiB the create contract
+ * takes. A whole-MiB boundary is sent as is; a byte count between two
+ * boundaries is rounded up, so a request never asks for less memory than
+ * configured. Anything below 1 MiB is refused instead of rounded, because
+ * rounding it up would silently request more memory than was asked for.
+ */
+export function hostedMemoryMib(bytes: number): number {
+  if (!Number.isSafeInteger(bytes) || bytes < BYTES_PER_MIB)
+    throw invalidMemoryError(
+      `Requested memory must be at least 1 MiB (${BYTES_PER_MIB} bytes); got ${bytes} bytes.`,
+    )
+  const mib = Math.ceil(bytes / BYTES_PER_MIB)
+  if (!Number.isSafeInteger(mib))
+    throw invalidMemoryError(
+      `Requested memory is too large to send as whole MiB; got ${bytes} bytes.`,
+    )
+  return mib
+}
+
+function invalidMemoryError(message: string): OcboxError {
+  return new OcboxError({
+    code: 'INVALID_SPEC',
+    message,
+    requestId: newRequestId(),
+    details: {
+      nextStep:
+        'Pass --memory with a byte count of at least 1048576, or set sandbox.resources.memoryBytes in opencloudbox.toml.',
+    },
+  })
 }
 
 export function requestedSpecFromConfig(source: string): HostedRequestedSpec {
@@ -29,7 +68,7 @@ export function requestedSpecFromConfig(source: string): HostedRequestedSpec {
       : { cpu: config.sandbox.resources.cpuMillicores / 1000 }),
     ...(raw.sandbox?.resources?.memoryBytes === undefined
       ? {}
-      : { memory: config.sandbox.resources.memoryBytes }),
+      : { memory: hostedMemoryMib(config.sandbox.resources.memoryBytes) }),
     ...(raw.sandbox?.image === undefined ? {} : { image: config.sandbox.image.reference }),
     ...(raw.provider?.region === undefined ? {} : { region: config.provider.region }),
     ...(raw.provider?.runtimeClass === undefined ? {} : { runtime: config.provider.runtimeClass }),
@@ -42,7 +81,10 @@ export function requestedSpecFromConfig(source: string): HostedRequestedSpec {
   }
 }
 
-/** The resource flags a customer passed on the command line, as hosted request fields. */
+/**
+ * The resource flags a customer passed on the command line, as hosted request
+ * fields. `--memory` is a byte count, so it is converted to the contract's MiB.
+ */
 export function requestedSpecFromFlags(flags: {
   readonly cpu?: number | undefined
   readonly memory?: number | undefined
@@ -54,7 +96,7 @@ export function requestedSpecFromFlags(flags: {
 }): HostedRequestedSpec {
   return {
     ...(flags.cpu === undefined ? {} : { cpu: flags.cpu }),
-    ...(flags.memory === undefined ? {} : { memory: flags.memory }),
+    ...(flags.memory === undefined ? {} : { memory: hostedMemoryMib(flags.memory) }),
     ...(flags.image === undefined ? {} : { image: flags.image }),
     ...(flags.region === undefined ? {} : { region: flags.region }),
     ...(flags.runtime === undefined ? {} : { runtime: flags.runtime }),
