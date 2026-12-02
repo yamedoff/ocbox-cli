@@ -2,7 +2,7 @@
 
 ## What it does
 
-AuthSessionService implements a browser authorization-code login with S256 PKCE. CliOAuthClient exchanges and rotates credentials against the configured authorization endpoints; HostedTokenManager coordinates credential generations across processes; AuthenticatedHttpClient attaches bearer material only to the configured API origin and deployment subpath. `GET /v1/me` answers `{actor: {userId, …}}`, and `actor.userId` is the subject used to scope local lifecycle state. `auth status` is local by default and makes no network call; with `--verify` it asks `/v1/me` and uses the actor's live expiry when the server names one.
+AuthSessionService implements a browser authorization-code login with S256 PKCE. CliOAuthClient exchanges and rotates credentials against the configured authorization endpoints; HostedTokenManager coordinates credential generations across processes; AuthenticatedHttpClient attaches bearer material only to the configured API origin and deployment subpath. `GET /v1/me` answers `{actor: {userId, …}}`, and `actor.userId` is the subject used to scope local lifecycle state. With `--verify`, `auth status` asks `/v1/me` and prefers the actor's expiry when the response parses; otherwise it keeps the stored expiry.
 
 ## Inside
 
@@ -11,7 +11,7 @@ AuthSessionService implements a browser authorization-code login with S256 PKCE.
 - **Protocol endpoints** (`src/auth/config.ts`, `src/auth/runtime.ts`, `src/auth/oauth-client.ts`): issuer normalization, endpoint derivation and the OAuth token/revoke posts.
 - **Credentials and generations** (`src/auth/token-manager.ts`, `src/credentials/`): protected storage, binding checks and rotation under the gate.
 - **Authenticated transport** (`src/auth/authenticated-client.ts`, `src/auth/hosted-client.ts`): origin/subpath binding, the single 401 replay, timeout and response bounds.
-- **Identity and local status** (`src/auth/identity.ts`, `src/cli/fast-auth-status.ts`): `/v1/me`, subject scoping and the fast local `auth status`.
+- **Identity and local status** (`src/auth/identity.ts`, `src/cli/fast-auth-status.ts`): `/v1/me`, subject scoping and the fast local `auth status`. The handwritten `getMe` requests `/v1/me`; the pinned generated client still names the retired `/v1/auth/me`, so identity reads use the handwritten route.
 
 Login generates a code verifier and state, binds `127.0.0.1` on an OS-chosen port at `/callback`, opens (or prints) the browser authorization page, and accepts exactly one matching callback before exchanging the code. The listener rejects a wrong method, path or Host header (DNS rebinding), duplicated security parameters, an ambiguous `code`+`error` callback and a wrong state; it answers the browser with a small HTML page and closes on every completion path, including the five-minute login deadline.
 
@@ -25,7 +25,7 @@ The credential store holds the token pair (access token, optional refresh token,
 
 ## States
 
-Signed out → browser authorization pending → validated credential generation → rotated generation or signed out. Status checks both stores without a network call; with `--verify` it also asks `/v1/me` for the live expiry and keeps the stored facts when that call is unavailable. Logout revokes the refresh token and the access token as two best-effort calls and still clears local material if either fails; a local cleanup failure remains an error. A plain local login, or no login at all, is answered by the fast entry without loading oclif; every other state (including `--verify`, an expired token or an unrecognised flag) runs the real command.
+Signed out → browser authorization pending → validated credential generation → rotated generation or signed out. Status checks both stores without a network call, except that an expired access token with a stored refresh token is rotated and committed first (one token request). With `--verify` it also asks `/v1/me` for the live expiry and keeps the stored facts when that call is unavailable or its body does not parse. Logout revokes the refresh token and the access token as two best-effort calls and still clears local material if either fails; a local cleanup failure remains an error. A plain local login, or no login at all, is answered by the fast entry without loading oclif; every other state (including `--verify`, an expired token or an unrecognised flag) runs the real command.
 
 ## Limits and config
 
@@ -41,6 +41,6 @@ Sign-in errors map closed public server reasons to static text and retain a well
 
 ## Code evidence
 
-Browser login/commit/status/logout: `src/auth/service.ts:163–505`. Loopback listener: `src/auth/loopback.ts:99–311`. Endpoint derivation and validation: `src/auth/config.ts:73–259`, `src/auth/runtime.ts:86–119`. Protocol client: `src/auth/oauth-client.ts:281–420`. Credential generations and origin binding: `src/auth/token-manager.ts:322–413`, `src/auth/authenticated-client.ts:230–330`. Local status fast path: `src/cli/fast-auth-status.ts:303–392`. Failure journal: `src/auth/diagnostics.ts:18–54`.
+Browser login/commit/status/logout: `src/auth/service.ts:163–505`. Loopback listener: `src/auth/loopback.ts:99–311`. Endpoint derivation and validation: `src/auth/config.ts:73–259`, `src/auth/runtime.ts:86–119`. Protocol client: `src/auth/oauth-client.ts:281–420`. Credential generations and origin binding: `src/auth/token-manager.ts:322–413`, `src/auth/authenticated-client.ts:230–330`. Local status fast path: `src/cli/fast-auth-status.ts:303–392` (`localAuthStatus` and `runFastAuthStatus`). Failure journal: `src/auth/diagnostics.ts:18–54`.
 
-Verified against yamedoff/ocbox-cli @ cc1dace17f122022f48ff912edbbc2ae5e8305ab
+Verified against yamedoff/ocbox-cli @ c7f63865632e4dfb651d6dd5125b5bb5d33b6806

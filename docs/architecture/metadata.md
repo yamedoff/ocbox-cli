@@ -2,14 +2,14 @@
 
 ## What it does
 
-Project, environment, Session, execution, operation, size and GPU commands use the public metadata client without requiring a selected Sandbox. `ocbox init` performs local configuration onboarding and may list or create a hosted project; provider diagnostics and configuration/spec validation are other entry points. Snapshot commands use the same client for routes the vendored contract predates. Other provider operations remain capability-gated.
+Project, environment, Session, execution, operation, size and GPU commands use the public metadata client without requiring a selected Sandbox. `ocbox init` performs local configuration onboarding and may list or create a hosted project; provider diagnostics and configuration/spec validation are other entry points. Snapshot commands use the same client for Session snapshot routes the vendored contract does not publish. Other provider operations remain capability-gated.
 
 ## Inside
 
 - **Metadata dispatch** (`src/metadata/`): the issuer-bound client, the strict per-action schemas, pagination and idempotency, plus the shared command base.
 - **Commands** (`src/commands/project/`, `src/commands/environment/`, `src/commands/sizes.ts`, `src/commands/gpu/`, `src/commands/session/`, `src/commands/execution/`, `src/commands/logs.ts`, `src/commands/operation/`, `src/commands/snapshot/`): flag parsing and output for the hosted reads and CRUD actions.
-- **Hosted readers** (`src/hosted/`, `src/api/client/client.ts`): strict-shape readers and the handwritten client routes the pinned generated client predates.
-- **Hidden features** (`src/hosted/unavailable.ts`): the local refusal for routes the service does not serve yet.
+- **Hosted readers** (`src/hosted/`, `src/api/client/client.ts`): strict-shape readers and the handwritten client routes the vendored contract does not publish (`/v1/me`, Session snapshots); sizes, the GPU check and project session listing use the same boundary for the shared transport and failure mapping.
+- **Hidden features** (`src/hosted/unavailable.ts`): the local refusal for commands the CLI does not send yet.
 
 `createMetadataClient` builds an issuer-bound authenticated client. `dispatchMetadataAction` covers project list/create/get/update/delete and environment list/create/get/update; generated-client response shapes are checked again at the metadata boundary, and server request ids and replay facts are retained safely. `runMetadataAction` turns an unexpected transport or parse failure into `INTERNAL` (or `OPERATION_CANCELLED` when the signal aborted) so raw response bytes never reach the caller.
 
@@ -17,7 +17,7 @@ Command classes parse identifiers, names, pagination and idempotency flags befor
 
 `ocbox init` writes the starter `opencloudbox.toml` exclusively with mode 0600 or validates and completes an existing file. With `--provider ocbox` (the default after login) it lists hosted projects page by page looking for one named like the folder, aborts on a repeated cursor, and creates the project (201) when none matches; the project id is written to the file. The fake provider keeps its placeholders for offline validation.
 
-Read-only inspection commands share one shape: `sizes`, `gpu check`, `session list`, `session get`, `execution get`, `logs`, `operation get`, `operation cancel` and the four snapshot commands all resolve through `parseHostedResponse` and print one line or envelope. `ocbox gpu check` exits 1 when the answer is "not possible", so a script can gate on it. `ocbox session list` prints the account-wide list when `--project-id` is omitted and prints the follow-up command for a `nextCursor`. The hidden `preview create`, `wallet get` and `usage list` commands refuse locally with `CAPABILITY_UNSUPPORTED` because the hosted service does not serve those routes.
+Read-only inspection commands share one shape: `sizes`, `gpu check`, `session list`, `session get`, `execution get`, `logs`, `operation get`, `operation cancel` and the four snapshot commands all resolve through `parseHostedResponse` and print one line or envelope. `ocbox gpu check` exits 1 when the answer is "not possible", so a script can gate on it. `ocbox session list` prints the account-wide list when `--project-id` is omitted, the project page otherwise, and prints the follow-up command for a `nextCursor`. `ocbox sizes` lists cpu, memory, disk, maximum lifetime and hourly price; `ocbox gpu check` asks before anything is created; `ocbox project delete` needs confirmation and returns a durable Operation. The hidden `preview create`, `wallet get` and `usage list` commands refuse locally with `CAPABILITY_UNSUPPORTED` because the CLI does not send those requests.
 
 ## Data it keeps
 
@@ -39,4 +39,4 @@ Invalid identifiers, bad response shape, authentication/ownership failure, capab
 
 CRUD dispatch and strict schemas: `src/metadata/client.ts:103–260`. Command base and flags: `src/metadata/command.ts:64–108`. Onboarding: `src/cli/runtime.ts:315–445`. Hosted reads: `src/hosted/session.ts:51–114`, `src/hosted/execution.ts:77–169`, `src/hosted/operation.ts:14–62`, `src/hosted/gpu.ts:54–93`, `src/metadata/sizes.ts:26–75`, `src/commands/snapshot/index.ts:158–319`. Hidden-feature refusal: `src/hosted/unavailable.ts:10–16`.
 
-Verified against yamedoff/ocbox-cli @ cc1dace17f122022f48ff912edbbc2ae5e8305ab
+Verified against yamedoff/ocbox-cli @ c7f63865632e4dfb651d6dd5125b5bb5d33b6806

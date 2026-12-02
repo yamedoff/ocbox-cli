@@ -2,7 +2,7 @@
 
 ## What it does
 
-The CLI is an application on the developer's machine. It signs in to OpenCloudBox, keeps a local project/Session selection, pushes source and runs commands in a hosted box, and can install owned coding-agent hooks that route a shell command into the box. It contains client orchestration, not the service implementation. Its only network dependency for product work is the public OpenCloudBox API at the base URL it ships; it also reads its own npm release for updates.
+The CLI is an application on the developer's machine. It signs in to OpenCloudBox, keeps a local project/Session selection, pushes source and runs commands in a hosted box, and can install owned coding-agent hooks that route a shell command into the box. It contains client orchestration, not the service implementation. Its only network dependency for product work is the public OpenCloudBox API at the base URL it ships; `ocbox update` also reads the public release channel (a release API and asset host, a local directory, or a mirror) and the npm CLI installs the verified tarball.
 
 ## Installing and updating the CLI
 
@@ -12,7 +12,7 @@ The CLI is an application on the developer's machine. It signs in to OpenCloudBo
 
 ## Entry and startup
 
-`src/index.ts` is the process entry for both binary names. It answers a bare invocation, `--help`, `--version` and the plain `auth status` from local files without loading @oclif/core, zod or the API client; everything else falls through to oclif, which owns flag parsing, help and exit codes. Every other invocation also starts one bounded `GET /v1/meta` (500 ms) beside the command to learn the minimum supported CLI version; only a well-formed answer naming an older CLI prints one stderr line, and help, `--version` and `OCBOX_DISABLE_VERSION_GATE=1` skip it. `OCBOX_TRACE=1` prints one timing line per startup phase and API request without printing URLs or tokens.
+`src/index.ts` is the process entry for both binary names. It answers a bare invocation, `--help`, `--version` and the plain `auth status` from local files without loading @oclif/core, zod or the API client; everything else falls through to oclif, which owns flag parsing, help and exit codes. Every other invocation also starts one bounded `GET /v1/meta` (500 ms) beside the command to learn the minimum supported CLI version; a successful answer is cached for six hours, a definite 4xx refusal for one. Only a well-formed answer naming an older CLI prints one stderr line, and help, `--version` and `OCBOX_DISABLE_VERSION_GATE=1` skip it. `OCBOX_TRACE=1` prints one timing line per startup phase and API request without printing URLs or tokens.
 
 ## Inside
 
@@ -35,7 +35,7 @@ One active application building (`cli`, `src/`) with fourteen areas. The old Loc
 
 The command runtime builds a LifecycleService, an authenticated client and the selected provider. The registry wires the hosted ocbox provider and a fake provider used for local validation. Provider interfaces describe capabilities; having a method in an interface does not prove the service serves it. The hosted provider advertises streaming, cancellable execution, no memory pause and one Sandbox per Session, so `ocbox pause` refuses before sending anything.
 
-The CLI is a client, not a server: it registers no HTTP routes. Its request surface is the public OpenCloudBox API, reached through a generated client built from the vendored `openapi/openapi.yaml` plus a small handwritten boundary for routes the pinned generated client predates (sizes, `/v1/me`, the GPU check, project sessions, snapshots). Every request goes through one authenticated transport that attaches the bearer only to the configured API origin and deployment subpath, never follows redirects, and maps failures to the typed error catalogue.
+The CLI is a client, not a server: it registers no HTTP routes. Its request surface is the public OpenCloudBox API, reached through a generated client built from the vendored `openapi/openapi.yaml` plus a small handwritten boundary for `/v1/me` and the Session snapshot routes, which the vendored contract does not publish (the pinned generated client still names the retired `/v1/auth/me`); sizes, the GPU check and project session listing travel through the same boundary for the shared transport and failure mapping. Every request goes through one authenticated transport that attaches the bearer only to the configured API origin and deployment subpath, never follows redirects, and maps failures to the typed error catalogue.
 
 ## Warm session cache
 
@@ -47,7 +47,7 @@ Project configuration is separate from machine metadata, protected OAuth credent
 
 ## States
 
-Login establishes an issuer/client/audience-bound credential generation. A selected local Session is reconciled with the hosted Session before execution. Hosted execution uses the API directly; only the fake provider uses the local helper. Explicit shell mode rejects a known non-Linux OS and defers unknown effective OS compatibility to the remote executor. Upload and execution are asynchronous: requests return handles, and bounded observations converge to a result. An unknown outcome remains recoverable rather than being labelled successful.
+Login establishes an issuer- and client-bound credential generation. A selected local Session is reconciled with the hosted Session before execution. Hosted execution uses the API directly; only the fake provider uses the local helper. Explicit shell mode rejects a known non-Linux OS and defers unknown effective OS compatibility to the remote executor. Upload and execution are asynchronous: requests return handles, and bounded observations converge to a result. An unknown outcome remains recoverable rather than being labelled successful.
 
 ## Limits and config
 
@@ -55,7 +55,7 @@ The vendored OpenAPI file and generated client define the server contract; prove
 
 ## When it fails
 
-Invalid configuration, unsupported capabilities, stale credentials, an absent Session and incomplete remote work have distinct typed errors. General command envelopes are redacted. Exec separately streams command bytes, or base64 in JSON/JSONL, and includes only curated error details. A hidden command for a feature the service does not serve yet (`preview create`, `wallet get`, `usage list`) refuses locally with `CAPABILITY_UNSUPPORTED` and sends nothing. The public repo explains what its client sends and observes; the service implementation is not described here.
+Invalid configuration, unsupported capabilities, stale credentials, an absent Session and incomplete remote work have distinct typed errors. General command envelopes are redacted. Exec separately streams command bytes, or base64 in JSON/JSONL, and includes only curated error details. The hidden `preview create`, `wallet get` and `usage list` commands refuse locally with `CAPABILITY_UNSUPPORTED` and send nothing. The public repo explains what its client sends and observes; the service implementation is not described here.
 
 Opaque source upload and download endpoints are an outside building: their capability URLs prove a direct PUT/GET path, without identifying infrastructure.
 
@@ -63,10 +63,10 @@ Opaque source upload and download endpoints are an outside building: their capab
 
 ## Read and play
 
-Start with Sign in from the CLI, Start a box from the CLI, Push local files to the box and Run a command from the CLI. Public API connection IDs bridge these client stories to server journeys. This guide describes source behavior at the commit below; it is not a live product acceptance report.
+Start with Sign in from the CLI, Start a box from the CLI, List box sizes and check a GPU request, Push local files to the box and Run a command from the CLI. `ocbox exec` may also answer from the warm session daemon (the warm session story). Public API connection IDs bridge these client stories to server journeys. This guide describes source behavior at the commit below; it is not a live product acceptance report.
 
 ## Code evidence
 
-Entry and startup: `src/index.ts:1–156`, `src/cli/fast-help.ts:243–346`, `src/cli/fast-auth-status.ts:303–392`, `src/version/startup.ts:62–71`, `src/version/gate.ts:71–124,194–251`, `src/cli/trace.ts:230–274`. Composition: `src/cli/runtime.ts:172–301`, `src/commands/exec.ts:169–218`. Update: `src/release/update.ts:52–123`, `src/release/release.ts:86–213`, `src/release/install.ts:153–176`. Warm session cache: `src/warm/client.ts:105–325`, `src/warm/daemon.ts:93–434`. Client boundary: `src/api/client/client.ts:98–439`, `src/auth/authenticated-client.ts:230–288`, `src/api/client/errors.ts:258–425`.
+Entry and startup: `src/index.ts:1–155`, `src/cli/fast-help.ts:243–346`, `src/cli/rootHelpFromDisk:316–340`, `src/cli/fast-auth-status.ts:303–392 (localAuthStatus and runFastAuthStatus)`, `src/version/startup.ts:62–71`, `src/version/gate.ts:71–124,194–251`, `src/cli/trace.ts:230–274`. Composition: `src/cli/runtime.ts:172–301`, `src/commands/exec.ts:169–218`. Update: `src/release/update.ts:52–123`, `src/release/release.ts:86–213`, `src/release/install.ts:153–176`. Warm session cache: `src/warm/client.ts:105–325`, `src/warm/daemon.ts:93–434`. Client boundary: `src/api/client/client.ts:98–439`, `src/auth/authenticated-client.ts:230–288`, `src/api/client/errors.ts:258–425`.
 
-Verified against yamedoff/ocbox-cli @ cc1dace17f122022f48ff912edbbc2ae5e8305ab
+Verified against yamedoff/ocbox-cli @ c7f63865632e4dfb651d6dd5125b5bb5d33b6806

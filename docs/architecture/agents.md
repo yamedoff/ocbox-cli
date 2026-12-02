@@ -16,15 +16,15 @@ The hook reads and validates its input, applies routing and guard rules, invokes
 Owned fragment manifests, backups, original content hashes and selected configuration-layer paths. Agent settings remain the user's files. Tokens are read through the CLI credential boundary, not stored in hook configuration.
 
 ## States
-Detected → source files read → planned → applied and owned; failure → rollback. Codex does not repeat the file-hash check between planning and apply. Doctor reports drift, capability and trust findings and writes nothing. Removal deletes only ownership-proven fragments; ambiguity is reported instead of overwriting unrelated settings.
+Detected → source files read → planned → applied and owned; failure → rollback. Codex re-reads every target before apply and refuses the whole plan when a file changed since planning. Doctor reports drift, capability and trust findings and writes nothing. Removal deletes only ownership-proven fragments; ambiguity is reported instead of overwriting unrelated settings.
 
 ## Limits and config
 Both adapters configure a 600-second hook deadline, a 30-second decision margin and a 570,000 ms remote exec timeout. Version pins and the offline capability matrices live in each adapter's `version.ts` and `capabilities.ts`. These are repository contracts; this guide does not claim a live installed-agent acceptance run.
 
 ## When it fails
-Unsupported versions, untrusted project configuration, managed hook locks, overlapping rules, file drift and missing ownership evidence stop the relevant write or route. `applyCodexChangePlan` writes a previously computed plan and rolls back completed writes after a later failure; it does not re-read target fingerprints immediately before apply, so a change made after planning can be overwritten. A hook timeout or cancellation is distinct from the remote command's exit code. Claude Code doctor exits 1 when a check fails; Codex doctor throws when any check has status fail.
+Unsupported versions, untrusted project configuration, managed hook locks, overlapping rules, file drift and missing ownership evidence stop the relevant write or route. `applyCodexChangePlan` writes a previously computed plan, re-reads every target and refuses the whole plan with `CODEX_APPLY_CONFLICT` when a file changed since planning, and rolls back completed writes after a later failure. A hook timeout or cancellation is distinct from the remote command's exit code. Claude Code doctor exits 1 when a check fails; Codex doctor throws when any check has status fail.
 
 ## Code evidence
 Claude policy/setup/doctor/remove: `src/agents/claude-code/planner.ts:272–885`, `src/agents/claude-code/merge.ts:120–412`. Codex planning/apply/doctor: `src/agents/codex/planner.ts:452–814,1227–1571`, `src/commands/agent/setup.ts:47–181`. Routing: `src/agents/claude-code/hook.ts:115–151`, `src/agents/codex/hook-helper.ts:80–149`, `src/agents/codex/hook.ts:66–155`; command boundaries: `src/commands/agent/hook.ts:174–306`. Timeout and version constants: `src/agents/claude-code/timeouts.ts:32–73`, `src/agents/claude-code/version.ts:94–135`, `src/agents/codex/timeouts.ts:33–92`, `src/agents/codex/version.ts:136–203`.
 
-Verified against yamedoff/ocbox-cli @ cc1dace17f122022f48ff912edbbc2ae5e8305ab
+Verified against yamedoff/ocbox-cli @ c7f63865632e4dfb651d6dd5125b5bb5d33b6806

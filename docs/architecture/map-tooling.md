@@ -9,10 +9,10 @@ The engine checks stable ids, references, areas, method anchors, journeys, failu
 `check` anchors every `symbol` to its definition and fails when a range starts elsewhere or stops before the unit ends; `check --fix` rewrites only those ranges. Coverage rules warn on buildings with too little code, files over 200 lines with no entry, served operations or connections no journey uses, journey steps without code, thin stories, long units without a rationale, and buildings without a guide.
 
 ## Data it keeps
-map.json, dependency declarations and Markdown guides live beside the code. Notion owns its database copy and human Note/Owner/Health/position fields. Changes to synced fields originate in the repo; the Worker writes them by stable key.
+map.json, dependency declarations and Markdown guides live beside the code. Notion owns its database copy and human Note/Owner/Health/position fields. Changes to synced fields originate in the repo; the map sync writes them by stable key.
 
 ## States
-Author from code → check and dependency tests → reviewed public diff → tracked PR preview → merge to the configured sync branch → Worker applies the map and guides. A declaration error fails the check; an unclassified import is a coverage warning that must be fixed or explained.
+Author from code → check and dependency tests → reviewed public diff → tracked PR preview → merge to the configured sync branch → the map sync applies the map and guides. A declaration error fails the check; an unclassified import is a coverage warning that must be fixed or explained.
 
 ## Limits and config
 The public repo declares only its local libraries (`@oclif/core`, `zod`, `smol-toml`, `ignore`) and public operation ids. It has no private vendor configuration. The checked-in engine and dependency tests define this repository's validation behavior. Public operation ids are the integration boundary used to join client calls with server journeys.
@@ -23,4 +23,4 @@ Wrong line anchors, broken references and undeclared renames fail validation. Ne
 ## Code evidence
 Local validation/base selection: `tools/map/cli.mjs:44–112`. Definition anchors, depth warnings, coverage and dependency ownership: `tools/map/mapcore.mjs:370–400,408–722,814–891`. Regression checks: `tools/map/dependencies.test.mjs` (10 tests).
 
-Verified against yamedoff/ocbox-cli @ cc1dace17f122022f48ff912edbbc2ae5e8305ab
+Verified against yamedoff/ocbox-cli @ c7f63865632e4dfb651d6dd5125b5bb5d33b6806

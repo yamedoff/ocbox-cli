@@ -21,7 +21,7 @@ One resolver serves every Session-taking command (`status`, `pause`, `stop`, `de
 
 Execution validates the target before dispatch: the Session must be active, have one running primary Sandbox bound to it, and the provider must advertise streaming and cancellation; an explicit timeout must fit the provider limit (3,600,000 ms). `--shell` rejects a known non-Linux effective OS, while an unobserved effective specification is left to the remote executor. The hosted provider submits `createExecution` under an idempotency key with the command string (argv shell-quoted, shell mode sent directly) and a timeout rounded up to whole seconds within 1–3600; `--cwd` and `--env` are refused with `CAPABILITY_UNSUPPORTED` before dispatch because the hosted route cannot carry them. Adapter-owned recursion markers are tolerated but not transmitted.
 
-`collectExecutionEvents` polls event pages (100 per page) with a cursor, orders by sequence, drops duplicates and resets a stale cursor instead of failing; after more than three consecutive retryable page failures it falls back to Execution/result polling. Its deadline is the requested timeout, else the provider maximum, else 5 minutes, plus 30 s of grace, so a long command is not cut off while it is still running.
+`collectExecutionEvents` polls event pages (100 per page) with a cursor, orders by sequence, drops duplicates and resets a stale cursor instead of failing; after more than three consecutive retryable failures since the last good page it falls back to Execution/result polling. Its deadline is the requested timeout, else the provider maximum, else 5 minutes, plus 30 s of grace, so a long command is not cut off while it is still running.
 
 ## Data it keeps
 
@@ -33,7 +33,7 @@ Local create/mutation intent → dispatched → observed terminal result → rec
 
 ## Limits and config
 
-Operation wait defaults to 5 minutes with the 125 ms→1 s healthy cadence. Event collection defaults to a 5-minute wait, 250 ms polling and pages of 100, and falls back after more than three consecutive retryable page failures. Execution keeps the first 64 KiB per stream in human and JSON modes (up to 1 MiB per stream allowed). The hosted provider advertises `maxExecutionMilliseconds` 3,600,000 and one Sandbox per Session, and `supportsMemoryPause=false`.
+Operation wait defaults to 5 minutes with the 125 ms→1 s healthy cadence. Event collection defaults to a 5-minute wait, 250 ms polling and pages of 100, and falls back after more than three consecutive retryable failures since the last good page. Execution keeps the first 64 KiB per stream in human and JSON modes (up to 1 MiB per stream allowed). The hosted provider advertises `maxExecutionMilliseconds` 3,600,000 and one Sandbox per Session, and `supportsMemoryPause=false`.
 
 ## When it fails
 
@@ -45,4 +45,4 @@ Execution failures after an accepted start carry the same safe typed code/messag
 
 Selection and transitions: `src/lifecycle/service.ts:113–168` (start), `280–303` (use and adoption), `384–401` (status), `531–539` (list), `676–807` (run mutation), `886–960` (failure record and server check), `1022–1113` (the one resolver and box lookup). Size/lifetime pre-check and refusal classification: `src/commands/start.ts:28–82`, `src/providers/ocbox/requested-spec.ts:85–99,156–173`. Hosted lifecycle/exec: `src/providers/ocbox/provider.ts:875–893,930–1085` (create), `1087–1140` (get/list), `1140–1470` (mutations), `1610–1688` (cancel wait), `1690–1831` (execute); create evidence `768–800`; bounded pre-wait `1259–1291`. Output collection: `src/providers/ocbox/executions.ts:104–483`. Execution flow and exit policy: `src/execution/command-runner.ts:159–304`, `src/execution/exit-policy.ts:50–63`, `src/execution/service.ts:58–104`.
 
-Verified against yamedoff/ocbox-cli @ cc1dace17f122022f48ff912edbbc2ae5e8305ab
+Verified against yamedoff/ocbox-cli @ c7f63865632e4dfb651d6dd5125b5bb5d33b6806
