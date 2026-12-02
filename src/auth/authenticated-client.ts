@@ -27,21 +27,33 @@ const NEVER_SENT_CODES = new Set([
   'UND_ERR_CONNECT_TIMEOUT',
 ])
 /**
- * Never-sent failures that cannot heal inside a retry budget: a refused port,
- * a negative DNS answer, or a missing route repeats identically on the next
- * attempt milliseconds later. Retrying them only spends the caller's time, so
- * they fail on the first attempt with the same typed error. EAI_AGAIN and
- * UND_ERR_CONNECT_TIMEOUT stay retryable: both can clear on a fresh attempt.
+ * Never-sent failures that cannot heal inside a retry budget: a refused port
+ * or a negative DNS answer repeats identically on the next attempt
+ * milliseconds later, so they fail on the first attempt with the same typed
+ * error. EAI_AGAIN, UND_ERR_CONNECT_TIMEOUT, EHOSTUNREACH and ENETUNREACH
+ * stay retryable: all four can clear on a fresh attempt — a route (VPN,
+ * network change) can come back within the retry window.
  */
-const DETERMINISTIC_CONNECT_FAILURES = new Set([
-  'ECONNREFUSED',
-  'EHOSTUNREACH',
-  'ENETUNREACH',
-  'ENOTFOUND',
-])
+const DETERMINISTIC_CONNECT_FAILURES = new Set(['ECONNREFUSED', 'ENOTFOUND'])
 /** One sentence telling the caller what to do with an unreachable service. */
 const UNREACHABLE_NEXT_STEP =
   'Check the network connection and the configured API URL, then retry the command.'
+
+/** `10000` → `'10 s'`, `5` → `'0.005 s'`: the budget as the caller set it. */
+function secondsOf(milliseconds: number): string {
+  return String(milliseconds / 1_000)
+}
+
+/**
+ * undici's connect deadline (`connectTimeout`, default 10e3 ms) raises
+ * `UND_ERR_CONNECT_TIMEOUT` once the socket budget runs out. The API request
+ * deadline is the same 10 s, so a blackholed host can surface either error
+ * first. Reporting both as `PROVIDER_TIMEOUT` for the same budget keeps the
+ * outcome deterministic instead of a race between two error shapes.
+ */
+function isConnectDeadline(error: unknown): boolean {
+  return transportCodeOf(error) === 'UND_ERR_CONNECT_TIMEOUT'
+}
 
 export interface AuthenticatedRequest {
   readonly method: string
@@ -362,8 +374,11 @@ export class AuthenticatedHttpClient {
         // A timeout may have reached the server and already cost the caller its
         // whole wait, so it is never retried. A request that may have been sent
         // is retried only when replaying it cannot run it twice. A connection
-        // failure that repeats identically (refused, negative DNS, no route)
-        // is not retried at all: waiting cannot change its answer.
+        // failure that repeats identically (refused, negative DNS) is not
+        // retried at all: waiting cannot change its answer. The connect
+        // deadline is retryable like any never-sent failure, and when it ends
+        // the attempts it is reported as the request deadline it shares its
+        // value with, so a blackholed host has one deterministic outcome.
         const code = transportCodeOf(error)
         const blocked = isLocallyBlockedTarget(error)
         const deterministic = blocked || (code !== null && DETERMINISTIC_CONNECT_FAILURES.has(code))
@@ -375,6 +390,7 @@ export class AuthenticatedHttpClient {
           !safe ||
           deterministic
         ) {
+          if (isConnectDeadline(error)) throw this.#deadlineError()
           throw this.#transportError(timeout, code ?? (blocked ? 'bad port' : null), attempt + 1)
         }
       } finally {
@@ -384,15 +400,20 @@ export class AuthenticatedHttpClient {
     }
   }
 
+  /** Names the request budget only: no host, URL, or credential material. */
+  #deadlineError(): OcboxError {
+    return new OcboxError({
+      code: 'PROVIDER_TIMEOUT',
+      message: `The hosted service did not respond within ${secondsOf(
+        this.#options.timeoutMilliseconds,
+      )} s`,
+      requestId: newRequestId(),
+      details: { nextStep: UNREACHABLE_NEXT_STEP },
+    })
+  }
+
   #transportError(timeout: TimeoutSignal, code: string | null = null, attempts = 1): OcboxError {
-    if (timeout.didTimeout()) {
-      return new OcboxError({
-        code: 'PROVIDER_TIMEOUT',
-        message: 'The hosted service did not respond in time',
-        requestId: newRequestId(),
-        details: { nextStep: UNREACHABLE_NEXT_STEP },
-      })
-    }
+    if (timeout.didTimeout()) return this.#deadlineError()
     if (timeout.didCancel()) {
       return new OcboxError({
         code: 'OPERATION_CANCELLED',

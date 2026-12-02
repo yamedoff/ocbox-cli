@@ -1,5 +1,8 @@
-import { describe, expect, it, vi } from 'vitest'
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  DEFAULT_API_RESPONSE_BODY_TIMEOUT_MILLISECONDS,
   DEFAULT_API_TIMEOUT_MILLISECONDS,
   protocolEndpointsFromIssuer,
 } from '../../src/auth/config.js'
@@ -43,6 +46,35 @@ function jsonResponse(body: unknown, status = 200, requestId = 'req_1'): Respons
     headers: { 'x-request-id': requestId },
     status,
   })
+}
+
+const openServers = new Set<() => Promise<void>>()
+
+afterEach(async () => {
+  await Promise.all([...openServers].map((close) => close()))
+  openServers.clear()
+})
+
+/** One loopback server whose every answer runs `handle`, closed after each test. */
+async function localApi(
+  handle: (request: IncomingMessage, response: ServerResponse) => void,
+): Promise<{
+  readonly origin: string
+  readonly close: () => Promise<void>
+}> {
+  const server = createServer(handle)
+  const closed = new Promise<void>((resolve) => {
+    server.on('close', resolve)
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const close = async (): Promise<void> => {
+    server.closeAllConnections()
+    server.close()
+    await closed
+    openServers.delete(close)
+  }
+  openServers.add(close)
+  return { close, origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}` }
 }
 
 describe('hosted API client adapter', () => {
@@ -322,7 +354,94 @@ describe('hosted API client adapter', () => {
     }
   })
 
-  it('bounds and times out generated-client response-body reads', async () => {
+  it('reads a slow but flowing body that outlasts the request deadline', async () => {
+    // The reviewer's scenario, shrunk to milliseconds: headers arrive at once,
+    // then the body trickles in one chunk every 40 ms, so the whole answer
+    // takes ~400 ms, forty times the 10 ms request deadline. The request
+    // deadline must only cover headers; the read must not inherit it.
+    const harness = await seeded()
+    const chunks = ['{"data":[', '1,2,3,', '4,5,6,', '7,8,9', ']}']
+    let chunksSent = 0
+    const server = await localApi((_request, response) => {
+      response.writeHead(200, { 'content-type': 'application/json' })
+      // Headers are released with the first chunk; only the body trickles.
+      response.write(chunks[0] as string)
+      response.flushHeaders()
+      chunksSent = 1
+      let index = 1
+      const tick = (): void => {
+        if (index === chunks.length) {
+          response.end()
+          return
+        }
+        response.write(chunks[index] as string)
+        index += 1
+        chunksSent = index
+        setTimeout(tick, 40)
+      }
+      setTimeout(tick, 40)
+    })
+    const client = createAuthenticatedTransport(harness.tokens, {
+      apiOrigin: server.origin,
+      fetch: fetch,
+      timeoutMilliseconds: 10,
+    })
+    const started = performance.now()
+    const response = await client.fetch(`${server.origin}/v1/projects`)
+    expect(response.status).toBe(200)
+    const text = await response.text()
+    expect(text).toBe('{"data":[1,2,3,4,5,6,7,8,9]}')
+    expect(chunksSent).toBe(chunks.length)
+    // The body demonstrably took far longer than the request deadline.
+    expect(performance.now() - started).toBeGreaterThan(150)
+  })
+
+  it('times out a body that stalls completely after quick headers, on the 30 s budget', async () => {
+    vi.useFakeTimers()
+    try {
+      const harness = await seeded()
+      const server = await localApi((_request, response) => {
+        response.writeHead(200, { 'content-type': 'application/json' })
+        response.flushHeaders()
+        // The body never arrives: neither a chunk nor EOF.
+      })
+      // Real socket I/O, fake deadlines: a real 30 s wait would only prove the
+      // same timer, and the next test measures the budget for real.
+      const client = createAuthenticatedTransport(harness.tokens, {
+        apiOrigin: server.origin,
+        fetch: fetch,
+        timeoutMilliseconds: 10,
+      })
+      const response = await client.fetch(`${server.origin}/v1/projects`)
+      expect(response.status).toBe(200)
+      const read = response.text().then(
+        (text) => ({ text }),
+        (error: unknown) => ({ error }),
+      )
+      // The read starts at the headers and gets the full 30 s body budget.
+      await vi.advanceTimersByTimeAsync(DEFAULT_API_RESPONSE_BODY_TIMEOUT_MILLISECONDS - 1)
+      let settled = false
+      void read.then(() => {
+        settled = true
+      })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(settled).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      const result = await read
+      expect(result).toMatchObject({
+        error: {
+          code: 'PROVIDER_TIMEOUT',
+          message: `The hosted service response body did not complete within ${
+            DEFAULT_API_RESPONSE_BODY_TIMEOUT_MILLISECONDS / 1_000
+          } s`,
+        },
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('bounds a generated-client response body at the configured byte ceiling', async () => {
     const oversizedHarness = await seeded()
     const oversized = createHostedApiClient({
       fetch: () => Promise.resolve(jsonResponse({ data: 'x'.repeat(128) })),
@@ -331,23 +450,66 @@ describe('hosted API client adapter', () => {
       tokens: oversizedHarness.tokens,
     })
     await expect(oversized.listProjects()).rejects.toMatchObject({ code: 'PROVIDER_AUTH' })
+  })
 
-    const hangingHarness = await seeded()
-    const hanging = createHostedApiClient({
-      fetch: () =>
-        Promise.resolve(
-          new Response(
-            new ReadableStream<Uint8Array>({
-              start() {
-                // Intentionally produce neither a chunk nor EOF.
-              },
-            }),
-          ),
-        ),
-      protocol: protocolEndpointsFromIssuer('https://api.test'),
-      timeoutMilliseconds: 20,
-      tokens: hangingHarness.tokens,
+  it('times out a body budget the caller set separately from the request deadline', async () => {
+    // Direct timing, no fake timers: the request deadline is generous, the
+    // body budget is 30 ms, and the server stalls. Only the body budget can
+    // fire, and its error names the body deadline.
+    const server = await localApi((_request, response) => {
+      response.writeHead(200, { 'content-type': 'application/json' })
+      response.flushHeaders()
     })
-    await expect(hanging.listProjects()).rejects.toMatchObject({ code: 'PROVIDER_TIMEOUT' })
+    const harness = await seeded()
+    const client = createAuthenticatedTransport(harness.tokens, {
+      apiOrigin: server.origin,
+      bodyTimeoutMilliseconds: 30,
+      fetch: fetch,
+      timeoutMilliseconds: 1_000,
+    })
+    const started = performance.now()
+    const response = await client.fetch(`${server.origin}/v1/projects`)
+    expect(response.status).toBe(200)
+    await expect(response.text()).rejects.toMatchObject({
+      code: 'PROVIDER_TIMEOUT',
+      message: 'The hosted service response body did not complete within 0.03 s',
+    })
+    expect(performance.now() - started).toBeLessThan(1_000)
+  })
+
+  it('reads a generated-client body that outlasts the request deadline', async () => {
+    // Through the generated client as well: a body that takes longer than the
+    // request deadline in total must still be read. The body is real I/O and
+    // the client deadline is real (5 ms), so no fake timers are involved.
+    const server = await localApi((_request, response) => {
+      response.writeHead(200, { 'content-type': 'application/json' })
+      // The first chunk flushes the headers; the rest trickle in, so the total
+      // read (~30 ms) is well past the 5 ms request deadline while the JSON
+      // stays valid.
+      const chunks = ['{"data":[1,2', ',3,4,5,6', ',7,8,9]}']
+      response.write(chunks[0] as string)
+      response.flushHeaders()
+      let index = 1
+      const tick = (): void => {
+        if (index === chunks.length) {
+          response.end()
+          return
+        }
+        response.write(chunks[index] as string)
+        index += 1
+        setTimeout(tick, 10)
+      }
+      setTimeout(tick, 10)
+    })
+    expect(DEFAULT_API_TIMEOUT_MILLISECONDS).toBeGreaterThan(5)
+    const harness = await seeded()
+    const client = createHostedApiClient({
+      fetch: fetch,
+      protocol: protocolEndpointsFromIssuer(server.origin),
+      timeoutMilliseconds: 5,
+      tokens: harness.tokens,
+    })
+    const result = await client.listProjects()
+    expect(result.body).toEqual({ data: [1, 2, 3, 4, 5, 6, 7, 8, 9] })
   })
 })

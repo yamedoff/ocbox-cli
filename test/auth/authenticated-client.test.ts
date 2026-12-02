@@ -603,7 +603,10 @@ describe('authenticated HTTP client', () => {
     })
     await expect(
       timeoutClient.request({ method: 'GET', url: 'https://api.test/v1/projects' }),
-    ).rejects.toMatchObject({ code: 'PROVIDER_TIMEOUT' })
+    ).rejects.toMatchObject({
+      code: 'PROVIDER_TIMEOUT',
+      message: 'The hosted service did not respond within 0.005 s',
+    })
   })
 
   it('never follows or replays credentials across a redirect on the post-refresh retry', async () => {
@@ -690,12 +693,30 @@ describe('authenticated HTTP client retries after a dropped connection', () => {
     return { fetchImpl, keys }
   }
 
-  it('sends a read again after a connect timeout and succeeds', async () => {
-    const { fetchImpl, keys } = failing([dropped('UND_ERR_CONNECT_TIMEOUT')])
+  it('reports a failed connect deadline as the request budget it shares its value with', async () => {
+    // Real fetch raises `TypeError('fetch failed', { cause: { code } })`.
+    // A never-sent failure may be replayed at once; unlike a refusal the
+    // connect deadline may clear, so it keeps the normal retry behaviour and
+    // only maps the final failure to PROVIDER_TIMEOUT.
+    const connectDeadline = new TypeError('fetch failed', {
+      cause: Object.assign(new Error('Connect Timeout Error'), {
+        code: 'UND_ERR_CONNECT_TIMEOUT',
+      }),
+    })
+
+    let calls = 0
+    const fetchImpl: FetchPort = () => {
+      calls += 1
+      return Promise.reject(connectDeadline)
+    }
     const client = await clientWith(fetchImpl)
-    const result = await client.request({ method: 'GET', url: API })
-    expect(result.response.status).toBe(200)
-    expect(keys).toHaveLength(2)
+    await expect(client.request({ method: 'GET', url: API })).rejects.toMatchObject({
+      code: 'PROVIDER_TIMEOUT',
+      message: 'The hosted service did not respond within 1 s',
+    })
+    // The 1 s override leaves room for both 1 ms pauses after the three calls
+    // this harness client sends (1 + 2 delays).
+    expect(calls).toBe(3)
   })
 
   it('replays a keyed write with the same key, even if it may have been sent', async () => {
@@ -758,16 +779,43 @@ describe('authenticated HTTP client retries after a dropped connection', () => {
     }
   })
 
-  it('fails DNS and unreachable-host reads on the first attempt', async () => {
-    for (const code of ['ENOTFOUND', 'EHOSTUNREACH', 'ENETUNREACH']) {
+  it('fails a negative DNS answer on the first attempt', async () => {
+    const { fetchImpl, keys } = failing([dropped('ENOTFOUND')])
+    const client = await clientWith(fetchImpl)
+    await expect(client.request({ method: 'GET', url: API })).rejects.toMatchObject({
+      code: 'PROVIDER_UNAVAILABLE',
+      message: 'The hosted service could not be reached (ENOTFOUND, 1 attempt)',
+    })
+    expect(keys).toHaveLength(1)
+  })
+
+  it('retries an unreachable host or network: the route can come back', async () => {
+    // A VPN reconnect or a route change heals EHOSTUNREACH/ENETUNREACH inside
+    // the retry window; both failures happen before a connection exists, so
+    // even an unkeyed write can safely go again.
+    for (const code of ['EHOSTUNREACH', 'ENETUNREACH']) {
       const { fetchImpl, keys } = failing([dropped(code)])
       const client = await clientWith(fetchImpl)
-      await expect(client.request({ method: 'GET', url: API })).rejects.toMatchObject({
-        code: 'PROVIDER_UNAVAILABLE',
-        message: `The hosted service could not be reached (${code}, 1 attempt)`,
-      })
-      expect(keys).toHaveLength(1)
+      await client.request({ method: 'POST', url: API })
+      expect(keys).toHaveLength(2)
     }
+  })
+
+  it('treats a blackholed connection as the same deadline as a silent server', async () => {
+    // The 10 s API deadline equals undici's default connectTimeout (10e3 ms).
+    // Whichever of the two fires first on a blackholed host, the caller must
+    // see one deterministic PROVIDER_TIMEOUT naming the deadline, never a race
+    // between PROVIDER_TIMEOUT and PROVIDER_UNAVAILABLE(UND_ERR_CONNECT_TIMEOUT).
+    const client = await clientWith(() => Promise.reject(dropped('UND_ERR_CONNECT_TIMEOUT')))
+    // The harness client overrides the budget to 1 s; the message names it.
+    await expect(client.request({ method: 'GET', url: API })).rejects.toMatchObject({
+      code: 'PROVIDER_TIMEOUT',
+      message: 'The hosted service did not respond within 1 s',
+      details: {
+        nextStep:
+          'Check the network connection and the configured API URL, then retry the command.',
+      },
+    })
   })
 
   it('fails a locally blocked port on the first attempt and names it', async () => {
@@ -846,6 +894,7 @@ describe('authenticated HTTP client retries after a dropped connection', () => {
     })
     await expect(client.request({ method: 'GET', url: API })).rejects.toMatchObject({
       code: 'PROVIDER_TIMEOUT',
+      message: 'The hosted service did not respond within 0.005 s',
       details: {
         nextStep:
           'Check the network connection and the configured API URL, then retry the command.',

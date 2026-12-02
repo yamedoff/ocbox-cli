@@ -6,7 +6,11 @@ import {
 import { OcboxError } from '../errors/index.js'
 import { assertCliVersionSupported } from '../version/gate.js'
 import { AuthenticatedHttpClient } from './authenticated-client.js'
-import { DEFAULT_API_TIMEOUT_MILLISECONDS, type HostedProtocolEndpoints } from './config.js'
+import {
+  DEFAULT_API_RESPONSE_BODY_TIMEOUT_MILLISECONDS,
+  DEFAULT_API_TIMEOUT_MILLISECONDS,
+  type HostedProtocolEndpoints,
+} from './config.js'
 import { AuthBindingError, newRequestId } from './errors.js'
 import type { FetchPort } from './ports.js'
 import type { HostedTokenManager } from './token-manager.js'
@@ -18,7 +22,13 @@ const DEFAULT_HOSTED_RESPONSE_LIMIT_BYTES = 16 * 1024 * 1024
 
 export interface AuthenticatedTransportOptions {
   readonly fetch?: FetchPort | undefined
+  /**
+   * Deadline for one request until its response headers arrive.
+   * Body reads have their own `bodyTimeoutMilliseconds` budget.
+   */
   readonly timeoutMilliseconds?: number | undefined
+  /** Total deadline for reading one response body; defaults to 30 s. */
+  readonly bodyTimeoutMilliseconds?: number | undefined
   /** Certified API base the bearer was minted for; defaults to the bound issuer. */
   readonly apiOrigin?: string | undefined
   /** Maximum generated-client response body size; defaults to 16 MiB. */
@@ -101,8 +111,10 @@ function responseReadError(
 
 /**
  * Wraps a provider body so generated `response.text()` calls have a byte
- * ceiling, cancellation, and a deadline. The response is not eagerly read,
- * preserving the transport contract while preventing unbounded buffering.
+ * ceiling, cancellation, and a read deadline. The response is not eagerly
+ * read, preserving the transport contract while preventing unbounded
+ * buffering. The deadline is a total body budget, starting when the headers
+ * have arrived: the request deadline never covers the read.
  */
 function boundedResponse(
   response: Response,
@@ -129,7 +141,9 @@ function boundedResponse(
     fail(
       responseReadError(
         'PROVIDER_TIMEOUT',
-        'The hosted service response body did not complete in time',
+        `The hosted service response body did not complete within ${
+          options.timeoutMilliseconds / 1_000
+        } s`,
       ),
     )
   }, options.timeoutMilliseconds)
@@ -235,6 +249,11 @@ export function createAuthenticatedTransport(
     )
   }
   const timeoutMilliseconds = options.timeoutMilliseconds ?? DEFAULT_API_TIMEOUT_MILLISECONDS
+  const bodyTimeoutMilliseconds =
+    options.bodyTimeoutMilliseconds ?? DEFAULT_API_RESPONSE_BODY_TIMEOUT_MILLISECONDS
+  if (!Number.isFinite(bodyTimeoutMilliseconds) || bodyTimeoutMilliseconds <= 0) {
+    throw new TypeError('The hosted response body timeout must be a positive number')
+  }
   const maxResponseBytes = options.maxResponseBytes ?? DEFAULT_HOSTED_RESPONSE_LIMIT_BYTES
   if (!Number.isSafeInteger(maxResponseBytes) || maxResponseBytes <= 0) {
     throw new TypeError('The hosted response limit must be a positive integer')
@@ -281,7 +300,7 @@ export function createAuthenticatedTransport(
       return boundedResponse(result.response, {
         maxBytes: maxResponseBytes,
         ...(signal === undefined ? {} : { signal }),
-        timeoutMilliseconds,
+        timeoutMilliseconds: bodyTimeoutMilliseconds,
       })
     },
   }
@@ -293,6 +312,7 @@ export interface HostedApiClientOptions {
   readonly tokens: HostedTokenManager
   readonly fetch?: FetchPort | undefined
   readonly timeoutMilliseconds?: number | undefined
+  readonly bodyTimeoutMilliseconds?: number | undefined
   readonly maxResponseBytes?: number | undefined
   readonly headers?: Readonly<Record<string, string>> | undefined
 }
@@ -316,9 +336,10 @@ export function createHostedApiClient(options: HostedApiClientOptions): OpenClou
   }
   const transport = createAuthenticatedTransport(options.tokens, {
     apiOrigin: options.protocol.issuer,
+    bodyTimeoutMilliseconds: options.bodyTimeoutMilliseconds,
     fetch: options.fetch,
-    timeoutMilliseconds: options.timeoutMilliseconds,
     maxResponseBytes: options.maxResponseBytes,
+    timeoutMilliseconds: options.timeoutMilliseconds,
   })
   const headers = withoutManagedHeaders(options.headers)
   return createClient(options.protocol.issuer, {

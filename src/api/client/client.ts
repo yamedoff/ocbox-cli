@@ -23,6 +23,7 @@ export interface OcboxApiClientOptions {
   readonly tokens: HostedTokenManager
   readonly fetch?: FetchPort | undefined
   readonly timeoutMilliseconds?: number | undefined
+  readonly bodyTimeoutMilliseconds?: number | undefined
   readonly maxResponseBytes?: number | undefined
   readonly headers?: Readonly<Record<string, string>> | undefined
 }
@@ -105,6 +106,7 @@ export class OcboxApiClient {
     const headers = withoutManagedHeaders(options.headers)
     const transport = createAuthenticatedTransport(options.tokens, {
       apiOrigin: options.protocol.issuer,
+      bodyTimeoutMilliseconds: options.bodyTimeoutMilliseconds,
       fetch: options.fetch,
       maxResponseBytes: options.maxResponseBytes,
       timeoutMilliseconds: options.timeoutMilliseconds ?? DEFAULT_API_TIMEOUT_MILLISECONDS,

@@ -30,15 +30,37 @@ export const CLI_CREDENTIAL_ACCOUNT_ID = 'default'
 export const DEFAULT_EXPIRY_SKEW_MILLISECONDS = 30_000
 export const DEFAULT_LOGIN_TIMEOUT_MILLISECONDS = 5 * 60_000
 /**
- * Deadline for one API data request (the `/v1` routes: sizes, projects,
- * sessions, executions, operations). A command that reaches a deployment which
- * accepts the connection and never answers must not hang for half a minute;
- * every route the CLI polls answers an acceptance or state quickly, and the
- * routes that wait server-side are bounded below this value (the
- * `createExecution` completion window is documented at 8000 ms), so 10 s is
- * well clear of any legitimate wait.
+ * Deadline for one API data request, measured until the response headers
+ * arrive (the `/v1` routes: sizes, projects, sessions, executions,
+ * operations). A command that reaches a deployment which accepts the
+ * connection and never answers must not hang for half a minute; every route
+ * the CLI polls answers an acceptance or state quickly, and the routes that
+ * wait server-side are bounded below this value (the `createExecution`
+ * completion window is documented at 8000 ms), so 10 s is well clear of any
+ * legitimate wait.
+ *
+ * The value equals undici's default `connectTimeout` (10e3 ms), so on a
+ * blackholed host either deadline can fire first. The transport reports both
+ * as `PROVIDER_TIMEOUT` (see `authenticated-client.ts`), which keeps the
+ * outcome deterministic; raise this only together with that mapping.
  */
 export const DEFAULT_API_TIMEOUT_MILLISECONDS = 10_000
+/**
+ * Deadline for reading one API response body, measured from the response
+ * headers until EOF. Large answers (command results, execution event pages,
+ * source snapshot pages, up to the 16 MiB ceiling) can legitimately take
+ * longer than the request deadline on a modest link; before the deadlines
+ * were split, one 30 s deadline covered both. This keeps that full read
+ * budget, so a body main could read is never cut off, while a request that
+ * never answers still fails at `DEFAULT_API_TIMEOUT_MILLISECONDS`.
+ *
+ * It is a total budget, not an idle-between-chunks one. undici's
+ * `bodyTimeout` (default 300e3 ms) measures the gap between body chunks and
+ * cannot be reached through `fetch` without a custom dispatcher; an idle
+ * budget short enough to bound a hung read would be the body-read deadline,
+ * and one that stalls then resumes would fail here where main succeeded.
+ */
+export const DEFAULT_API_RESPONSE_BODY_TIMEOUT_MILLISECONDS = 30_000
 /**
  * Deadline for one OAuth protocol request (token exchange, refresh, revoke).
  * These are single short exchanges against the authorization server; the
