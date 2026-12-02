@@ -69,9 +69,9 @@ consent refusal.
 After the token exchange it makes one `GET /v1/me` call with the new token
 (through the same authenticated transport, deadline and response-size ceiling
 as every other call, and never through the credential store) to record
-`actor.userId` in the metadata. That read is best effort: a timeout, a cancel,
-or any other failure leaves the metadata without a subject and never fails or
-delays the login, and Ctrl+C cancels the login as before. A subject the
+`actor.userId` in the metadata. That read is best effort: a timeout or any
+other failure leaves the metadata without a subject and does not fail the
+login. Ctrl+C during the read cancels the login, and nothing is saved. A subject the
 metadata guards would refuse (for example a path-shaped user id) is dropped,
 so the login still commits.
 `--no-browser` forces the manual-open path, which prints the same safe

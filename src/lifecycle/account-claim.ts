@@ -344,10 +344,10 @@ async function claimUnderLock(options: ClaimSharedStateOptions): Promise<ClaimOu
     await writeClaimMarker(stateDirectory, owner, options.now ?? Date.now)
     return moved ? { kind: 'claimed' } : { kind: 'skipped', reason: 'shared state is empty' }
   } catch (error) {
-    // Nothing moved, so this run may still read the shared root exactly as
-    // before the marker existed (there is no account state to trust yet, but
-    // there is nothing to hide either). The caller's normal empty-root skip
-    // applies.
+    // Nothing moved, so this run carries on in the account's own folder; it
+    // never touches the shared root. With no marker, a later run whose subject
+    // cannot be confirmed still falls back to the shared root, as before any
+    // account resolved here.
     if (!moved) return { kind: 'skipped', reason: errorCode(error) ?? 'claim marker not written' }
     // The state already moved, so a marker that cannot be written must not turn
     // this into a shared-root read (the shared root no longer has the sessions).
