@@ -12,6 +12,10 @@
     "smol-toml": {
       "kind": "library",
       "reason": "Parses and serializes owned local agent TOML configuration."
+    },
+    "ignore": {
+      "kind": "library",
+      "reason": "Matches .gitignore patterns locally while scanning source; no external service calls."
     }
   }
 }
