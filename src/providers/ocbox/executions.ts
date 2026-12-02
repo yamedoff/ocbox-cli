@@ -46,15 +46,59 @@ function throwIfCancelled(signal: AbortSignal | undefined): void {
   }
 }
 
-const defaultSleep = async (milliseconds: number): Promise<void> => {
-  await delay(milliseconds)
+/** The default wait; the module's `delay` binding is read at call time, signals included. */
+const defaultSleep = async (
+  milliseconds: number,
+  signal?: AbortSignal | undefined,
+): Promise<void> => {
+  await delay(milliseconds, undefined, { signal })
+}
+
+/**
+ * The healthy-poll cadence for an execution whose event pages are empty: the
+ * first wait after a page that carried new output is this value, each further
+ * empty page grows it by `EXECUTION_POLL_GROWTH`, and the ceiling bounds the
+ * idle wait. The server commits a command's end and its terminal event in one
+ * write, so an empty page cannot hide a finished run; the read of the
+ * execution resource is kept only as a periodic probe for an ending the event
+ * page never carried (see `stateProbeEveryEmptyPages`).
+ */
+export const DEFAULT_EXECUTION_POLL_MILLISECONDS = 125
+export const DEFAULT_EXECUTION_POLL_MAX_MILLISECONDS = 500
+/** The factor each empty page multiplies the previous wait by, before the cap. */
+export const EXECUTION_POLL_GROWTH = 1.6
+
+/**
+ * The next empty-page wait. `current` is the wait that preceded the page
+ * being handled, and `undefined` right after a page that carried output (or
+ * before the first page), so live output keeps the base cadence.
+ */
+export function nextExecutionPollMilliseconds(
+  current: number | undefined,
+  base: number = DEFAULT_EXECUTION_POLL_MILLISECONDS,
+  maximum: number = DEFAULT_EXECUTION_POLL_MAX_MILLISECONDS,
+): number {
+  const floor = Math.min(base, maximum)
+  if (current === undefined) return floor
+  return Math.min(Math.round(current * EXECUTION_POLL_GROWTH), maximum)
 }
 
 export interface PollExecutionOptions {
   readonly deadlineMilliseconds?: number | undefined
   readonly maxWaitMilliseconds?: number | undefined
+  /** The first wait after output arrived; the base of the growing cadence. */
   readonly pollMilliseconds?: number | undefined
   readonly pollIntervalMilliseconds?: number | undefined
+  /** Ceiling for the idle wait; defaults to `DEFAULT_EXECUTION_POLL_MAX_MILLISECONDS`. */
+  readonly pollMaxMilliseconds?: number | undefined
+  /**
+   * Empty pages between execution-resource reads. Every way the server ends a
+   * run writes a terminal event in the same store write as the state, but a
+   * `null` `nextCursor` alone cannot tell an empty page from the page that
+   * held the end; the probe detects an ending the event page never carried
+   * (deploy skew, a pruned journal) without charging every poll a request.
+   */
+  readonly stateProbeEveryEmptyPages?: number | undefined
   readonly signal?: AbortSignal | undefined
   readonly sleep?: ((milliseconds: number) => Promise<void>) | undefined
   readonly now?: (() => number) | undefined
@@ -107,7 +151,12 @@ export async function collectExecutionEvents(
   options: PollExecutionOptions = {},
 ): Promise<CollectedExecution> {
   const deadlineMs = options.deadlineMilliseconds ?? options.maxWaitMilliseconds ?? 5 * 60_000
-  const pollMs = options.pollMilliseconds ?? options.pollIntervalMilliseconds ?? 250
+  const pollBaseMs =
+    options.pollMilliseconds ??
+    options.pollIntervalMilliseconds ??
+    DEFAULT_EXECUTION_POLL_MILLISECONDS
+  const pollMaxMs = options.pollMaxMilliseconds ?? DEFAULT_EXECUTION_POLL_MAX_MILLISECONDS
+  const stateProbeEvery = Math.max(1, options.stateProbeEveryEmptyPages ?? 8)
   const eventLimit = options.eventPageLimit ?? 100
   const maxFailures = options.maxStreamFailures ?? 3
   const policy = options.policy ?? DEFAULT_RETRY_POLICY
@@ -121,11 +170,21 @@ export async function collectExecutionEvents(
   let sawCancelled = false
   let failures = 0
   let attempt = 0
+  /**
+   * The wait that preceded the page last handled, `undefined` once a page
+   * carried new output, and the count of consecutive empty pages since then.
+   * Together they are the growing cadence and the probe clock.
+   */
+  let pollWaitMs: number | undefined
+  let emptyPages = 0
 
   const pause = async (milliseconds: number): Promise<void> => {
     try {
+      // The default sleep already honours the signal; a caller-supplied one
+      // replaces it entirely, so a fake clock controls each wait and its
+      // length and the abort check below still runs after every wait.
       if (sleep === defaultSleep) {
-        await delay(milliseconds, undefined, { signal: options.signal })
+        await defaultSleep(milliseconds, options.signal)
       } else {
         await sleep(milliseconds)
       }
@@ -296,9 +355,10 @@ export async function collectExecutionEvents(
   const ingestPage = (page: {
     data: readonly HostedExecutionEvent[]
     nextCursor: string | null
-  }): { sawTerminal: boolean } => {
+  }): { sawTerminal: boolean; sawOutput: boolean } => {
     failures = 0
     let sawTerminal = false
+    let sawOutput = false
     const ordered = [...page.data].sort((a, b) => a.sequence - b.sequence)
     for (const event of ordered) {
       if (event.sequence <= lastSequence) continue
@@ -312,11 +372,22 @@ export async function collectExecutionEvents(
       if (event.kind === 'cancelled') sawCancelled = true
       if (event.kind !== 'started' && event.kind !== 'stdout' && event.kind !== 'stderr') {
         sawTerminal = true
+      } else {
+        sawOutput = true
       }
     }
     cursor = page.nextCursor
+    // A page that carried new output restarts the cadence at the base, so the
+    // next page is asked for almost at once and output stays live; an empty
+    // page grows the wait and advances the probe clock.
+    if (sawOutput || sawTerminal) {
+      pollWaitMs = undefined
+      emptyPages = 0
+    } else {
+      emptyPages += 1
+    }
     options.onCheckpoint?.({ cursor, executionId, lastSequence })
-    return { sawTerminal }
+    return { sawTerminal, sawOutput }
   }
 
   /**
@@ -387,6 +458,11 @@ export async function collectExecutionEvents(
   }
 
   const pollFallback = async (): Promise<CollectedExecution> => {
+    // The stream is unusable, so each turn is one state read; the wait between
+    // reads grows from the same base as the healthy cadence instead of staying
+    // fixed. A run ending produces a terminal event the drain can still read,
+    // but this path must finish even when it cannot.
+    let fallbackWaitMs: number | undefined
     for (;;) {
       throwIfCancelled(options.signal)
       if (deadline.exceeded()) {
@@ -405,7 +481,11 @@ export async function collectExecutionEvents(
         await drainRemainingEvents()
         return await finish(sawCancelled || current.state === 'cancelled')
       }
-      await pause(pollMs)
+      const wait = nextExecutionPollMilliseconds(fallbackWaitMs, pollBaseMs, pollMaxMs)
+      fallbackWaitMs = wait
+      // Never sleep past the deadline: the next turn's check then fires within
+      // one request, not one capped wait after the deadline passed.
+      await pause(Math.min(wait, deadline.remainingMilliseconds()))
     }
   }
 
@@ -457,27 +537,40 @@ export async function collectExecutionEvents(
     const { sawTerminal } = ingestPage(page)
     if (sawTerminal) return await finish(sawCancelled)
     if (page.nextCursor === null) {
-      const current = await readExecution()
-      if (
-        isTerminalExecutionState(
-          current.state as 'completed' | 'cancelled' | 'failed' | 'pending' | 'running',
-        )
-      ) {
-        // The server commits the last output and the terminal state in one
-        // transaction, so output written after this page was read is already
-        // visible. Drain it before reading the result, or a fast command whose
-        // output landed between the page and the state read prints nothing.
-        await drainRemainingEvents()
-        return await finish(sawCancelled || current.state === 'cancelled')
+      // The server commits a command's end and its terminal event in one
+      // write, so output written after this page was read is already visible
+      // on the next page: an empty page is not proof that the run continues.
+      // The execution read is the one answer that separates the two, but it
+      // costs a request on every poll; it is asked only after a run of empty
+      // pages, which detects an ending whose event page the stream never
+      // carried (deploy skew, a pruned journal) without charging every poll.
+      if (emptyPages % stateProbeEvery === 0) {
+        const current = await readExecution()
+        if (
+          isTerminalExecutionState(
+            current.state as 'completed' | 'cancelled' | 'failed' | 'pending' | 'running',
+          )
+        ) {
+          // Output the terminal write already holds is drained before the
+          // result, or a fast command whose output landed between the page and
+          // the state read prints nothing.
+          await drainRemainingEvents()
+          return await finish(sawCancelled || current.state === 'cancelled')
+        }
+        if (deadline.exceeded()) {
+          throw new OcboxError({
+            code: 'OPERATION_TIMEOUT',
+            message: 'The hosted execution did not complete in time',
+            requestId: toRequestId(current.requestId),
+          })
+        }
       }
-      if (deadline.exceeded()) {
-        throw new OcboxError({
-          code: 'OPERATION_TIMEOUT',
-          message: 'The hosted execution did not complete in time',
-          requestId: toRequestId(current.requestId),
-        })
-      }
-      await pause(pollMs)
+      const wait = nextExecutionPollMilliseconds(pollWaitMs, pollBaseMs, pollMaxMs)
+      pollWaitMs = wait
+      // The deadline is checked at the top of every turn, and this wait never
+      // carries past it, so a timeout is reported at the deadline itself even
+      // when no probe turn is due.
+      await pause(Math.min(wait, deadline.remainingMilliseconds()))
     }
   }
 }
