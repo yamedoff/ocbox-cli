@@ -972,12 +972,16 @@ export class OcboxSandboxProvider implements SandboxProvider {
     })
     if (created.status >= 400) {
       const envelope = envelopeOf(created.body)
+      // `reasonCode` is the product catalogue's closed cause; `reason` only
+      // carries the subset the provider enum shares. A denial the admission
+      // table knows is answered from either, so its limit and next step are
+      // never lost to the field the server chose.
       const denial = admissionError(
-        envelope.reason ?? envelope.code,
+        envelope.reasonCode ?? envelope.reason ?? envelope.code,
         toRequestId(created.requestId),
       )
       if (denial) throw withRefusalEnvelope(denial, envelope)
-      const refusal = sizeRefusalError(envelope.reasonCode, toRequestId(created.requestId))
+      const refusal = sizeRefusalError(envelope.reasonCode, toRequestId(created.requestId), envelope)
       if (refusal) throw refusal
     }
     const started = this.#assertSuccess('createSession', created, [200, 201, 202])
@@ -1226,7 +1230,11 @@ export class OcboxSandboxProvider implements SandboxProvider {
         retryAfterSeconds,
         serverCode: envelope.code,
         serverMessage: envelope.message,
+        reason: envelope.reason,
+        reasonCode: envelope.reasonCode,
         nextStep: envelope.nextStep,
+        limitName: envelope.limitName,
+        limitValue: envelope.limitValue,
         status: result.status,
       })
       if (result.status === 429) {
