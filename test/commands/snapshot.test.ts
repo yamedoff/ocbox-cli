@@ -899,6 +899,36 @@ describe('snapshot list', () => {
     expect(output(stdoutSpy)).toBe('snap_new  2026-11-23T10:00:00.000Z  1 KiB\n')
   })
 
+  it('keeps unpublished server fields out of --json output', async () => {
+    // Unknown fields are stripped, not copied: --json carries only what the
+    // published contract names, so an internal server field cannot leak.
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        jsonResponse({
+          snapshots: [
+            {
+              id: 'snap_new',
+              createdAt: '2026-11-23T10:00:00.000Z',
+              automatic: false,
+            },
+          ],
+          nextCursor: null,
+          providerInternalRef: 'internal-thing-42',
+        }),
+      ),
+    )
+
+    await SnapshotList.run([...runArguments(), '--json'], { root: process.cwd() })
+
+    expect(process.exitCode ?? 0).toBe(0)
+    const printed = output(stdoutSpy)
+    expect(printed).toContain('snap_new')
+    expect(printed).not.toContain('providerInternalRef')
+    expect(printed).not.toContain('nextCursor')
+    expect(printed).not.toContain('automatic')
+  })
+
   it('prints snapshot_unsupported and the API next step', async () => {
     vi.stubGlobal(
       'fetch',
