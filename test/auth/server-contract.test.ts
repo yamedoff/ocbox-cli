@@ -4,7 +4,7 @@ import {
   ServerTokenResponseSchema,
   tokenPairFromServer,
 } from '../../src/auth/oauth-client.js'
-import { identityFromMe, ServerMeSchema } from '../../src/auth/identity.js'
+import { identityFromMe, ServerMeSchema, UnreadableIdentityError } from '../../src/auth/identity.js'
 import { serverAuthReason } from '../../src/auth/server-reasons.js'
 import type { FetchPort } from '../../src/auth/ports.js'
 import { OcboxError } from '../../src/errors/index.js'
@@ -38,6 +38,18 @@ const SERVER_ME_RESPONSE = {
     via: 'bearer',
     clientId: 'ocb_cli',
     scopes: ['product:read', 'product:run', 'offline_access'],
+  },
+}
+
+/**
+ * The body a real bearer call answers once the server publishes the token's
+ * expiry: `Actor.expiresAt` is `new Date(exp * 1000).toISOString()`
+ * (`workers/api/src/auth/actor.ts`), an ISO-8601 instant, not Unix seconds.
+ */
+const SERVER_ME_RESPONSE_WITH_EXPIRY = {
+  actor: {
+    ...SERVER_ME_RESPONSE.actor,
+    expiresAt: '2026-12-02T15:34:56.000Z',
   },
 }
 
@@ -144,11 +156,29 @@ describe('golden: server identity response', () => {
     })
   })
 
-  it('accepts the optional expiresAt once the server adds it', () => {
-    const identity = identityFromMe({
-      actor: { ...SERVER_ME_RESPONSE.actor, expiresAt: 1_893_000_900 },
-    })
-    expect(identity.expiresAt).toBe(new Date(1_893_000_900 * 1_000).toISOString())
+  it('reads the ISO-8601 expiresAt a bearer call carries', () => {
+    const identity = identityFromMe(SERVER_ME_RESPONSE_WITH_EXPIRY)
+    expect(identity.expiresAt).toBe('2026-12-02T15:34:56.000Z')
+  })
+
+  it('refuses a numeric expiresAt: the server answers an ISO-8601 string', () => {
+    expect(() =>
+      identityFromMe({ actor: { ...SERVER_ME_RESPONSE.actor, expiresAt: 1_893_000_900 } }),
+    ).toThrow(OcboxError)
+  })
+
+  it('names an unreadable identity body with a typed error, not a silent fallback', () => {
+    const error = (() => {
+      try {
+        identityFromMe({ actor: { ...SERVER_ME_RESPONSE.actor, expiresAt: 'not-a-timestamp' } })
+        return null
+      } catch (caught) {
+        return caught
+      }
+    })()
+    expect(error).toBeInstanceOf(UnreadableIdentityError)
+    expect((error as OcboxError).code).toBe('PROVIDER_AUTH')
+    expect((error as OcboxError).message).toContain('ISO-8601')
   })
 
   it('accepts a browser-session actor, where scopes is the string "all"', () => {
@@ -158,7 +188,6 @@ describe('golden: server identity response', () => {
         email: 'person@example.dev',
         role: 'user',
         via: 'session',
-        clientId: null,
         scopes: 'all',
       },
     })
