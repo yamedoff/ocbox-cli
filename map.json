@@ -114,13 +114,6 @@
       "summary": "Claude Code and Codex on the developer's machine. After ocbox agent setup, their Bash tool calls go through an ocbox hook and run in the box instead of locally."
     },
     {
-      "id": "opencloudbox-api",
-      "name": "OpenCloudBox API (routes outside the contract copy)",
-      "kind": "outside",
-      "zone": "outside",
-      "summary": "The hosted API's routes that the CLI calls but the vendored contract copy in openapi/ does not describe yet: the OAuth authorize, token and revoke routes, GET /v1/me, GET /v1/meta and the session snapshot routes. Every other route is drawn as an openapi: operation."
-    },
-    {
       "id": "release-channel",
       "name": "CLI release channel",
       "kind": "outside",
@@ -136,20 +129,6 @@
     }
   ],
   "connections": [
-    {
-      "id": "cli-authorize",
-      "from": "cli",
-      "to": "opencloudbox-api",
-      "kind": "request",
-      "label": "opens the browser on /v1/auth/oauth2/authorize with a PKCE challenge"
-    },
-    {
-      "id": "cli-token",
-      "from": "cli",
-      "to": "opencloudbox-api",
-      "kind": "request",
-      "label": "form-posts authorization_code and refresh_token grants to /v1/auth/oauth2/token"
-    },
     {
       "id": "cli-create-session",
       "from": "cli",
@@ -213,13 +192,6 @@
       "to": "cli",
       "kind": "event",
       "label": "runs the PreToolUse hook for each Bash call"
-    },
-    {
-      "id": "cli-revoke-token",
-      "from": "cli",
-      "to": "opencloudbox-api",
-      "kind": "request",
-      "label": "form-posts the refresh and access tokens to /v1/auth/oauth2/revoke; best effort"
     },
     {
       "id": "cli-get-session",
@@ -290,13 +262,6 @@
       "to": "openapi:getProject",
       "kind": "request",
       "label": "calls public getProject"
-    },
-    {
-      "id": "cli-auth-me",
-      "from": "cli",
-      "to": "opencloudbox-api",
-      "kind": "request",
-      "label": "GET /v1/me: reads the actor behind the bearer; the CLI validates the shape"
     },
     {
       "id": "api-update-project",
@@ -445,20 +410,6 @@
       "to": "source-upload-endpoints",
       "kind": "request",
       "label": "PUTs one missing blob through an opaque capability from the plan or fast apply"
-    },
-    {
-      "id": "cli-snapshot-routes",
-      "from": "cli",
-      "to": "opencloudbox-api",
-      "kind": "request",
-      "label": "/v1/sessions/{id}/snapshots: take/list/restore/delete, each returns an Operation"
-    },
-    {
-      "id": "cli-meta",
-      "from": "cli",
-      "to": "opencloudbox-api",
-      "kind": "request",
-      "label": "GET /v1/meta: one 500 ms read of minCliVersion; failures leave the gate open"
     },
     {
       "id": "cli-release-channel",
@@ -4556,14 +4507,13 @@
       "summary": "From ocbox auth login to stored credentials: PKCE sign-in in the browser on a loopback port, token exchange and protected storage.",
       "steps": [
         {
-          "story": "Generate PKCE and state, bind 127.0.0.1 on a random port and open the browser authorization page; the listener accepts only one matching callback.",
+          "story": "Generate PKCE and state, bind 127.0.0.1 on a random port and open the browser on GET /v1/auth/oauth2/authorize with the PKCE challenge; the listener accepts only one matching callback.",
           "building": "cli",
           "code": [
             "auth-login",
             "pkce",
             "loopback-listener"
           ],
-          "connection": "cli-authorize",
           "on_failure": [
             {
               "story": "Wrong or replayed state is refused; cancellation and timeout close the listener without storing tokens.",
@@ -4577,13 +4527,12 @@
           ]
         },
         {
-          "story": "Exchange the authorization code with its original verifier; validate the response before persisting credentials under the auth state lock.",
+          "story": "Exchange the authorization code with its original verifier by form-posting it to /v1/auth/oauth2/token; validate the response before persisting credentials under the auth state lock.",
           "building": "cli",
           "code": [
             "auth-login",
             "module-auth-oauth-client"
-          ],
-          "connection": "cli-token"
+          ]
         },
         {
           "story": "Store bearer material through the credential port and non-secret metadata separately; a failed metadata commit rolls back the prior generation.",
@@ -4947,10 +4896,9 @@
           "code": "token-manager"
         },
         {
-          "story": "Rotate through `exchangeCliToken`. Another process adopts a newer generation rather than reusing the superseded refresh token.",
+          "story": "Rotate through `exchangeCliToken`, which form-posts the refresh_token grant to /v1/auth/oauth2/token. Another process adopts a newer generation rather than reusing the superseded refresh token.",
           "building": "cli",
-          "code": "token-manager",
-          "connection": "cli-token"
+          "code": "token-manager"
         },
         {
           "story": "Replace the matching credential generation; replay-safe HTTP requests can retry once after a 401, while unsafe mutations surface the failure.",
@@ -4994,8 +4942,7 @@
         {
           "story": "Emit logged-in/expired status with issuer, scopes and expiry from the safe status view. Without --verify no request is made; --verify asks GET /v1/me and prefers the actor’s expiry when the response parses, otherwise the stored expiry stands.",
           "building": "cli",
-          "code": "auth-status",
-          "connection": "cli-auth-me"
+          "code": "auth-status"
         },
         {
           "code": [
@@ -5026,8 +4973,7 @@
           "code": [
             "cli-account-directory",
             "api-client-get-me"
-          ],
-          "connection": "cli-auth-me"
+          ]
         }
       ]
     },
@@ -5045,10 +4991,9 @@
           ]
         },
         {
-          "story": "Attempt public token revocation; this network effect is followed by local cleanup even when the request fails.",
+          "story": "Attempt public token revocation: form-post the refresh and access tokens to /v1/auth/oauth2/revoke; this network effect is followed by local cleanup even when the request fails.",
           "building": "cli",
-          "code": "auth-logout",
-          "connection": "cli-revoke-token"
+          "code": "auth-logout"
         },
         {
           "story": "Clear both local stores and report cleanup failures as INVALID_STATE; secret token values never enter command output.",
@@ -6706,8 +6651,7 @@
           "code": [
             "command-snapshot-list",
             "snapshot-session-resolve"
-          ],
-          "connection": "cli-snapshot-routes"
+          ]
         },
         {
           "story": "Save reads the box snapshot list before and after the wait, starts snapshot_create under an idempotency key and polls the Operation every 250 ms, doubling to a 30 s cap with up to 20% jitter, inside the 5-minute deadline; it prints the one new id or why it is undetermined (null snapshotId).",
@@ -6727,13 +6671,12 @@
           ]
         },
         {
-          "story": "Restore resolves the Session, starts snapshot_restore for one snapshot id under an idempotency key and waits on the same Operation inside the default 5-minute deadline; a refusal prints the API reason and next step. Restore waits for that Operation only.",
+          "story": "Restore resolves the Session, starts POST /v1/sessions/{id}/snapshots/{snapshotId}/restore for one snapshot id under an idempotency key and waits on the same Operation inside the default 5-minute deadline; a refusal prints the API reason and next step. Restore waits for that Operation only.",
           "building": "cli",
           "code": [
             "command-snapshot-restore",
             "snapshot-session-resolve"
           ],
-          "connection": "cli-snapshot-routes",
           "on_failure": [
             {
               "story": "A terminal failure surfaces the stored reason with the API next step; a cancelled Operation is OPERATION_CANCELLED and an elapsed 5-minute deadline is OPERATION_TIMEOUT.",
@@ -6745,13 +6688,12 @@
           ]
         },
         {
-          "story": "Delete needs --yes or a y at the prompt (a pipe or CI answers no). The id must appear in the box list; an unknown id fails with snapshot_not_found and a non-zero exit before any delete is sent.",
+          "story": "Delete needs --yes or a y at the prompt (a pipe or CI answers no). The id must appear in the box list (GET /v1/sessions/{id}/snapshots); an unknown id fails with snapshot_not_found and a non-zero exit before any DELETE /v1/sessions/{id}/snapshots/{snapshotId} is sent.",
           "building": "cli",
           "code": [
             "command-snapshot-delete",
             "module-confirm-on-tty"
           ],
-          "connection": "cli-snapshot-routes",
           "on_failure": [
             {
               "story": "An unknown id or a failed delete keeps the snapshot and exits non-zero; deleted prints only for a listed id whose Operation succeeded.",
@@ -6875,8 +6817,7 @@
         {
           "building": "cli",
           "code": "version-gate",
-          "story": "GET /v1/meta has its own 500 ms timeout. A 4xx refusal is remembered for up to 1 hour; a timeout, dropped connection, 5xx, 408 or 429 leaves the gate open and is asked again. A minimum version above the running CLI prints one line naming `ocbox update`.",
-          "connection": "cli-meta"
+          "story": "GET /v1/meta has its own 500 ms timeout. A 4xx refusal is remembered for up to 1 hour; a timeout, dropped connection, 5xx, 408 or 429 leaves the gate open and is asked again. A minimum version above the running CLI prints one line naming `ocbox update`."
         }
       ]
     }
