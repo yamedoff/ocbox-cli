@@ -18,3 +18,7 @@ aa16461b71844f47196c34be577f1bb7d406223b:test/lifecycle/session-ref-and-refusals
 # credential; the Gitleaks generic-api-key rule reads the 40- and 64-hex values as keys.
 ac922be7d3075bca8ca7138c73076b2f9a13508d:src/api/generated/client.ts:generic-api-key:12
 ac922be7d3075bca8ca7138c73076b2f9a13508d:src/api/generated/client.ts:generic-api-key:13
+# The same two public identifiers after the OCB-A61 re-vendor commit that repinned the
+# contract (product 9e08c89fb). Exact fingerprints, not a rule or file allowance.
+6327d0ed10ef2049679a470c78a7149380305d18:src/api/generated/client.ts:generic-api-key:12
+6327d0ed10ef2049679a470c78a7149380305d18:src/api/generated/client.ts:generic-api-key:13
