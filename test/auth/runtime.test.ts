@@ -3,9 +3,15 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { protocolEndpointsFromIssuer } from '../../src/auth/config.js'
+import {
+  DEFAULT_API_TIMEOUT_MILLISECONDS,
+  DEFAULT_HTTP_TIMEOUT_MILLISECONDS,
+  protocolEndpointsFromIssuer,
+} from '../../src/auth/config.js'
 import { AuthBindingError } from '../../src/auth/errors.js'
 import { AuthMetadataSchema, AuthMetadataStore } from '../../src/auth/metadata.js'
+import * as oAuthModule from '../../src/auth/oauth-client.js'
+import { CliOAuthClient } from '../../src/auth/oauth-client.js'
 import {
   createHostedTokenManager,
   createRefreshGate,
@@ -244,6 +250,40 @@ describe('hosted token manager runtime construction', () => {
     })
 
     await expect(manager.getValidCredential()).rejects.toBeInstanceOf(AuthBindingError)
+  })
+
+  it('builds the refresh OAuth client with the 30 s budget, not the API 10 s default', async () => {
+    const stateDirectory = await temporaryStateDirectory()
+    const constructed: unknown[] = []
+    // A class replacement (not an arrow) keeps `new CliOAuthClient(...)` a
+    // constructor call while recording the budget the runtime chose.
+    class RecordingOAuthClient extends CliOAuthClient {
+      constructor(options: ConstructorParameters<typeof CliOAuthClient>[0]) {
+        super(options)
+        constructed.push(options.timeoutMilliseconds)
+      }
+    }
+    const spy = vi.spyOn(oAuthModule, 'CliOAuthClient').mockImplementation(function (
+      this: unknown,
+      options: ConstructorParameters<typeof CliOAuthClient>[0],
+    ) {
+      return new RecordingOAuthClient(options)
+    } as unknown as typeof CliOAuthClient)
+    try {
+      const manager = createHostedTokenManager({
+        clock: fixedClock(TEST_NOW),
+        credentialStore: new MemoryCredentialStore(),
+        endpoints,
+        stateDirectory,
+      })
+      // Constructing the manager builds its refresh client eagerly; a data
+      // command reaching an expiring credential uses exactly this instance.
+      expect(constructed).toEqual([DEFAULT_HTTP_TIMEOUT_MILLISECONDS])
+      expect(DEFAULT_HTTP_TIMEOUT_MILLISECONDS).toBeGreaterThan(DEFAULT_API_TIMEOUT_MILLISECONDS)
+      expect(manager.boundIssuer).toBe(endpoints.issuer)
+    } finally {
+      spy.mockRestore()
+    }
   })
 })
 

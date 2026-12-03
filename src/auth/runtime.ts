@@ -21,6 +21,7 @@ import {
   authEndpointsFromIssuer,
   CLI_CREDENTIAL_ACCOUNT_ID,
   CLI_CREDENTIAL_PROVIDER,
+  DEFAULT_API_TIMEOUT_MILLISECONDS,
   DEFAULT_EXPIRY_SKEW_MILLISECONDS,
   DEFAULT_HTTP_TIMEOUT_MILLISECONDS,
   DEFAULT_LOGIN_TIMEOUT_MILLISECONDS,
@@ -335,7 +336,7 @@ export function createAuthenticatedHttpClient(
   return new AuthenticatedHttpClient({
     apiOrigin,
     fetch: options.fetch ?? defaultFetch,
-    timeoutMilliseconds: options.timeoutMilliseconds ?? DEFAULT_HTTP_TIMEOUT_MILLISECONDS,
+    timeoutMilliseconds: options.timeoutMilliseconds ?? DEFAULT_API_TIMEOUT_MILLISECONDS,
     tokens: options.tokens,
   })
 }
