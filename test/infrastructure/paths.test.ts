@@ -110,7 +110,19 @@ describe('current-platform path resolution', () => {
   it('derives the home directory from the supplied environment', () => {
     // Production passes process.env, where these names are exactly what
     // homedir() reads, so an isolated environment must move every path root.
-    const isolated = { ...process.env, [homeName]: isolatedHome }
+    // Runners set XDG_* (Linux) and APPDATA/LOCALAPPDATA (Windows), which
+    // rightly take precedence over the home directory, so drop them here.
+    const overrides = new Set([
+      'XDG_CONFIG_HOME',
+      'XDG_STATE_HOME',
+      'XDG_CACHE_HOME',
+      'APPDATA',
+      'LOCALAPPDATA',
+    ])
+    const isolated = {
+      ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !overrides.has(key))),
+      [homeName]: isolatedHome,
+    }
     const paths = resolveCurrentPlatformPaths(isolated)
     expect(paths.configDirectory.startsWith(isolatedHome)).toBe(true)
     expect(paths.stateDirectory.startsWith(isolatedHome)).toBe(true)
