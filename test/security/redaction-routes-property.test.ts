@@ -217,8 +217,8 @@ describe('the four classifiers agree on a shared corpus', () => {
  * named — a run of `/`, `:`, `\`, `.`, `http://` x n, `C://` x n and a mixed
  * run — are the ones a hostile or broken server body is most likely to be made
  * of. The scanner's cost has to grow with the length of the body and with
- * nothing else: a body four times as long may cost several times as much, but
- * it may never cost a square of the time.
+ * nothing else: a body sixteen times as long may cost several times as much,
+ * but it may never cost a hundred times as much.
  *
  * The guard is a ratio, not a stopwatch: a loaded CI runner is slow for every
  * shape at once, so an absolute budget would fail on the machine rather than
