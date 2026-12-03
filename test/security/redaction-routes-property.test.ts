@@ -278,7 +278,12 @@ describe('the four classifiers agree on a shared corpus', () => {
  *
  * The guard is a ratio, not a stopwatch: a loaded CI runner is slow for every
  * shape at once, so an absolute budget would fail on the machine rather than
- * on the rule. The measured times on an idle runner are in the PR body.
+ * on the rule. The measured times on an idle runner are in the PR body. Both
+ * sizes are timed from a warm start, best of five, and the small size is
+ * 64 KiB rather than 16 KiB: a 16 KiB scan of a shape the scanner skips in
+ * one pass costs well under the clock's practical resolution on a fast
+ * runner, and a first-cold call rounded up to the floor turned into a
+ * "110x" on macOS once.
  */
 describe('the scanner stays linear on the adversarial shapes', () => {
   /** A shape of `size` characters, built from the characters the rule reads. */
@@ -293,8 +298,8 @@ describe('the scanner stays linear on the adversarial shapes', () => {
     ['tilde', (size) => '~/.ssh/'.repeat(Math.ceil(size / 7)).slice(0, size)],
   ]
 
-  const SMALL = 16_384
-  const LARGE = 262_144
+  const SMALL = 65_536
+  const LARGE = 1_048_576
 
   function elapsed(run: () => void): number {
     const start = process.hrtime.bigint()
@@ -302,33 +307,36 @@ describe('the scanner stays linear on the adversarial shapes', () => {
     return Number(process.hrtime.bigint() - start) / 1e6
   }
 
+  /** The best of five runs, so a single scheduler stall cannot decide a ratio. */
+  function bestOfFive(run: () => void): number {
+    let best = Number.POSITIVE_INFINITY
+    for (let attempt = 0; attempt < 5; attempt += 1) best = Math.min(best, elapsed(run))
+    return Math.max(best, 0.05)
+  }
+
   it.each(SHAPES)('scans the %s shape linearly', (_label, build) => {
     const small = build(SMALL)
     const large = build(LARGE)
+    // Warm the JIT and the caches before timing either size, so the first,
+    // cold call is not the one the ratio is computed from.
+    hasHostLocalPath(small)
+    hasHostLocalPath(large)
     // Sixteen times the input may cost many times the time, but not a hundred
-    // times: a super-linear rule would blow past this.
-    const smallMs = Math.max(
-      elapsed(() => hasHostLocalPath(small)),
-      0.05,
-    )
-    const largeMs = Math.max(
-      elapsed(() => hasHostLocalPath(large)),
-      0.05,
-    )
+    // times: a super-linear rule would blow past this. Both sizes are big
+    // enough to time well above the clock's resolution, so a 16 KiB call that
+    // rounds to the 0.05 ms floor cannot turn a cold start into a "110x".
+    const smallMs = bestOfFive(() => hasHostLocalPath(small))
+    const largeMs = bestOfFive(() => hasHostLocalPath(large))
     expect(largeMs / smallMs).toBeLessThan(100)
   })
 
   it.each(SHAPES)('redacts the %s shape linearly', (_label, build) => {
     const small = build(SMALL)
     const large = build(LARGE)
-    const smallMs = Math.max(
-      elapsed(() => redactForOutput(small)),
-      0.05,
-    )
-    const largeMs = Math.max(
-      elapsed(() => redactForOutput(large)),
-      0.05,
-    )
+    redactForOutput(small)
+    redactForOutput(large)
+    const smallMs = bestOfFive(() => redactForOutput(small))
+    const largeMs = bestOfFive(() => redactForOutput(large))
     expect(largeMs / smallMs).toBeLessThan(100)
   })
 })
