@@ -30,7 +30,10 @@ async function waitForExit(pid: number, attempts = 500): Promise<void> {
 async function stopSurvivingDescendants(): Promise<void> {
   for (const recorded of survivingDescendants.splice(0)) {
     const fromFile = Number(await readFile(recorded.pidFile, 'utf8').catch(() => Number.NaN))
-    const pid = Number.isInteger(fromFile) ? fromFile : recorded.pid
+    const pid = Number.isInteger(fromFile) && fromFile > 0 ? fromFile : recorded.pid
+    // pid 0 means the caller's own process group, so it must never be passed
+    // to kill: only a positive pid from the record is ever signalled.
+    if (!Number.isInteger(pid) || pid <= 0) continue
     // The process may have exited already, or something else may hold the pid
     // after a reboot or a wrapped pid space; killing a missing pid is a no-op.
     try {
@@ -267,14 +270,18 @@ describe('execution helper runtime', () => {
       // suite. An escalation kills it before it would ever write again.
       // It also records its pid first thing so the cleanup can kill exactly
       // this descendant instead of whichever process holds its pid later.
+      // Both files are written to a sibling and renamed into place: a plain
+      // writeFileSync truncates first, and a reader that catches the empty
+      // window would see no number at all.
       const childScript = [
         "const fs = require('node:fs')",
+        'const publish = (path, value) => { fs.writeFileSync(`${path}.tmp`, value); fs.renameSync(`${path}.tmp`, path) }',
         'try {',
-        '  fs.writeFileSync(process.argv[2], String(process.pid))',
+        '  publish(process.argv[2], String(process.pid))',
         '} catch {}',
         'const heartbeat = setInterval(() => {',
         '  try {',
-        '    fs.writeFileSync(process.argv[1], String(Date.now()))',
+        '    publish(process.argv[1], String(Date.now()))',
         '  } catch {}',
         '}, 50)',
         'setTimeout(() => clearInterval(heartbeat), 5_000)',
@@ -295,7 +302,9 @@ describe('execution helper runtime', () => {
       // return early and skip the kill.
       for (let attempt = 0; attempt < 300 && !existsSync(pidFile); attempt += 1) await delay(10)
       const descendantPid = Number(await readFile(pidFile, 'utf8'))
-      expect(Number.isInteger(descendantPid)).toBe(true)
+      // Only a positive pid may reach the cleanup kill: pid 0 targets the
+      // caller's own process group, so a malformed read must never be used.
+      expect(Number.isInteger(descendantPid) && descendantPid > 0).toBe(true)
       survivingDescendants.push({ pidFile, pid: descendantPid })
       expect(result).toMatchObject({ exitCode: 0, cancelled: false, timedOut: false })
       // The direct child is gone; a heartbeat from here on can only come from
