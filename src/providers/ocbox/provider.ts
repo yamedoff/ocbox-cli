@@ -579,35 +579,26 @@ export class OcboxSandboxProvider implements SandboxProvider {
   }
 
   /**
-   * The hosted Session ID the current login maps a local Session to, read from
-   * the same scoped records `exec`, `sync push` and `sync pull` use. A record
-   * from another login scope is deliberately ignored: that hosted Session is
-   * not the one this login owns.
+   * The login's newest mapping for a local Session, read from the same scoped
+   * records `exec`, `sync push` and `sync pull` use. A record from another
+   * login scope is deliberately ignored: that hosted Session is not the one
+   * this login owns. A resumed create reuses this record's local id so its
+   * replay updates the one local box the earlier attempt persisted instead of
+   * writing a second record for the same hosted Session.
    */
-  async hostedSessionIdForLocalSession(localSessionId: string): Promise<string | undefined> {
+  async #newestMappingForLocalSession(localSessionId: string): Promise<SandboxRecord | undefined> {
     const records = await this.#records()
     let newest: SandboxRecord | undefined
     for (const record of records.values()) {
       if (record.deleted || record.localSessionId !== localSessionId) continue
       if (newest === undefined || record.updatedAt > newest.updatedAt) newest = record
     }
-    return newest?.hostedSessionId
+    return newest
   }
 
-  /**
-   * The local id the login's newest mapping for a local Session already wrote.
-   * A resumed create reuses it so its replay updates the one local box the
-   * earlier attempt persisted instead of writing a second record for the same
-   * hosted Session.
-   */
-  async hostedLocalIdForLocalSession(localSessionId: string): Promise<string | undefined> {
-    const records = await this.#records()
-    let newest: SandboxRecord | undefined
-    for (const record of records.values()) {
-      if (record.deleted || record.localSessionId !== localSessionId) continue
-      if (newest === undefined || record.updatedAt > newest.updatedAt) newest = record
-    }
-    return newest?.localId
+  /** The hosted Session ID the current login maps a local Session to. */
+  async hostedSessionIdForLocalSession(localSessionId: string): Promise<string | undefined> {
+    return (await this.#newestMappingForLocalSession(localSessionId))?.hostedSessionId
   }
 
   async #saveRecord(record: SandboxRecord): Promise<void> {
@@ -1081,17 +1072,14 @@ export class OcboxSandboxProvider implements SandboxProvider {
     // `ls`/`destroy` would see two local boxes for one hosted box.
     const resumed =
       replay !== undefined && replay.attempt > 1
-        ? {
-            session: await this.hostedSessionIdForLocalSession(request.sessionId),
-            localId: await this.hostedLocalIdForLocalSession(request.sessionId),
-          }
+        ? await this.#newestMappingForLocalSession(request.sessionId)
         : undefined
     // A resumed create whose earlier attempt already mapped the key's box
     // adopts that mapping instead of asking again, so a second resume can
     // never map a second box for a key whose first answer was lost after the
     // mapping was written. A mapping the API no longer holds falls through to
     // the replay, which is the authority on what the key answers.
-    if (resumed?.session !== undefined && resumed.localId !== undefined) {
+    if (resumed !== undefined) {
       const existing = (await this.#records()).get(resumed.localId)
       if (existing !== undefined && !existing.deleted && !existing.stale) {
         let session: HostedSession | undefined
@@ -1107,7 +1095,7 @@ export class OcboxSandboxProvider implements SandboxProvider {
           // primary binding exists. Report that as a pending create the same
           // way a fresh create waits, rather than reading a missing binding
           // as a stopped box (or crashing on it).
-          return this.#resumeMappedCreate(context, request, existing, session)
+          return this.#resumeMappedCreate(context, request, existing, session, replay)
         }
       }
     }
@@ -1151,8 +1139,8 @@ export class OcboxSandboxProvider implements SandboxProvider {
           message:
             'The hosted service refused the create replay: this Idempotency-Key was already used ' +
             'with a different request body, so the stored create cannot be replayed. A box may ' +
-            'exist for this key; list your boxes with `ocbox session list` and adopt the one this ' +
-            'create made with `ocbox use ses_...`.',
+            'exist for this key; list your boxes with `ocbox ls` and adopt the one this create ' +
+            'made with `ocbox use ses_...`.',
           providerCode: 'IDEMPOTENCY_CONFLICT',
           requestId: toRequestId(created.requestId),
           details: { nextStep: 'ocbox use ses_...' },
@@ -1193,10 +1181,7 @@ export class OcboxSandboxProvider implements SandboxProvider {
         record = await this.#claimRecord({
           hostedSessionId: session.id,
           ...(sandboxId === null ? {} : { hostedSandboxId: sandboxId }),
-          localId:
-            resumed?.session === session.id && resumed.localId !== undefined
-              ? resumed.localId
-              : this.#createId(),
+          localId: resumed?.hostedSessionId === session.id ? resumed.localId : this.#createId(),
           now,
           replay: replay !== undefined && replay.attempt > 1,
           request,
@@ -1224,10 +1209,7 @@ export class OcboxSandboxProvider implements SandboxProvider {
       if (record !== undefined) return
       record = await this.#claimRecord({
         hostedSessionId: sessionId,
-        localId:
-          resumed?.session === sessionId && resumed.localId !== undefined
-            ? resumed.localId
-            : this.#createId(),
+        localId: resumed?.hostedSessionId === sessionId ? resumed.localId : this.#createId(),
         now: this.#now(),
         replay: replay !== undefined && replay.attempt > 1,
         request,
@@ -1291,6 +1273,7 @@ export class OcboxSandboxProvider implements SandboxProvider {
     request: CreateSandboxRequest,
     record: SandboxRecord,
     observed: HostedSession,
+    replay: HostedCreateReplay | undefined,
   ): Promise<SandboxMutationResult> {
     const usable =
       resolvePrimaryBinding(observed) !== null && observed.normalizedState === 'running'
@@ -1313,7 +1296,7 @@ export class OcboxSandboxProvider implements SandboxProvider {
         ),
       }
     }
-    return this.#finishPendingCreate(context, request, record, observed)
+    return this.#finishPendingCreate(context, request, record, observed, replay)
   }
 
   /**
@@ -1328,6 +1311,7 @@ export class OcboxSandboxProvider implements SandboxProvider {
     request: CreateSandboxRequest,
     record: SandboxRecord,
     observed: HostedSession,
+    replay: HostedCreateReplay | undefined,
   ): Promise<SandboxMutationResult> {
     const deadline = this.#lifecycleDeadline()
     let latest = observed
@@ -1359,12 +1343,19 @@ export class OcboxSandboxProvider implements SandboxProvider {
     if (primary === null || session === null) {
       // The Session exists and is named by the record. The local id and the
       // pending intent both survive, so the next `start` replays the same key
-      // and body against the same box.
+      // and body against the same box. Naming the resume count shows how
+      // close this create is to the ceiling past which it is no longer
+      // resumed, so the user can start fresh before it is cleared.
+      const progress =
+        replay?.resumeCeiling === undefined || replay.attempt > replay.resumeCeiling
+          ? ''
+          : `; this is resume ${replay.attempt} of ${replay.resumeCeiling}`
       throw new OcboxError({
         code: 'SANDBOX_NOT_READY',
         message:
           `The box for this create is still starting (${record.hostedSessionId}, ` +
-          `${latest.normalizedState}); run \`ocbox start\` again to resume the same create.`,
+          `${latest.normalizedState})${progress}. Run \`ocbox start\` again to resume the ` +
+          'same create.',
         providerCode: 'CREATE_PENDING',
         requestId: context.requestId,
         details: {

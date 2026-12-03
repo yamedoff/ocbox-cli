@@ -38,6 +38,12 @@ type LifecycleAction = Extract<
   'create' | 'start' | 'resume' | 'pause' | 'stop' | 'destroy'
 >
 
+/** A create intent that can no longer be resumed, and what it saw. */
+interface CreateIntentExhaustion {
+  readonly resumes: number
+  readonly hostedSessionId?: string
+}
+
 export interface SessionView {
   readonly selected: boolean
   readonly session: Session
@@ -601,7 +607,7 @@ export class LifecycleService {
     let attempt = 0
     let specification: ReturnType<typeof toSandboxSpec> | undefined
     let stored: PendingCreateBody | undefined
-    let exhausted: { resumes: number; hostedSessionId?: string } | undefined
+    let exhausted: CreateIntentExhaustion | undefined
     await this.#update((current) => {
       const next = copyState(current)
       const latest = next.sessions[session.id]
@@ -662,7 +668,14 @@ export class LifecycleService {
       attempt,
     }
     const sends = stored?.sends ?? 0
-    const replay = stored === undefined ? undefined : { body: stored.body, attempt: stored.sends }
+    const replay =
+      stored === undefined
+        ? undefined
+        : {
+            body: stored.body,
+            attempt: stored.sends,
+            resumeCeiling: LifecycleService.CREATE_RESUME_CEILING,
+          }
     const reserved = operation
     try {
       const result = await this.#abortable(
@@ -695,7 +708,8 @@ export class LifecycleService {
   /**
    * How many unanswered sends one intent gets before the CLI stops resuming
    * it. Every resume after a 5xx or a lost answer spends one; a refusal or a
-   * success ends the intent and is not counted here.
+   * success ends the intent and is not counted here. A pending create names
+   * this ceiling so the user can see how close it is.
    */
   static readonly CREATE_RESUME_CEILING = 5
   /** Age after which an intent that keeps losing its answer is no longer resumed. */
@@ -710,7 +724,7 @@ export class LifecycleService {
    */
   #createAttemptsExhausted(
     pending: PendingCreateBody | undefined,
-  ): { resumes: number; hostedSessionId?: string } | undefined {
+  ): CreateIntentExhaustion | undefined {
     if (pending === undefined) return undefined
     const resumes = pending.resumes ?? 0
     const firstSentAt = pending.firstSentAt === undefined ? NaN : Date.parse(pending.firstSentAt)
@@ -726,7 +740,7 @@ export class LifecycleService {
     }
   }
 
-  #createExhausted(exhausted: { resumes: number; hostedSessionId?: string }): OcboxError {
+  #createExhausted(exhausted: CreateIntentExhaustion): OcboxError {
     const box =
       exhausted.hostedSessionId === undefined
         ? 'No hosted box was reported for this create.'

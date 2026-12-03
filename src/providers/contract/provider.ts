@@ -187,6 +187,12 @@ export interface HostedCreateReplay {
   readonly body: HostedCreateBody
   /** How many times the key has been sent, including this attempt. */
   readonly attempt: number
+  /**
+   * How many unanswered sends this intent gets before the caller stops
+   * resuming it. Absent when this send is not a resume. A pending create
+   * names both counts so the user sees the progress toward the ceiling.
+   */
+  readonly resumeCeiling?: number
 }
 
 export const CancelExecutionRequestSchema = z.strictObject({

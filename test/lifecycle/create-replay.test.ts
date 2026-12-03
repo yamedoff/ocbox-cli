@@ -316,6 +316,7 @@ type ServiceOptions = {
   lost?: number
   mode?: 'after-mapping' | 'before-mapping'
   waitOptions?: OcboxProviderOptions['waitOptions']
+  now?: () => Date
 }
 
 function lostAnswerService(
@@ -337,7 +338,7 @@ function lostAnswerService(
     store: new LifecycleStore(directory, PROJECT_ID),
     registry: new ProviderRegistry().register('ocbox', () => provider),
     createId: sequenceOfIds(),
-    now: () => new Date(TEST_NOW),
+    now: options.now ?? (() => new Date(TEST_NOW)),
   })
 }
 
@@ -509,6 +510,11 @@ describe('A95: a lost create is found by replaying its own Idempotency-Key', () 
       providerCode: 'IDEMPOTENCY_CONFLICT',
       details: { nextStep: 'ocbox use ses_...' },
     })
+    // A lost create is listed by the lifecycle command the exhaustion message
+    // already names, not the hosted-session one: the box this key may have
+    // made is a local Session once adopted, and `ocbox ls` lists it.
+    expect(String((conflict as Error).message)).toContain('`ocbox ls`')
+    expect(String((conflict as Error).message)).not.toContain('`ocbox session list`')
     // The Session is kept: a box may exist under the key, and only the user
     // can adopt it by its server id.
     const state = await lifecycleState(directory)
@@ -753,10 +759,44 @@ describe('review round: a resume whose mapped box is not running yet', () => {
       providerCode: 'CREATE_PENDING',
       details: { nextStep: 'ocbox start' },
     })
+    // The message names which resume this was, so the user sees how close the
+    // create is to the ceiling after which it is no longer resumed. The first
+    // send is lost and this is the first replay, so it is send 2 of 5.
+    expect(String((pending as Error).message)).toContain('resume 2 of 5')
     // The intent and its mapping survive for the next resume.
     const state = await lifecycleState(directory)
     expect(Object.values(state.sessions)[0]?.state).toBe('creating')
     expect(Object.values(state.hostedMappings).flatMap((r) => Object.values(r))).toHaveLength(1)
+  })
+
+  it('advances the resume count in each pending message', async () => {
+    const directory = await temporaryDirectory()
+    // The mapped box never binds, so every start is another resume of the same
+    // create. Each pending message must name a higher count: a message stuck
+    // on "resume 2 of 5" would hide that the ceiling is getting closer.
+    const stub = await stubApi({
+      creates: [{ kind: 'accepted', sessionId: HOSTED_SESSION_ID }],
+      sessions: { [HOSTED_SESSION_ID]: startingSessionBody(HOSTED_SESSION_ID) },
+      startingSessions: [HOSTED_SESSION_ID],
+    })
+    const service = lostAnswerService(directory, stub.api, {
+      mode: 'after-mapping',
+      waitOptions: {
+        healthyPollMilliseconds: 1,
+        healthyPollMaxMilliseconds: 1,
+        deadlineMilliseconds: 1,
+      },
+    })
+    await expect(service.start(true)).rejects.toMatchObject({ code: 'PROVIDER_TIMEOUT' })
+    const counts: number[] = []
+    for (let resume = 0; resume < 3; resume += 1) {
+      const pending = await service.start().catch((error: unknown) => error)
+      expect(pending).toMatchObject({ code: 'SANDBOX_NOT_READY', providerCode: 'CREATE_PENDING' })
+      const match = /resume (\d+) of (\d+)/.exec(String((pending as Error).message))
+      expect(match?.[2]).toBe('5')
+      counts.push(Number(match?.[1]))
+    }
+    expect(counts).toEqual([2, 3, 4])
   })
 })
 
@@ -840,6 +880,53 @@ describe('review round: an unanswered create stops being resumable', () => {
       details: { nextStep: 'ocbox start --new' },
     })
     expect(exhausted?.message).toContain(HOSTED_SESSION_ID)
+  })
+
+  it('stops resuming an intent older than the TTL even under the resume ceiling', async () => {
+    const directory = await temporaryDirectory()
+    // A create whose key keeps losing its answer is resumed at most once per
+    // day in practice, so the resume count alone would keep an abandoned
+    // intent alive forever. The intent records when it was first sent, and an
+    // intent older than 24 h is refused and cleared without another send.
+    const stub = await stubApi({
+      creates: [
+        { kind: 'accepted', sessionId: HOSTED_SESSION_ID },
+        { kind: 'server-error', status: 503 },
+      ],
+    })
+    let clock = new Date(TEST_NOW)
+    const service = lostAnswerService(directory, stub.api, {
+      mode: 'before-mapping',
+      now: () => clock,
+    })
+    await expect(service.start(true)).rejects.toMatchObject({ code: 'PROVIDER_TIMEOUT' })
+    // One resume spends one of the five, and a second proves the intent stays
+    // resumable well before the ceiling.
+    await expect(service.start()).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' })
+    const before = await lifecycleState(directory)
+    expect(Object.values(before.pendingCreateBodies)[0]?.resumes).toBe(2)
+    const posts = stub.posted.length
+
+    const ttl = (LifecycleService as unknown as { CREATE_INTENT_TTL_MILLISECONDS: number })
+      .CREATE_INTENT_TTL_MILLISECONDS
+    // One millisecond short of the TTL still resumes.
+    clock = new Date(TEST_NOW + ttl - 1)
+    await expect(service.start()).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' })
+    expect(stub.posted.length).toBe(posts + 1)
+
+    // At the TTL the intent expires: no send is made, and the same guidance a
+    // spent ceiling raises is returned.
+    clock = new Date(TEST_NOW + ttl)
+    const expired = await service.start().catch((error: unknown) => error)
+    expect(expired).toMatchObject({
+      code: 'PROVIDER_UNAVAILABLE',
+      details: { nextStep: 'ocbox start --new' },
+    })
+    expect(stub.posted.length).toBe(posts + 1)
+    const cleared = await lifecycleState(directory)
+    expect(Object.keys(cleared.pendingCreateBodies)).toHaveLength(0)
+    expect(Object.keys(cleared.sessions)).toHaveLength(0)
+    expect(cleared.activeSessionId).toBeNull()
   })
 })
 
