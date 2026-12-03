@@ -181,6 +181,35 @@ export class OcboxApiClient {
   }
 
   /**
+   * Reads the account's billing state (`GET /v1/billing`). The pinned generated
+   * client still names the retired `/v1/billing/wallet` route, so the current
+   * route is requested here through the same authenticated transport and the
+   * same failure mapping as `listSizes`. A deployment with no billing answers
+   * 404; the caller judges that status itself.
+   */
+  async getBilling(signal?: AbortSignal): Promise<ApiResult<unknown>> {
+    const base = this.#protocol.issuer.replace(/\/v1\/?$/, '').replace(/\/$/, '')
+    const response = await this.#transport.fetch(new URL(`${base}/v1/billing`), {
+      method: 'GET',
+      headers: { accept: 'application/json', 'user-agent': OCBOX_CLI_USER_AGENT },
+      ...(signal === undefined ? {} : { signal }),
+    })
+    const text = await response.text()
+    let body: unknown = null
+    try {
+      body = text.length === 0 ? null : JSON.parse(text)
+    } catch {
+      // A body that is not JSON is judged by its status alone; never echoed.
+    }
+    return {
+      body,
+      replay: false,
+      requestId: response.headers.get('x-request-id'),
+      status: response.status,
+    }
+  }
+
+  /**
    * Reads whether a GPU box can be created right now. Like `listSizes`, the
    * pinned generated client predates this route, so it travels through the same
    * authenticated transport and the same failure mapping as every other call.
@@ -428,6 +457,9 @@ export class OcboxApiClient {
       nextStep: envelope.nextStep,
       limitName: envelope.limitName,
       limitValue: envelope.limitValue,
+      // `envelopeOf` reads the Worker's flat `AUTH_REFUSED` body as just a
+      // code and reason; the mapper then supplies the closed catalogue's text.
+      flatAuthRefusal: envelope.code === 'AUTH_REFUSED',
       status: result.status,
     })
   }

@@ -54,8 +54,8 @@ function metadataInput(overrides: { issuer?: string; clientId?: string } = {}) {
 }
 
 describe('auth runtime resolution', () => {
-  it('uses the named staging default without flags or environment', () => {
-    expect(resolveAuthEndpoints({}, {}).issuer).toBe('https://api.staging.opencloudbox.dev')
+  it('uses the neutral public default without flags or environment', () => {
+    expect(resolveAuthEndpoints({}, {}).issuer).toBe('https://api.opencloudbox.dev')
     expect(resolveAuthEndpoints({}, { OCBOX_API_URL: 'https://env.test' }).issuer).toBe(
       'https://env.test',
     )
@@ -165,6 +165,66 @@ describe('hosted token manager runtime construction', () => {
     })
 
     await expect(manager.getValidCredential()).rejects.toBeInstanceOf(AuthBindingError)
+  })
+
+  it('tells a user who signed in against the previous default API how to recover after upgrade', async () => {
+    const stateDirectory = await temporaryStateDirectory()
+    const store = new MemoryCredentialStore()
+    await store.set(
+      TEST_KEY,
+      credentialFromTokenPair({ ...tokenPair('a'), scope: endpoints.scopes.join(' ') }, TEST_NOW),
+    )
+    const metadata = new AuthMetadataStore(join(stateDirectory, 'auth.json'))
+    // The credential was minted by the pre-upgrade default, which is no longer
+    // the configured address; the binding must refuse it, untranslated.
+    await metadata.save(
+      AuthMetadataSchema.parse(metadataInput({ issuer: 'https://previous-default.test' })),
+    )
+    const manager = createHostedTokenManager({
+      clock: fixedClock(TEST_NOW),
+      credentialStore: store,
+      endpoints,
+      fetch: () => Promise.reject(new Error('the network must not run')),
+      stateDirectory,
+    })
+
+    const error = await manager.getValidCredential().catch((caught: unknown) => caught)
+
+    expect(error).toBeInstanceOf(AuthBindingError)
+    expect((error as { code?: unknown }).code).toBe('AUTH_FORBIDDEN')
+    const message = (error as Error).message
+    // The message names both remedies and stays address-agnostic.
+    expect(message).toContain('pass the matching --api-url')
+    expect(message).toContain('run `ocbox auth login` again against the configured address')
+    expect(message).not.toContain('previous-default.test')
+    expect(message).not.toContain(endpoints.issuer)
+    // Failing closed leaves the credential in place; no silent re-binding happened.
+    expect(store.values.size).toBe(1)
+    expect((await metadata.load())?.issuer).toBe('https://previous-default.test')
+  })
+
+  it('keeps old-address credentials usable when the old address is named explicitly', async () => {
+    const stateDirectory = await temporaryStateDirectory()
+    const store = new MemoryCredentialStore()
+    await store.set(
+      TEST_KEY,
+      credentialFromTokenPair({ ...tokenPair('a'), scope: endpoints.scopes.join(' ') }, TEST_NOW),
+    )
+    const previous = protocolEndpointsFromIssuer('https://previous-default.test')
+    await new AuthMetadataStore(join(stateDirectory, 'auth.json')).save(
+      AuthMetadataSchema.parse(metadataInput({ issuer: previous.issuer })),
+    )
+    const manager = createHostedTokenManager({
+      clock: fixedClock(TEST_NOW),
+      credentialStore: store,
+      endpoints: previous,
+      fetch: () => Promise.reject(new Error('the network must not run')),
+      stateDirectory,
+    })
+
+    await expect(manager.getValidCredential()).resolves.toMatchObject({
+      accessToken: 'a'.repeat(48),
+    })
   })
 
   it('binds the credential to the configured client id', async () => {

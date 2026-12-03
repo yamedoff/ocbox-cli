@@ -5,9 +5,11 @@ import {
 } from '../api/generated/client.js'
 import { OcboxError } from '../errors/index.js'
 import { assertCliVersionSupported } from '../version/gate.js'
+import { cliVersion } from '../version/current.js'
 import { AuthenticatedHttpClient } from './authenticated-client.js'
 import { type HostedProtocolEndpoints, DEFAULT_HTTP_TIMEOUT_MILLISECONDS } from './config.js'
 import { AuthBindingError, newRequestId } from './errors.js'
+import { identityFromMe } from './identity.js'
 import type { FetchPort } from './ports.js'
 import type { HostedTokenManager } from './token-manager.js'
 
@@ -23,6 +25,25 @@ export interface AuthenticatedTransportOptions {
   readonly apiOrigin?: string | undefined
   /** Maximum generated-client response body size; defaults to 16 MiB. */
   readonly maxResponseBytes?: number | undefined
+}
+
+/**
+ * The login identity read needs the same transport guarantees without a
+ * token manager: its access token is not in the store yet, and the read must
+ * never trigger a refresh or touch the credential store.
+ */
+export interface LoginSubjectReaderOptions {
+  readonly fetch?: FetchPort | undefined
+  readonly timeoutMilliseconds?: number | undefined
+  /** Certified API base the just-issued bearer was minted for. */
+  readonly apiOrigin: string
+  /** Maximum identity response body size; defaults to 16 MiB. */
+  readonly maxResponseBytes?: number | undefined
+}
+
+/** The login identity read; see `createLoginSubjectReader`. */
+export interface LoginSubjectReader {
+  readSubject(accessToken: string, signal?: AbortSignal | undefined): Promise<string | null>
 }
 
 type HeaderInput = NonNullable<RequestInit['headers']>
@@ -245,44 +266,114 @@ export function createAuthenticatedTransport(
     timeoutMilliseconds,
     tokens,
   })
-  return {
-    async fetch(input: string | URL | Request, init: RequestInit = {}): Promise<Response> {
-      // The startup gate already told the user to update; do not send a request
-      // the hosted API will reject, and do not let a local command fail here.
-      assertCliVersionSupported()
-      const request = input instanceof Request ? input : null
-      const url = request === null ? input : request.url
-      const method = init.method ?? request?.method ?? 'GET'
-      // RequestInit headers replace a Request object's headers under Fetch
-      // semantics. Resolve one effective set before extracting the replay key
-      // so a hidden second source can never influence retry eligibility.
-      const effectiveHeaders = init.headers ?? request?.headers
-      const idempotencyKey = singleHeaderValue(effectiveHeaders, 'idempotency-key')
-      // An explicit null body/signal in RequestInit clears the corresponding
-      // Request value. Nullish coalescing would accidentally resurrect a
-      // Request body or signal that Fetch semantics say the init replaces.
-      const hasInitBody = Object.hasOwn(init, 'body')
-      const rawBody = hasInitBody ? init.body : (request?.body ?? undefined)
-      const body = rawBody === null ? undefined : rawBody
-      if (body !== undefined && typeof body !== 'string') {
-        throw new TypeError('The hosted API transport carries JSON string bodies only')
-      }
-      const hasInitSignal = Object.hasOwn(init, 'signal')
-      const rawSignal = hasInitSignal ? init.signal : (request?.signal ?? undefined)
-      const signal = rawSignal === null ? undefined : rawSignal
-      const result = await client.request({
+  /** Normalizes Fetch input/init into one authenticated request. */
+  const requestOf = (input: string | URL | Request, init: RequestInit) => {
+    const request = input instanceof Request ? input : null
+    const url = request === null ? input : request.url
+    const method = init.method ?? request?.method ?? 'GET'
+    // RequestInit headers replace a Request object's headers under Fetch
+    // semantics. Resolve one effective set before extracting the replay key
+    // so a hidden second source can never influence retry eligibility.
+    const effectiveHeaders = init.headers ?? request?.headers
+    const idempotencyKey = singleHeaderValue(effectiveHeaders, 'idempotency-key')
+    // An explicit null body/signal in RequestInit clears the corresponding
+    // Request value. Nullish coalescing would accidentally resurrect a
+    // Request body or signal that Fetch semantics say the init replaces.
+    const hasInitBody = Object.hasOwn(init, 'body')
+    const rawBody = hasInitBody ? init.body : (request?.body ?? undefined)
+    const body = rawBody === null ? undefined : rawBody
+    if (body !== undefined && typeof body !== 'string') {
+      throw new TypeError('The hosted API transport carries JSON string bodies only')
+    }
+    const hasInitSignal = Object.hasOwn(init, 'signal')
+    const rawSignal = hasInitSignal ? init.signal : (request?.signal ?? undefined)
+    const signal = rawSignal === null ? undefined : rawSignal
+    return {
+      request: {
         ...(body === undefined ? {} : { body }),
         headers: plainHeaders(effectiveHeaders),
         ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
         method,
         ...(signal === undefined ? {} : { signal }),
         url: typeof url === 'string' || url instanceof URL ? url : String(url),
-      })
+      },
+      signal,
+    }
+  }
+  return {
+    async fetch(input: string | URL | Request, init: RequestInit = {}): Promise<Response> {
+      // The startup gate already told the user to update; do not send a request
+      // the hosted API will reject, and do not let a local command fail here.
+      assertCliVersionSupported()
+      const { request: outbound, signal } = requestOf(input, init)
+      const result = await client.request(outbound)
       return boundedResponse(result.response, {
         maxBytes: maxResponseBytes,
         ...(signal === undefined ? {} : { signal }),
         timeoutMilliseconds,
       })
+    },
+  }
+}
+
+/**
+ * The login identity read. `ocbox auth login` has just received an access
+ * token that is not in the credential store yet, so this reader sends it
+ * explicitly through the same `AuthenticatedHttpClient` every other call uses:
+ * origin and base-path binding, redirect refusal, the standard deadline, and
+ * the response-size ceiling. It never reads, refreshes, or clears the
+ * credential store, so the read cannot trigger a rotation or disturb the
+ * commit that follows. A server user id from `/v1/me` is the only thing kept;
+ * an unexpected or unreadable body yields no subject rather than an error.
+ */
+export function createLoginSubjectReader(options: LoginSubjectReaderOptions): LoginSubjectReader {
+  const maxResponseBytes = options.maxResponseBytes ?? DEFAULT_HOSTED_RESPONSE_LIMIT_BYTES
+  if (!Number.isSafeInteger(maxResponseBytes) || maxResponseBytes <= 0) {
+    throw new TypeError('The hosted response limit must be a positive integer')
+  }
+  const timeoutMilliseconds = options.timeoutMilliseconds ?? DEFAULT_HTTP_TIMEOUT_MILLISECONDS
+  const client = new AuthenticatedHttpClient({
+    apiOrigin: options.apiOrigin,
+    fetch: options.fetch ?? defaultFetch,
+    // One attempt: the read is best effort and must never add the transport's
+    // retry delays to a login, so a deadline or a refused connection ends it.
+    retryDelaysMilliseconds: [],
+    timeoutMilliseconds,
+  })
+  const base = options.apiOrigin.replace(/\/v1\/?$/, '').replace(/\/$/, '')
+  return {
+    async readSubject(accessToken: string, signal?: AbortSignal): Promise<string | null> {
+      // The startup gate already told the user to update; do not send a
+      // request the hosted API will reject.
+      assertCliVersionSupported()
+      const result = await client.requestWithToken(
+        {
+          headers: {
+            accept: 'application/json',
+            'user-agent': `ocbox-cli/${cliVersion()}`,
+          },
+          method: 'GET',
+          ...(signal === undefined ? {} : { signal }),
+          url: new URL(`${base}/v1/me`),
+        },
+        accessToken,
+      )
+      if (result.response.status !== 200) {
+        void result.response.body?.cancel().catch(() => undefined)
+        return null
+      }
+      const response = boundedResponse(result.response, {
+        maxBytes: maxResponseBytes,
+        ...(signal === undefined ? {} : { signal }),
+        timeoutMilliseconds,
+      })
+      try {
+        return identityFromMe((await response.json()) as unknown).subject
+      } catch {
+        // An unreadable body is not a login failure; the first hosted command
+        // retries the identity read and reports its own typed error.
+        return null
+      }
     },
   }
 }
