@@ -208,6 +208,19 @@ export async function runExecutionHelper(
   terminal = true
   if (timeout !== undefined) clearTimeout(timeout)
   if (forceTimer !== undefined) clearTimeout(forceTimer)
+  // After a cancellation or timeout the direct child can exit before the rest
+  // of its process group does: the graceful SIGTERM was sent to the whole
+  // group, but a descendant may have missed it or ignored it. The direct child
+  // is gone, so this second SIGKILL to the group is the only remaining chance
+  // to kill anything still running in it. Clearing the escalation timer above
+  // is what used to let such descendants outlive the run.
+  //
+  // POSIX only: the Windows branch always sends `taskkill /t /f`, which has no
+  // graceful phase to miss, and a dead child's pid may already be recycled
+  // (taskkill addresses a pid, not a process group).
+  if (cancellationReason !== undefined && platform !== 'win32') {
+    terminateTree(child, platform, true)
+  }
   options.signal?.removeEventListener('abort', cancel)
   await Promise.all([stdoutPump, stderrPump])
 

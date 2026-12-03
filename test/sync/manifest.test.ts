@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readdir, rm, symlink, utimes, writeFile } from 'node:fs
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { snapshotEntries } from '../../src/sync/baseline.js'
 import {
   assertManifestTransferable,
   MAX_SYNC_BLOCKED,
@@ -334,5 +335,29 @@ describe('source manifest', () => {
       // Case-insensitive filesystems cannot contain the hostile fixture at all.
       expect(manifest.collisions).toEqual([])
     }
+  })
+
+  it('records a nested owned-tree manifest as excluded, not as source content', async () => {
+    const directory = await root()
+    await mkdir(join(directory, 'pkg'), { recursive: true })
+    await writeFile(join(directory, 'pkg', '.ocb-cas-owned.json'), '{}')
+    await writeFile(join(directory, 'pkg', 'index.js'), 'x')
+
+    // Without the name option the record scans as an ordinary file; the
+    // workspace push passes the name, and then the nested record is recorded as
+    // excluded (so the push names it) instead of riding into the plan, where
+    // the wire contract would refuse the path.
+    const plain = await scanSourceManifest(directory)
+    expect(plain.entries.find((entry) => entry.path === 'pkg/.ocb-cas-owned.json')).toMatchObject({
+      exclusionReason: null,
+    })
+    const manifest = await scanSourceManifest(directory, {
+      ownedManifestName: '.ocb-cas-owned.json',
+    })
+    expect(
+      manifest.entries.find((entry) => entry.path === 'pkg/.ocb-cas-owned.json'),
+    ).toMatchObject({ exclusionReason: 'user-rule' })
+    expect(manifest.blocked).toEqual([])
+    expect(snapshotEntries(manifest).map((entry) => entry.path)).toEqual(['pkg', 'pkg/index.js'])
   })
 })
