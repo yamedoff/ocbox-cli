@@ -1,4 +1,5 @@
-import { join } from 'node:path'
+import { readFile } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
 import { resolveCurrentPlatformPaths } from '../platform/paths.js'
 import { doNotTrackRequested } from '../privacy/do-not-track.js'
 import { apiUrlFromArgv, checkCliVersionGateCached } from './gate.js'
@@ -89,13 +90,8 @@ export function versionGateSkipped(
   )
 }
 
-/** The last value given for `--<name> VALUE`, `--<name>=VALUE`, or the environment. */
-function optionOrEnvironment(
-  argv: readonly string[],
-  name: string,
-  environmentName: string,
-  environment: NodeJS.ProcessEnv,
-): string | undefined {
+/** The last value given for `--<name> VALUE` or `--<name>=VALUE`, without the environment. */
+function optionValue(argv: readonly string[], name: string): string | undefined {
   for (let index = 0; index < argv.length; index += 1) {
     const token = argv[index]
     if (token === '--') break
@@ -103,15 +99,42 @@ function optionOrEnvironment(
     const inline = new RegExp(`^--${name}=(.*)$`).exec(token ?? '')
     if (inline !== null && inline[1] !== undefined) return inline[1]
   }
-  // Environment is an index signature; bracket access is required by TypeScript.
-  // biome-ignore lint/complexity/useLiteralKeys: see explanation above
-  return environment[environmentName]
+  return undefined
+}
+
+/** The last value given for `--<name> VALUE`, `--<name>=VALUE`, or the environment. */
+function optionOrEnvironment(
+  argv: readonly string[],
+  name: string,
+  environmentName: string,
+  environment: NodeJS.ProcessEnv,
+): string | undefined {
+  return optionValue(argv, name) ?? environment[environmentName]
+}
+
+/** The saved project ID from the project file a command would have read. */
+async function configProjectId(argv: readonly string[]): Promise<string | undefined> {
+  // Same default and same base directory as `resolveConfigPath`: a relative
+  // `--config` is resolved against the current working directory.
+  const configPath = resolve(optionValue(argv, 'config') ?? 'opencloudbox.toml')
+  try {
+    const { parseProjectConfig } = await import('../config/index.js')
+    return parseProjectConfig(await readFile(configPath, 'utf8')).projectId
+  } catch {
+    // An absent or unreadable file means no project is selected through it;
+    // the daemon is then left to expire on its own idle timeout. Config
+    // validation is the command's job, not the switch's.
+    return undefined
+  }
 }
 
 /**
  * The warm-session daemon from a previous command, if it is running, is
- * stopped when background work is off: the opt-out has to end the whole
- * background feature, not only new daemons this invocation would start.
+ * stopped when an environment variable says background work is off: the
+ * opt-out has to end the whole background feature, not only new daemons this
+ * invocation would start. The project-file switch is not consulted here (it
+ * would mean reading a file before the gate decides), so `background = false`
+ * starts no daemon but leaves a running one to its idle timeout.
  * Best effort — a daemon that cannot be reached or signalled simply expires on
  * its own idle timeout.
  */
@@ -121,11 +144,13 @@ export async function stopWarmDaemon(
 ): Promise<void> {
   if (!doNotTrackRequested(environment)) return
   // The daemon's socket is keyed by the API URL, project ID and state
-  // directory the starting command used. Each is read the same way that
-  // command reads it; one that is only in the project file is not known here
-  // (the gate deliberately does not read the file), so that daemon expires on
-  // its idle timeout instead.
-  const projectId = optionOrEnvironment(argv, 'project', 'OCBOX_PROJECT_ID', environment)
+  // directory the starting command used, so each is resolved the way a command
+  // resolves it: flag, then environment, then the project file for the project
+  // ID. The fast paths (`--version`, `--help`, `auth status`) never reach this
+  // function; they answer without loading the startup module at all.
+  const projectId =
+    optionOrEnvironment(argv, 'project', 'OCBOX_PROJECT_ID', environment) ??
+    (await configProjectId(argv))
   if (projectId === undefined) return
   const stateDirectory =
     optionOrEnvironment(argv, 'state-dir', 'OCBOX_STATE_DIR', environment) ??

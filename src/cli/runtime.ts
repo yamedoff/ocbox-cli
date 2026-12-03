@@ -65,7 +65,8 @@ previews = "authenticated_only"
 
 # This CLI sends no telemetry. The only background work it can start is an
 # optional local warm-session daemon; set background = false to start none.
-# DO_NOT_TRACK=1 or OCBOX_TELEMETRY=0 in the environment turns it off too.
+# DO_NOT_TRACK=1 or OCBOX_TELEMETRY=0 in the environment turns it off too, and
+# a variable that says "on" wins over this table.
 [privacy]
 # background = true
 

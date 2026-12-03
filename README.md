@@ -332,7 +332,12 @@ This CLI sends no telemetry. It has no analytics, crash reporting, usage
 events, tracing export, or experience-improvement program, and it does not
 invent request identifiers: every request carries only the fields the API needs
 to serve it. The default build makes no network request that the command you
-typed does not need.
+typed does not need, other than the version check described below.
+
+In one sentence: `DO_NOT_TRACK=1` stops the warm-session daemon and the
+background version check on purely local commands, but it does not stop the
+version check that rides along with a command that talks to the service, and it
+does not stop an explicit `ocbox update --check`.
 
 The only requests the CLI can make are:
 
@@ -341,7 +346,7 @@ The only requests the CLI can make are:
 | The commands you run | The hosted API you are signed in to, and its OAuth endpoints for login, refresh, and logout | While the command runs |
 | Login browser page | The authorization page of the API you are signing in to | Only for `ocbox auth login`, until you approve |
 | Version gate | `GET /v1/meta` on that same API | At most once every five minutes; it carries only the client version and never a credential |
-| Release check | The public GitHub release page and the GitHub API | Only for `ocbox update` and `ocbox update --check` |
+| Release check | The public GitHub release page and the GitHub API; for a real `ocbox update` (not `--check`), the npm registry as well, with npm's audit, fund and update-notifier checks disabled | Only for `ocbox update` and `ocbox update --check` |
 | Warm-session daemon | A local socket; the daemon itself reads the hosted Session from the same API | Started by `ocbox exec`, exits after ten idle minutes |
 
 There is no background update check: the CLI only asks about releases when you
@@ -363,10 +368,21 @@ You can also set it per project in `opencloudbox.toml`:
 background = false
 ```
 
-With any of these set, the CLI starts no warm-session daemon and stops one left
-by an earlier command. It also skips the version gate for commands that are
-purely local (such as `ocbox sync diff`), so those invocations reach the
-network only for the work you asked for.
+This project-file switch governs the warm-session daemon only. It starts no
+daemon in that project, and it does not change the version gate; only the two
+environment variables do that. It does not stop a daemon that is already
+running, either: set one of the environment variables when you want that. It is
+also the lowest layer of the precedence list below, so an environment variable
+that says `1` keeps the daemon on despite it.
+
+With either environment variable on, the CLI starts no warm-session daemon. Any
+invocation that loads the CLI proper (that is, everything except `ocbox
+--version`, `ocbox --help`, a bare `ocbox`, and `ocbox auth status`, which
+answer from local files without loading it) also stops a daemon left by an
+earlier command, as long as it can resolve the same API, project, and state
+directory that daemon was started with. Those variables also skip the version
+gate for commands that are purely local (such as `ocbox sync diff`), so those
+invocations reach the network only for the work you asked for.
 
 The switch never turns off the command you ran. `DO_NOT_TRACK` and
 `OCBOX_TELEMETRY` describe background work, not the API call a command exists
@@ -375,12 +391,22 @@ still asks about releases because you asked it to. The version gate stays on
 the commands that talk to the service anyway, since it is the check that tells
 you when this CLI is too old to talk to your API.
 
-Precedence, highest first:
+Precedence, highest first. Both variables take the same set of values, `0`,
+`false`, `off`, or `no`, or anything else, but an opt-out variable reads a
+value differently from a telemetry switch:
 
-1. `DO_NOT_TRACK` — any value except `0` or `false` turns background work off.
-2. `OCBOX_TELEMETRY` — `0`, `false`, `off`, or `no` turns it off.
-3. `[privacy] background = false` in `opencloudbox.toml`.
+1. `DO_NOT_TRACK` — off for any non-empty value other than `0`, `false`, `off`,
+   or `no`. That is the standard's convention: the variable only ever opts out.
+2. `OCBOX_TELEMETRY` — off when it is `0`, `false`, `off`, or `no`; any other
+   non-empty value keeps background work on.
+3. `[privacy] background = false` in `opencloudbox.toml` (the warm daemon only).
 4. Otherwise, background work is on.
+
+The first layer that gives an answer decides. A `DO_NOT_TRACK=0` is not an
+answer — it is the documented way to leave the standard variable at its
+default — so `OCBOX_TELEMETRY=0` still turns background work off when it is
+set, and `OCBOX_TELEMETRY=1` keeps the daemon on even under a project file
+that says `background = false`.
 
 ## Toolchain
 

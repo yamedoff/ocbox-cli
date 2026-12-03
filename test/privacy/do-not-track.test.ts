@@ -63,18 +63,28 @@ describe('DO_NOT_TRACK / OCBOX_TELEMETRY', () => {
     expect(doNotTrackRequested({ DO_NOT_TRACK: '   ' })).toBe(false)
   })
 
-  it('honours the CLI-specific spelling when DO_NOT_TRACK is absent', () => {
-    expect(doNotTrackRequested({ OCBOX_TELEMETRY: '0' })).toBe(true)
-    expect(doNotTrackRequested({ OCBOX_TELEMETRY: 'off' })).toBe(true)
-    expect(doNotTrackRequested({ OCBOX_TELEMETRY: 'false' })).toBe(true)
-    expect(doNotTrackRequested({ OCBOX_TELEMETRY: '1' })).toBe(false)
-    expect(doNotTrackRequested({ OCBOX_TELEMETRY: 'yes' })).toBe(false)
+  it('reads the same value set in the CLI-specific spelling', () => {
+    for (const off of ['0', 'false', 'off', 'no', 'OFF', ' No ']) {
+      expect(doNotTrackRequested({ OCBOX_TELEMETRY: off })).toBe(true)
+    }
+    for (const on of ['1', 'true', 'on', 'yes']) {
+      expect(doNotTrackRequested({ OCBOX_TELEMETRY: on })).toBe(false)
+    }
+    // Not set and set to nothing both leave the default (on) in place.
+    expect(doNotTrackRequested({ OCBOX_TELEMETRY: '' })).toBe(false)
+    expect(doNotTrackRequested({ OCBOX_TELEMETRY: '   ' })).toBe(false)
   })
 
   it('lets DO_NOT_TRACK win over an explicit OCBOX_TELEMETRY=1', () => {
     expect(doNotTrackRequested({ DO_NOT_TRACK: '1', OCBOX_TELEMETRY: '1' })).toBe(true)
-    // ...and an explicit "off" in the standard variable is still an opt-in.
-    expect(doNotTrackRequested({ DO_NOT_TRACK: '0', OCBOX_TELEMETRY: '0' })).toBe(false)
+    expect(doNotTrackRequested({ DO_NOT_TRACK: 'yes', OCBOX_TELEMETRY: 'yes' })).toBe(true)
+    // A lone "off" in the standard variable falls through: the CLI-specific
+    // variable still gets to speak, and its "off" is the one that counts.
+    expect(doNotTrackRequested({ DO_NOT_TRACK: '0', OCBOX_TELEMETRY: '0' })).toBe(true)
+    expect(doNotTrackRequested({ DO_NOT_TRACK: 'false', OCBOX_TELEMETRY: 'off' })).toBe(true)
+    // With nothing below it, a standard-variable "off" is the final answer.
+    expect(doNotTrackRequested({ DO_NOT_TRACK: '0', OCBOX_TELEMETRY: '1' })).toBe(false)
+    expect(doNotTrackRequested({ DO_NOT_TRACK: '0' })).toBe(false)
   })
 
   it('reads the project file setting and lets it disable background work', () => {
@@ -83,6 +93,44 @@ describe('DO_NOT_TRACK / OCBOX_TELEMETRY', () => {
     expect(privacyConfigDisablesBackground(undefined)).toBe(false)
     expect(backgroundWorkAllowed({ environment: {}, settings: { background: false } })).toBe(false)
     expect(backgroundWorkAllowed({ environment: {}, settings: { background: true } })).toBe(true)
+  })
+
+  it('applies the documented precedence to the three layers together', () => {
+    // One row per README precedence case: the first layer that answers decides,
+    // with DO_NOT_TRACK's false words meaning "not an answer".
+    const rows: Array<[NodeJS.ProcessEnv, { background: boolean }, boolean]> = [
+      // 4. Nothing set: on.
+      [{}, { background: true }, true],
+      // 3. Only the project file speaks.
+      [{}, { background: false }, false],
+      // 2. OCBOX_TELEMETRY answers either way, over the project file.
+      [{ OCBOX_TELEMETRY: '0' }, { background: true }, false],
+      [{ OCBOX_TELEMETRY: '1' }, { background: false }, true],
+      // 1. DO_NOT_TRACK saying "on" turns background work off, whatever is below.
+      [{ DO_NOT_TRACK: '1' }, { background: true }, false],
+      [{ DO_NOT_TRACK: 'yes', OCBOX_TELEMETRY: '1' }, { background: true }, false],
+      // 1. DO_NOT_TRACK's false words are not an answer: fall through.
+      [{ DO_NOT_TRACK: '0', OCBOX_TELEMETRY: '0' }, { background: true }, false],
+      [{ DO_NOT_TRACK: 'off', OCBOX_TELEMETRY: '1' }, { background: false }, true],
+      [{ DO_NOT_TRACK: '0' }, { background: false }, false],
+      [{ DO_NOT_TRACK: 'no' }, { background: true }, true],
+    ]
+    for (const [environment, settings, expected] of rows) {
+      expect(
+        backgroundWorkAllowed({ environment, settings }),
+        JSON.stringify({ environment, settings }),
+      ).toBe(expected)
+    }
+  })
+
+  it('leaves the startup version gate to the two variables alone', () => {
+    // The project-file switch governs the warm daemon only: the gate is decided
+    // from the environment before any project file is read, so a combined
+    // environment-only answer is exactly what governs it. These pins keep a
+    // future change from folding the project setting into the gate.
+    expect(versionGateSkipped(['sync', 'diff'], {})).toBe(false)
+    expect(versionGateSkipped(['sync', 'diff'], { DO_NOT_TRACK: '1' })).toBe(true)
+    expect(versionGateSkipped(['sync', 'diff'], { OCBOX_TELEMETRY: '0' })).toBe(true)
   })
 })
 

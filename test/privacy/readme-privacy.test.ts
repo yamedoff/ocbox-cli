@@ -39,4 +39,40 @@ describe('README privacy section', () => {
     expect(privacy).toMatch(/never turns off the command/i)
     expect(privacy).toMatch(/version gate/i)
   })
+
+  it('opens with one plain sentence naming what the switch stops and does not', async () => {
+    const readme = await readFile(join(repoRoot, 'README.md'), 'utf8')
+    const privacy = section(readme, 'Privacy and telemetry')
+
+    expect(privacy).toMatch(/In one sentence: `DO_NOT_TRACK=1` stops/)
+    expect(privacy).toMatch(/warm-session daemon/)
+    expect(privacy).toMatch(/does not stop the\s+version check/)
+    expect(privacy).toMatch(/explicit `ocbox update --check`/)
+  })
+
+  it('says the project-file switch governs the warm daemon only', async () => {
+    const readme = await readFile(join(repoRoot, 'README.md'), 'utf8')
+    const privacy = section(readme, 'Privacy and telemetry')
+
+    expect(privacy).toMatch(/project-file switch governs the warm-session daemon only/i)
+    expect(privacy).toMatch(/does not stop a daemon that is already\s+running/i)
+  })
+
+  it('qualifies the no-unneeded-request claim with the version check', async () => {
+    const readme = await readFile(join(repoRoot, 'README.md'), 'utf8')
+    const privacy = section(readme, 'Privacy and telemetry')
+
+    // Markdown wraps paragraphs; compare with runs of whitespace collapsed.
+    const flow = privacy.replace(/\s+/g, ' ')
+    expect(flow).toContain(
+      'makes no network request that the command you typed does not need, other than the version check described below',
+    )
+  })
+
+  it('names the npm registry on a real update', async () => {
+    const readme = await readFile(join(repoRoot, 'README.md'), 'utf8')
+    const privacy = section(readme, 'Privacy and telemetry')
+
+    expect(privacy).toMatch(/for a real `ocbox update` \(not `--check`\), the npm registry as well/)
+  })
 })
