@@ -324,18 +324,20 @@ export async function fastApplyCasSnapshot(
     // looked. Sleeping a full retry interval here was dead time: a one-file
     // push spent one of its 1.6 s waiting after a 200 OK for the very blob it
     // was waiting on. Repeating the request at once is safe: the key is the
-    // same, and a server that keeps naming already-uploaded blobs only gets a
-    // small bounded number of immediate repeats before the normal cadence
-    // resumes, so a confused server cannot turn this into a hot loop.
+    // same, and every immediate repeat counts against one shared bound, so a
+    // server that keeps naming blobs the client has already sent — or answers
+    // with a newly named blob the client uploads on the next pass — cannot
+    // turn this into a hot loop.
     const allAcknowledged =
       reply.missing.length > 0 && reply.missing.every((blob) => uploaded.has(blob.hash))
     if (allAcknowledged && uploadedThisPass > 0 && immediateReasks < IMMEDIATE_REASK_LIMIT) {
       immediateReasks += 1
       continue
     }
-    // Anything else — no upload was needed, an upload happened but the server
-    // named something new, or the immediate repeats are spent — keeps the
-    // bounded wait before asking again.
+    // Anything else — no upload was needed, or the immediate repeats are spent
+    // (a newly named blob uploaded on a pass that was itself an immediate
+    // repeat is bounded by the same counter) — keeps the bounded wait before
+    // asking again.
     await pause(Math.min(CAS_LIMITS.retryMs, Math.max(0, deadline - now())))
   }
 }

@@ -123,25 +123,39 @@ describe('CAS fast apply after an upload', () => {
   })
 
   it('falls back to the bounded wait after the immediate-repeat limit', async () => {
-    // A server that keeps naming a blob it has already received must not turn
-    // the client into a hot loop: at most IMMEDIATE_REASK_LIMIT requests go
-    // out back to back, then the normal cadence resumes. The pause throws so
-    // the run stops at the first wait instead of looping to the deadline.
-    const { cache, blob } = await cacheWith('plop')
+    // A server that keeps naming a blob the client has not uploaded yet must
+    // not turn the client into a hot loop: at most IMMEDIATE_REASK_LIMIT
+    // immediate re-asks follow the first upload, then the normal cadence
+    // resumes. Each request names a different blob that is declared and not
+    // yet uploaded, so every pass takes the immediate branch and only the
+    // counter can stop it. The pause throws so the run stops at the first
+    // wait, and the stub runs out of blobs if the counter stops counting.
+    const pool = Array.from({ length: 8 }, (_, index) => `fresh-${index}`)
+    const declared = pool.map((content) => ({
+      hash: createHash('sha256').update(content).digest('hex'),
+      size: Buffer.byteLength(content),
+    }))
+    const cache = await mkdtemp(join(tmpdir(), 'ocbox-cas-fast-apply-'))
+    roots.push(cache)
+    await Promise.all(
+      declared.map((blob, index) => writeFile(join(cache, blob.hash), Buffer.from(pool[index]!))),
+    )
     const pauses: number[] = []
     let calls = 0
     const fast: CasFastTransport = {
       async fastApply(request: CasFastApplyRequest) {
         calls += 1
+        const next = declared[calls - 1]
+        if (!next) throw new Error('the immediate re-ask never stopped; the wait was skipped')
         return {
           ...receipt('awaiting_blobs', request.fingerprint),
-          missing: [{ ...blob, url: 'https://upload.example.invalid/blob' }],
+          missing: [{ ...next, url: `https://upload.example.invalid/blob-${calls}` }],
         }
       },
     } as unknown as CasFastTransport
     await expect(
       fastApplyCasSnapshot(
-        { fingerprint: LOCAL, files: [], blobs: [blob], deletedPaths: [] },
+        { fingerprint: LOCAL, files: [], blobs: declared, deletedPaths: [] },
         cache,
         fast,
         {
@@ -153,11 +167,15 @@ describe('CAS fast apply after an upload', () => {
         },
       ),
     ).rejects.toThrow('stop after the first bounded wait')
+    // The first request names a new blob, which is uploaded; each immediate
+    // re-ask names another, which is uploaded too. Only the ask after the
+    // limit is spent waits, so the counts pin the bound exactly: without the
+    // counter the run never reaches the wait, and a larger limit reaches it
+    // later than `1 + IMMEDIATE_REASK_LIMIT`. The bound itself is pinned
+    // because raising it trades that many waits for latency; doing so must be
+    // a deliberate change that moves this test with it.
+    expect(IMMEDIATE_REASK_LIMIT).toBe(2)
     expect(pauses).toEqual([1000])
-    // One request uploads the blob, one immediate re-ask finds nothing new to
-    // upload, and that second `awaiting_blobs` goes back to the bounded wait —
-    // never more than `IMMEDIATE_REASK_LIMIT` back-to-back repeats.
-    expect(calls).toBeLessThanOrEqual(1 + IMMEDIATE_REASK_LIMIT)
-    expect(calls).toBe(2)
+    expect(calls).toBe(1 + IMMEDIATE_REASK_LIMIT)
   })
 })
