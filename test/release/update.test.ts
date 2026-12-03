@@ -103,6 +103,14 @@ function unixEnvironment(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
   const environment: NodeJS.ProcessEnv = { ...process.env }
   // A developer or CI pin must never decide which release these tests install.
   delete environment['OCBOX_VERSION']
+  // Windows environment variable names are case-insensitive, but `process.env`
+  // keeps the casing the OS reported: a runner's own `NPM_CONFIG_PREFIX` (the
+  // windows-latest image sets one) and a planted `npm_config_prefix` would
+  // both travel to the child, and npm may read either. Drop every casing so
+  // the value this test plants is the only one npm sees.
+  for (const name of Object.keys(environment)) {
+    if (name.toLowerCase() === 'npm_config_prefix') delete environment[name]
+  }
   return {
     ...environment,
     HOME: join(root, 'home'),
