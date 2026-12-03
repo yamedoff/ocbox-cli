@@ -6,6 +6,7 @@ import { newRequestId } from '../../src/auth/errors.js'
 import { CliOAuthClient } from '../../src/auth/oauth-client.js'
 import { DEFAULT_PROJECT_CONFIG } from '../../src/cli/runtime.js'
 import AuthLogout from '../../src/commands/auth/logout.js'
+import Providers from '../../src/commands/providers.js'
 import Sizes from '../../src/commands/sizes.js'
 import { ProjectIdSchema, SessionIdSchema } from '../../src/domain/ids.js'
 import { OcboxError } from '../../src/errors/index.js'
@@ -605,5 +606,52 @@ describe('API minimum version gate cache', () => {
     expect(apiUrlFromArgv(['status'], { OCBOX_API_URL: 'https://env.example.test' })).toBe(
       'https://env.example.test',
     )
+  })
+
+  it('leaves a local command working when the meta request cannot reach the API', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ocbox-gate-offline-'))
+    roots.push(root)
+    const config = join(root, 'opencloudbox.toml')
+    await writeFile(config, DEFAULT_PROJECT_CONFIG)
+    const runtimeFlags = ['--config', config, '--state-dir', join(root, 'state')]
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new TypeError('fetch failed')
+      }),
+    )
+    process.env['OCBOX_API_URL'] = 'https://api.example.test'
+
+    // The startup gate never rejects; the answer only ever arms a printed notice.
+    await runStartupVersionGate(['providers'])
+    expect(output(stderrSpy)).toBe('')
+    await Providers.run(runtimeFlags, { root: process.cwd() })
+    expect(process.exitCode ?? 0).toBe(0)
+    expect(output(stderrSpy)).not.toContain('run: ocbox update')
+    expect(output(stdoutSpy)).toContain('fake available=true')
+  })
+
+  it('never blocks a local command on a meta answer that looks outdated mid-flight', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ocbox-gate-late-'))
+    roots.push(root)
+    const config = join(root, 'opencloudbox.toml')
+    await writeFile(config, DEFAULT_PROJECT_CONFIG)
+    const runtimeFlags = ['--config', config, '--state-dir', join(root, 'state')]
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => jsonResponse({ minCliVersion: '9.0.0' })),
+    )
+    process.env['OCBOX_API_URL'] = 'https://api.example.test'
+
+    // A fake-provider workspace never sends an API request, so even an outdated
+    // verdict only prints its one line and the command's own outcome stands.
+    await runStartupVersionGate(['providers'])
+    stderrSpy.mockClear()
+    await Providers.run(runtimeFlags, { root: process.cwd() })
+    expect(process.exitCode ?? 0).toBe(0)
+    expect(output(stderrSpy)).toBe('')
+    expect(output(stdoutSpy)).toContain('fake available=true')
   })
 })

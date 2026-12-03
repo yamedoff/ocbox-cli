@@ -19,6 +19,24 @@ export interface InstalledLayout {
   readonly prefix: string
 }
 
+/**
+ * `ocbox update` only replaces an install the install script made (a global npm
+ * prefix). A source checkout, a pnpm store and a missing package all get the
+ * same way out: reinstall with the install script. The command adds the exact
+ * next step, since this message is the error's stable summary.
+ */
+const REINSTALL_GUIDANCE =
+  'ocbox update can only replace an installed ocbox; reinstall it with the install ' +
+  'script from the ocbox-cli repository (see the Install section of its README).'
+
+/** Raised when the running copy is not the global npm install the update can replace. */
+export class NotInstalledError extends OcboxError {
+  constructor() {
+    super({ code: 'CONFIG_INVALID', message: REINSTALL_GUIDANCE, requestId: newRequestId() })
+    this.name = 'NotInstalledError'
+  }
+}
+
 function installError(message: string): OcboxError {
   return new OcboxError({ code: 'INTERNAL', message, requestId: newRequestId() })
 }
@@ -43,12 +61,7 @@ export function currentPackageRoot(): string {
     const localRequire = createRequire(import.meta.url)
     return dirname(localRequire.resolve(`${PACKAGE_NAME}/package.json`))
   } catch {
-    throw new OcboxError({
-      code: 'CONFIG_INVALID',
-      message:
-        'ocbox update can only replace an installed ocbox; reinstall with the install script.',
-      requestId: newRequestId(),
-    })
+    throw new NotInstalledError()
   }
 }
 
@@ -67,12 +80,7 @@ export function installedLayout(packageRoot: string): InstalledLayout {
     basename(nodeModules) !== 'node_modules' ||
     basename(packageRoot) !== PACKAGE_NAME
   ) {
-    throw new OcboxError({
-      code: 'CONFIG_INVALID',
-      message:
-        'ocbox update can only replace an installed ocbox; reinstall with the install script.',
-      requestId: newRequestId(),
-    })
+    throw new NotInstalledError()
   }
   const prefix =
     basename(dirname(nodeModules)) === 'lib' ? dirname(dirname(nodeModules)) : dirname(nodeModules)

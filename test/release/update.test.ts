@@ -17,9 +17,14 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
-import Update from '../../src/commands/update.js'
+import { newRequestId } from '../../src/auth/errors.js'
+import Update, { updateFailure } from '../../src/commands/update.js'
 import { OcboxError } from '../../src/errors/index.js'
-import { installedLayout, installReleaseTarball } from '../../src/release/install.js'
+import {
+  installedLayout,
+  installReleaseTarball,
+  NotInstalledError,
+} from '../../src/release/install.js'
 import { runUpdate } from '../../src/release/update.js'
 
 const npmCommand = process.platform === 'win32' ? 'npm.cmd' : 'npm'
@@ -434,6 +439,24 @@ describe('ocbox update', () => {
     expect(() => installedLayout(join(root, 'checkout', 'opencloudbox'))).toThrow(
       /can only replace an installed ocbox/,
     )
+  })
+
+  it('names the way out when the running copy cannot be replaced', async () => {
+    expect(() => installedLayout(join(root, 'checkout', 'opencloudbox'))).toThrow(NotInstalledError)
+    const mapped = updateFailure(new NotInstalledError())
+    expect(mapped).toBeInstanceOf(OcboxError)
+    expect((mapped as OcboxError).code).toBe('CONFIG_INVALID')
+    expect((mapped as OcboxError).message).toContain('reinstall it with the install script')
+    expect((mapped as OcboxError).details?.['nextStep']).toContain('ocbox update')
+  })
+
+  it('leaves an unrelated failure untouched', () => {
+    const original = new OcboxError({
+      code: 'PROVIDER_UNAVAILABLE',
+      message: 'Could not reach the release source.',
+      requestId: newRequestId(),
+    })
+    expect(updateFailure(original)).toBe(original)
   })
 
   it('reports a missing GitHub release as a typed not-published failure', async () => {

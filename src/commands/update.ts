@@ -1,14 +1,27 @@
 import { Flags } from '@oclif/core'
 import { OcboxCommand, runtimeFlags } from '../cli/base-command.js'
 import { OcboxError } from '../errors/index.js'
+import { NotInstalledError } from '../release/install.js'
 import { ReleaseNotPublishedError } from '../release/release.js'
 import { runUpdate, type UpdateResult } from '../release/update.js'
 
 const NO_RELEASE_GUIDANCE =
   'No ocbox release is published yet; install from npm instead: npm i -g opencloudbox'
 
-/** An empty release channel is a dead end unless the command names the way out. */
-function updateFailure(error: unknown): unknown {
+/** A dead-end refusal is only useful with the command that gets the user out. */
+export function updateFailure(error: unknown): unknown {
+  if (error instanceof NotInstalledError) {
+    return new OcboxError({
+      code: error.code,
+      message: error.message,
+      details: {
+        nextStep:
+          'Run the ocbox-cli install script again (its README Install section has the ' +
+          'one-line command), then run `ocbox update` to confirm.',
+      },
+      requestId: error.requestId,
+    })
+  }
   if (!(error instanceof ReleaseNotPublishedError)) return error
   return new OcboxError({
     code: error.code,
