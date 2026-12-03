@@ -11,8 +11,8 @@ const IDEMPOTENT_METHODS = new Set(['GET', 'HEAD', 'PUT', 'DELETE', 'OPTIONS', '
  * that shape cannot justify a replay/refresh and must never reach the wire.
  */
 const IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/
-/** Waits before the second and third attempts after a transport failure. */
-const RETRY_DELAYS_MILLISECONDS = [500, 1_500]
+/** Waits before the second and third attempts after a connection that may have been used. */
+const RETRY_DELAYS_MILLISECONDS = [100, 300]
 /**
  * Failures raised before a connection exists, so the request never left this
  * machine and any method may be sent again. ETIMEDOUT is left out because an
@@ -26,6 +26,34 @@ const NEVER_SENT_CODES = new Set([
   'ENOTFOUND',
   'UND_ERR_CONNECT_TIMEOUT',
 ])
+/**
+ * Never-sent failures that cannot heal inside a retry budget: a refused port
+ * or a negative DNS answer repeats identically on the next attempt
+ * milliseconds later, so they fail on the first attempt with the same typed
+ * error. EAI_AGAIN, UND_ERR_CONNECT_TIMEOUT, EHOSTUNREACH and ENETUNREACH
+ * stay retryable: all four can clear on a fresh attempt — a route (VPN,
+ * network change) can come back within the retry window.
+ */
+const DETERMINISTIC_CONNECT_FAILURES = new Set(['ECONNREFUSED', 'ENOTFOUND'])
+/** One sentence telling the caller what to do with an unreachable service. */
+const UNREACHABLE_NEXT_STEP =
+  'Check the network connection and the configured API URL, then retry the command.'
+
+/** `10000` → `'10 s'`, `5` → `'0.005 s'`: the budget as the caller set it. */
+function secondsOf(milliseconds: number): string {
+  return String(milliseconds / 1_000)
+}
+
+/**
+ * undici's connect deadline (`connectTimeout`, default 10e3 ms) raises
+ * `UND_ERR_CONNECT_TIMEOUT` once the socket budget runs out. The API request
+ * deadline is the same 10 s, so a blackholed host can surface either error
+ * first. Reporting both as `PROVIDER_TIMEOUT` for the same budget keeps the
+ * outcome deterministic instead of a race between two error shapes.
+ */
+function isConnectDeadline(error: unknown): boolean {
+  return transportCodeOf(error) === 'UND_ERR_CONNECT_TIMEOUT'
+}
 
 export interface AuthenticatedRequest {
   readonly method: string
@@ -65,7 +93,13 @@ function discardBody(response: Response): void {
 }
 
 export interface AuthenticatedHttpClientOptions {
-  readonly tokens: HostedTokenManager
+  /**
+   * The stored credential this client attaches. Optional only for a client
+   * that exclusively sends explicit tokens through {@link
+   * AuthenticatedHttpClient.requestWithToken} (the login identity read, whose
+   * token is not in the store yet); `request` refuses to run without one.
+   */
+  readonly tokens?: HostedTokenManager | undefined
   readonly fetch: FetchPort
   readonly timeoutMilliseconds: number
   /**
@@ -82,10 +116,25 @@ export interface AuthenticatedHttpClientOptions {
   readonly retryDelaysMilliseconds?: readonly number[] | undefined
 }
 
-/** The transport's own failure code, which names a cause and holds no address. */
+/**
+ * The transport's own failure code, which names a cause and holds no address.
+ * Node's fetch wraps every transport failure in a `TypeError('fetch failed')`
+ * carrying the cause (verified on Node 22.23.5/undici 6.29.1 and Node
+ * 24.20/undici 7.29.0): refused/DNS/reset errors expose `cause.code`
+ * (ECONNREFUSED, ENOTFOUND, UND_ERR_SOCKET), and a response body torn
+ * mid-read surfaces as `TypeError('terminated')` with the same cause. A URL
+ * undici refuses locally (a blocked port) has no code and reads
+ * `cause.message === 'bad port'`; that request also never left the machine.
+ */
 function transportCodeOf(error: unknown): string | null {
   const code = (error as { cause?: { code?: unknown } } | null)?.cause?.code
   return typeof code === 'string' && /^[A-Z][A-Z0-9_]*$/.test(code) ? code : null
+}
+
+/** True when the transport rejected the target before any connection was tried. */
+function isLocallyBlockedTarget(error: unknown): boolean {
+  const cause = (error as { cause?: { message?: unknown } } | null)?.cause
+  return typeof cause?.message === 'string' && cause.message === 'bad port'
 }
 
 function isReplayable(request: AuthenticatedRequest): boolean {
@@ -114,6 +163,17 @@ function pause(milliseconds: number, signal: AbortSignal | undefined): Promise<v
 function assertContractIdempotencyKey(value: string): void {
   if (!IDEMPOTENCY_KEY_PATTERN.test(value)) {
     throw new TypeError('The idempotency key must be 1-128 characters from [A-Za-z0-9._:-]')
+  }
+}
+
+/**
+ * The contract's opaque-token shape (`OPAQUE_TOKEN` in `oauth-client.ts`): a
+ * just-issued access token always meets it, and a value outside it can never
+ * be a usable bearer, so it is refused before it could reach the wire.
+ */
+function assertContractAccessToken(value: string): void {
+  if (value.length < 16 || value.length > 16_384 || !/^[\x21-\x7e]+$/.test(value)) {
+    throw new TypeError('The access token must be an opaque printable token')
   }
 }
 
@@ -227,6 +287,27 @@ export class AuthenticatedHttpClient {
     this.#apiBase = certifiedApiBase(options.apiOrigin)
   }
 
+  /**
+   * Sends one request with an explicit bearer instead of the stored
+   * credential, through the same origin binding, redirect refusal, timeout,
+   * retry, and cancellation handling as {@link request}. It never reads,
+   * refreshes, or clears the credential store, so it cannot trigger a rotation
+   * or disturb a login that is still committing. `ocbox auth login` uses it to
+   * read the new token's `/v1/me` before the credential is written.
+   */
+  async requestWithToken(
+    request: AuthenticatedRequest,
+    accessToken: string,
+  ): Promise<AuthenticatedFetchResult> {
+    assertContractAccessToken(accessToken)
+    if (request.idempotencyKey !== undefined) {
+      assertContractIdempotencyKey(request.idempotencyKey)
+    }
+    // Destination binding still happens before the token can reach a URL.
+    const target = requestTargetOf(request, this.#apiBase)
+    return this.#send(request, target, accessToken)
+  }
+
   async request(request: AuthenticatedRequest): Promise<AuthenticatedFetchResult> {
     // Reject a non-contract idempotency key before it can authorize a retry.
     if (request.idempotencyKey !== undefined) {
@@ -234,7 +315,11 @@ export class AuthenticatedHttpClient {
     }
     // Destination binding happens before any credential is read from the store.
     const target = requestTargetOf(request, this.#apiBase)
-    const credential = await this.#options.tokens.getValidCredential(request.signal)
+    const tokens = this.#options.tokens
+    if (tokens === undefined) {
+      throw new TypeError('This authenticated client has no stored credential to attach')
+    }
+    const credential = await tokens.getValidCredential(request.signal)
     const usedToken = credential.accessToken
     let result = await this.#send(request, target, usedToken)
     // Rotation plus the retry is only justified when the request is safe to
@@ -248,7 +333,7 @@ export class AuthenticatedHttpClient {
       if (result.response.status === 401) {
         let cleared: boolean
         try {
-          cleared = await this.#options.tokens.clearIfToken(token, request.signal)
+          cleared = await tokens.clearIfToken(token, request.signal)
         } catch (error) {
           discardBody(result.response)
           throw error
@@ -269,7 +354,11 @@ export class AuthenticatedHttpClient {
     // the shared auth-state gate. A direct store read here could otherwise
     // adopt a token written by a concurrent login without validating its
     // issuer/client/scope metadata.
-    const refreshed = await this.#options.tokens.refresh({
+    const tokens = this.#options.tokens
+    if (tokens === undefined) {
+      throw new TypeError('This authenticated client has no stored credential to refresh')
+    }
+    const refreshed = await tokens.refresh({
       rejectedAccessToken: usedToken,
       ...(signal === undefined ? {} : { signal }),
     })
@@ -330,11 +419,29 @@ export class AuthenticatedHttpClient {
         if (error instanceof OcboxError) throw error
         // A timeout may have reached the server and already cost the caller its
         // whole wait, so it is never retried. A request that may have been sent
-        // is retried only when replaying it cannot run it twice.
+        // is retried only when replaying it cannot run it twice. A connection
+        // failure that repeats identically (refused, negative DNS) is not
+        // retried at all: waiting cannot change its answer. The connect
+        // deadline is retryable like any never-sent failure, and when it ends
+        // the attempts it is reported as the request deadline it shares its
+        // value with, so a blackholed host has one deterministic outcome.
         const code = transportCodeOf(error)
+        const blocked = isLocallyBlockedTarget(error)
+        const deterministic = blocked || (code !== null && DETERMINISTIC_CONNECT_FAILURES.has(code))
         const safe = isReplayable(request) || (code !== null && NEVER_SENT_CODES.has(code))
-        if (attempt >= delays.length || timeout.didTimeout() || timeout.didCancel() || !safe) {
-          throw this.#transportError(timeout, code, attempt + 1)
+        if (
+          attempt >= delays.length ||
+          timeout.didTimeout() ||
+          timeout.didCancel() ||
+          !safe ||
+          deterministic
+        ) {
+          // A caller cancel that lands as the fetch rejects outranks the
+          // connect deadline: it is the caller's own abort, reported as
+          // OPERATION_CANCELLED exactly as main did, never as a retryable
+          // timeout the caller already refused to wait for.
+          if (isConnectDeadline(error) && !timeout.didCancel()) throw this.#deadlineError()
+          throw this.#transportError(timeout, code ?? (blocked ? 'bad port' : null), attempt + 1)
         }
       } finally {
         timeout.dispose()
@@ -343,14 +450,20 @@ export class AuthenticatedHttpClient {
     }
   }
 
+  /** Names the request budget only: no host, URL, or credential material. */
+  #deadlineError(): OcboxError {
+    return new OcboxError({
+      code: 'PROVIDER_TIMEOUT',
+      message: `The hosted service did not respond within ${secondsOf(
+        this.#options.timeoutMilliseconds,
+      )} s`,
+      requestId: newRequestId(),
+      details: { nextStep: UNREACHABLE_NEXT_STEP },
+    })
+  }
+
   #transportError(timeout: TimeoutSignal, code: string | null = null, attempts = 1): OcboxError {
-    if (timeout.didTimeout()) {
-      return new OcboxError({
-        code: 'PROVIDER_TIMEOUT',
-        message: 'The hosted service did not respond in time',
-        requestId: newRequestId(),
-      })
-    }
+    if (timeout.didTimeout()) return this.#deadlineError()
     if (timeout.didCancel()) {
       return new OcboxError({
         code: 'OPERATION_CANCELLED',
@@ -363,6 +476,7 @@ export class AuthenticatedHttpClient {
       code: 'PROVIDER_UNAVAILABLE',
       message: `The hosted service could not be reached (${code ?? 'connection failed'}, ${tried})`,
       requestId: newRequestId(),
+      details: { nextStep: UNREACHABLE_NEXT_STEP },
     })
   }
 }

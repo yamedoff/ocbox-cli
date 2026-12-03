@@ -47,6 +47,18 @@ describe('sync exclusions', () => {
     expect(exclusionForPath(path('important.log'), [git, ocbox, cli])).toBeNull()
   })
 
+  it('uploads an environment example, sample or template, and no other .env name', () => {
+    // OCB-K17: a checked-in sample is not a secret. The server's copy of this list
+    // (`packages/orchestrator/src/sourceIgnore.ts`) carries the same exception.
+    for (const value of ['.env.example', '.env.sample', '.env.template']) {
+      expect(builtInExclusion(path(value)), value).toBeNull()
+      expect(exclusionForPath(path(value), []), value).toBeNull()
+    }
+    for (const value of ['.env', '.env.local', '.env.production', 'app/.env.example.local']) {
+      expect(builtInExclusion(path(value)), value).toBe('secret-environment')
+    }
+  })
+
   it('never lets an include rule weaken built-in secret exclusions', () => {
     const include = parseIgnoreRules('!.env*\n!.aws/**\n!.GIT/**', 'cli')
     expect(exclusionForPath(path('.env.local'), [include])).toBe('secret-environment')

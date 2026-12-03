@@ -13,6 +13,7 @@ import type { CasFastTransport, CasTransport } from '../../src/sync/cas-contract
 import { runCasPush } from '../../src/sync/cas-push.js'
 import type { SyncContext } from '../../src/sync/service.js'
 import {
+  API_META_MAX_AGE_MILLISECONDS,
   API_META_TIMEOUT_MILLISECONDS,
   apiUrlFromArgv,
   assertCliVersionSupported,
@@ -20,9 +21,9 @@ import {
   checkCliVersionGateCached,
   isCliOutdatedError,
   outdatedVersionMessage,
+  parseApiMeta,
   resetVersionGate,
   VERSION_GATE_CACHE_MILLISECONDS,
-  VERSION_GATE_REFUSAL_CACHE_MILLISECONDS,
 } from '../../src/version/gate.js'
 import { isInformationalInvocation, runStartupVersionGate } from '../../src/version/startup.js'
 import {
@@ -42,11 +43,19 @@ function output(spy: ReturnType<typeof vi.spyOn>): string {
   return spy.mock.calls.map((call: unknown[]) => String(call[0])).join('')
 }
 
-function jsonResponse(body: unknown, status = 200): Response {
+function jsonResponse(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { 'content-type': 'application/json', 'x-request-id': 'request-1' },
+    headers: { 'content-type': 'application/json', 'x-request-id': 'request-1', ...headers },
   })
+}
+
+/** The served route's answer, exactly as `routes/auth.ts` writes it. */
+function metaResponse(
+  minCliVersion: string,
+  headers: Record<string, string> = { 'cache-control': 'public, max-age=300' },
+): Response {
+  return jsonResponse({ minCliVersion }, 200, headers)
 }
 
 beforeEach(async () => {
@@ -96,13 +105,128 @@ describe('version comparison', () => {
   })
 })
 
-describe('API minimum version gate', () => {
-  it('reuses a fresh cached meta answer and re-asks when stale, for another API or version', async () => {
+describe('public meta contract', () => {
+  it('reads the served answer: newer, older and equal minimums', async () => {
+    const older = await checkCliVersionGate({
+      apiUrl: 'https://api.example.test',
+      currentVersion: '0.2.0',
+      fetch: vi.fn(async () => metaResponse('0.1.0')),
+    })
+    expect(older).toMatchObject({ status: 'current', minimumVersion: '0.1.0' })
+
+    resetVersionGate()
+    const newer = await checkCliVersionGate({
+      apiUrl: 'https://api.example.test',
+      currentVersion: '0.1.0',
+      fetch: vi.fn(async () => metaResponse('0.2.0')),
+    })
+    expect(newer).toMatchObject({ status: 'outdated', minimumVersion: '0.2.0' })
+    expect(newer.message).toBe(
+      'ocbox 0.1.0 is older than the minimum supported version 0.2.0; run: ocbox update',
+    )
+
+    resetVersionGate()
+    const equal = await checkCliVersionGate({
+      apiUrl: 'https://api.example.test',
+      currentVersion: '0.2.0',
+      fetch: vi.fn(async () => metaResponse('0.2.0')),
+    })
+    expect(equal).toMatchObject({ status: 'current', minimumVersion: '0.2.0' })
+  })
+
+  it('sends no credential: the route is public', async () => {
+    const calls: RequestInit[] = []
+    const fetch = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+      calls.push(init ?? {})
+      return metaResponse('0.2.0')
+    })
+    await checkCliVersionGate({
+      apiUrl: 'https://api.example.test',
+      currentVersion: '0.1.0',
+      fetch,
+    })
+    expect(fetch).toHaveBeenCalledTimes(1)
+    const headers = new Headers(calls[0]?.headers)
+    expect(headers.has('authorization')).toBe(false)
+    expect(headers.get('accept')).toBe('application/json')
+  })
+
+  it('parses ApiMeta tolerantly and rejects a malformed body', () => {
+    expect(parseApiMeta({ minCliVersion: '1.2.3' })).toBe('1.2.3')
+    // Trimmed, but not rewritten: the comparison tolerates the `v` prefix.
+    expect(parseApiMeta({ minCliVersion: ' v1.2.3 ', extra: 'ignored' })).toBe('v1.2.3')
+    expect(parseApiMeta({ minCliVersion: 'not-a-version' })).toBeUndefined()
+    expect(parseApiMeta({ minCliVersion: 42 })).toBeUndefined()
+    expect(parseApiMeta({})).toBeUndefined()
+    expect(parseApiMeta(null)).toBeUndefined()
+    expect(parseApiMeta([])).toBeUndefined()
+    expect(parseApiMeta('1.2.3')).toBeUndefined()
+  })
+
+  it('leaves the gate open on 401, 404 and a malformed body, without a verdict', async () => {
+    for (const status of [401, 404]) {
+      resetVersionGate()
+      const result = await checkCliVersionGate({
+        apiUrl: 'https://api.example.test',
+        currentVersion: '0.1.0',
+        fetch: vi.fn(async () => jsonResponse({ code: 'NOT_FOUND' }, status)),
+      })
+      expect(result.status).toBe('unknown')
+      expect(result.refusedStatus).toBe(status)
+      expect(() => assertCliVersionSupported()).not.toThrow()
+    }
+    for (const body of [{ minCliVersion: 'not-a-version' }, {}, [], null, 'text']) {
+      resetVersionGate()
+      const result = await checkCliVersionGate({
+        apiUrl: 'https://api.example.test',
+        currentVersion: '0.1.0',
+        fetch: vi.fn(async () => jsonResponse(body)),
+      })
+      expect(result.status).toBe('unknown')
+      expect(() => assertCliVersionSupported()).not.toThrow()
+    }
+    resetVersionGate()
+    const notJson = await checkCliVersionGate({
+      apiUrl: 'https://api.example.test',
+      currentVersion: '0.1.0',
+      fetch: vi.fn(
+        async () =>
+          new Response('<html>proxy</html>', {
+            status: 200,
+            headers: { 'content-type': 'text/html' },
+          }),
+      ),
+    })
+    expect(notJson.status).toBe('unknown')
+  })
+
+  it('stays open when the meta request times out', async () => {
+    const fetch = vi.fn(
+      (_input: string | URL | Request, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () =>
+            reject(new DOMException('aborted', 'AbortError')),
+          )
+        }),
+    )
+    const result = await checkCliVersionGate({
+      apiUrl: 'https://api.example.test',
+      currentVersion: '0.1.0',
+      fetch,
+      timeoutMilliseconds: 5,
+    })
+    expect(result.status).toBe('unknown')
+    expect(fetch).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('API minimum version gate cache', () => {
+  it('reuses a served answer for its Cache-Control lifetime, then asks again', async () => {
     const root = await mkdtemp(join(tmpdir(), 'ocbox-gate-cache-'))
     roots.push(root)
     const cacheFile = join(root, 'cache', 'version-gate.json')
     let clock = 1_000_000
-    const fetch = vi.fn(async () => jsonResponse({ minCliVersion: '0.2.0' }))
+    const fetch = vi.fn(async () => metaResponse('0.2.0'))
     const options = {
       apiUrl: 'https://api.example.test',
       cacheFile,
@@ -114,81 +238,80 @@ describe('API minimum version gate', () => {
     expect((await checkCliVersionGateCached(options)).status).toBe('outdated')
     expect(fetch).toHaveBeenCalledTimes(1)
     resetVersionGate()
-    clock += VERSION_GATE_CACHE_MILLISECONDS - 1
+    clock += API_META_MAX_AGE_MILLISECONDS - 1
     // The cached answer still arms the API refusal without a request.
     expect((await checkCliVersionGateCached(options)).status).toBe('outdated')
     expect(() => assertCliVersionSupported()).toThrow(/run: ocbox update/)
     expect(fetch).toHaveBeenCalledTimes(1)
 
-    await checkCliVersionGateCached({ ...options, currentVersion: '0.2.0' })
+    clock += 1
+    await checkCliVersionGateCached(options)
     expect(fetch).toHaveBeenCalledTimes(2)
-    await checkCliVersionGateCached({ ...options, apiUrl: 'https://other.example.test' })
-    expect(fetch).toHaveBeenCalledTimes(3)
-    clock += VERSION_GATE_CACHE_MILLISECONDS
-    await checkCliVersionGateCached({ ...options, apiUrl: 'https://other.example.test' })
-    expect(fetch).toHaveBeenCalledTimes(4)
   })
 
-  it('never caches a failed meta answer and ignores a corrupt cache file', async () => {
+  it('defaults to the contract five minutes when the answer names no cache lifetime', async () => {
+    expect(VERSION_GATE_CACHE_MILLISECONDS).toBe(5 * 60 * 1000)
+    const root = await mkdtemp(join(tmpdir(), 'ocbox-gate-cache-'))
+    roots.push(root)
+    let clock = 2_000_000
+    const fetch = vi.fn(async () => metaResponse('0.2.0', {}))
+    const options = {
+      apiUrl: 'https://api.example.test',
+      cacheFile: join(root, 'version-gate.json'),
+      currentVersion: '0.1.0',
+      fetch,
+      now: () => clock,
+    }
+    await checkCliVersionGateCached(options)
+    clock += API_META_MAX_AGE_MILLISECONDS - 1
+    await checkCliVersionGateCached(options)
+    expect(fetch).toHaveBeenCalledTimes(1)
+    clock += 1
+    await checkCliVersionGateCached(options)
+    expect(fetch).toHaveBeenCalledTimes(2)
+  })
+
+  it('honours a shorter Cache-Control lifetime and never exceeds the contract five minutes', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ocbox-gate-cache-'))
+    roots.push(root)
+    for (const [header, lifetime] of [
+      ['public, max-age=60', 60_000],
+      ['public, max-age=86400', API_META_MAX_AGE_MILLISECONDS],
+      ['no-store', 0],
+    ] as const) {
+      resetVersionGate()
+      const clock = { value: 3_000_000 }
+      const fetch = vi.fn(async () => metaResponse('0.2.0', { 'cache-control': header }))
+      const options = {
+        apiUrl: 'https://api.example.test',
+        cacheFile: join(root, `${lifetime}.json`),
+        currentVersion: '0.1.0',
+        fetch,
+        now: () => clock.value,
+      }
+      await checkCliVersionGateCached(options)
+      if (lifetime > 0) {
+        clock.value += lifetime - 1
+        await checkCliVersionGateCached(options)
+        expect(fetch).toHaveBeenCalledTimes(1)
+        clock.value += 1
+      }
+      // `no-store` asks again at once; an expired entry asks again too.
+      await checkCliVersionGateCached(options)
+      expect(fetch).toHaveBeenCalledTimes(2)
+    }
+  })
+
+  it('never caches a 401, 403, 404, 5xx, dropped connection or corrupt cache file', async () => {
     const root = await mkdtemp(join(tmpdir(), 'ocbox-gate-cache-'))
     roots.push(root)
     const cacheFile = join(root, 'version-gate.json')
     await writeFile(cacheFile, '{not json')
-    const failing = vi.fn(async () => jsonResponse({}, 503))
     const options = { apiUrl: 'https://api.example.test', cacheFile, currentVersion: '0.1.0' }
-    expect((await checkCliVersionGateCached({ ...options, fetch: failing })).status).toBe('unknown')
-    expect((await checkCliVersionGateCached({ ...options, fetch: failing })).status).toBe('unknown')
-    expect(failing).toHaveBeenCalledTimes(2)
-  })
-
-  it.each([401, 403, 404])(
-    'remembers a %i refusal for an hour so later commands skip the request',
-    async (status) => {
-      const root = await mkdtemp(join(tmpdir(), 'ocbox-gate-cache-'))
-      roots.push(root)
-      let clock = 5_000_000
-      const fetch = vi.fn(async () => jsonResponse({ error: 'refused' }, status))
-      const options = {
-        apiUrl: 'https://api.example.test',
-        cacheFile: join(root, 'version-gate.json'),
-        currentVersion: '0.1.0',
-        fetch,
-        now: () => clock,
-      }
-
-      const first = await checkCliVersionGateCached(options)
-      expect(first.status).toBe('unknown')
-      expect(first.refusedStatus).toBe(status)
-      expect(fetch).toHaveBeenCalledTimes(1)
-
-      // Fresh refusal: no request, still open (never arms the outdated refusal).
-      clock += VERSION_GATE_REFUSAL_CACHE_MILLISECONDS - 1
-      const cached = await checkCliVersionGateCached(options)
-      expect(cached.status).toBe('unknown')
-      expect(cached.refusedStatus).toBe(status)
-      expect(fetch).toHaveBeenCalledTimes(1)
-      expect(() => assertCliVersionSupported()).not.toThrow()
-
-      // Stale refusal, another API and another CLI version all ask again.
-      clock += 1
-      await checkCliVersionGateCached(options)
-      expect(fetch).toHaveBeenCalledTimes(2)
-      await checkCliVersionGateCached({ ...options, apiUrl: 'https://other.example.test' })
-      expect(fetch).toHaveBeenCalledTimes(3)
-      await checkCliVersionGateCached({ ...options, currentVersion: '0.1.1' })
-      expect(fetch).toHaveBeenCalledTimes(4)
-    },
-  )
-
-  it('does not remember a transient failure: 408, 429, 5xx or a dropped connection', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'ocbox-gate-cache-'))
-    roots.push(root)
-    const cacheFile = join(root, 'version-gate.json')
-    const options = { apiUrl: 'https://api.example.test', cacheFile, currentVersion: '0.1.0' }
-    for (const status of [408, 429, 500, 503]) {
+    for (const status of [401, 403, 404, 408, 429, 500, 503]) {
       const fetch = vi.fn(async () => jsonResponse({}, status))
-      await checkCliVersionGateCached({ ...options, fetch })
-      await checkCliVersionGateCached({ ...options, fetch })
+      expect((await checkCliVersionGateCached({ ...options, fetch })).status).toBe('unknown')
+      expect((await checkCliVersionGateCached({ ...options, fetch })).status).toBe('unknown')
       expect(fetch).toHaveBeenCalledTimes(2)
     }
     const dropped = vi.fn(async () => {
@@ -199,7 +322,7 @@ describe('API minimum version gate', () => {
     expect(dropped).toHaveBeenCalledTimes(2)
   })
 
-  it('replaces a remembered refusal with the real answer once the API serves it', async () => {
+  it('asks again on the next command after a 401, then uses the answer once it is served', async () => {
     const root = await mkdtemp(join(tmpdir(), 'ocbox-gate-cache-'))
     roots.push(root)
     let clock = 9_000_000
@@ -210,18 +333,41 @@ describe('API minimum version gate', () => {
       now: () => clock,
     }
     const refusing = vi.fn(async () => jsonResponse({}, 401))
-    await checkCliVersionGateCached({ ...options, fetch: refusing })
-    clock += VERSION_GATE_REFUSAL_CACHE_MILLISECONDS
-    const serving = vi.fn(async () => jsonResponse({ minCliVersion: '0.2.0' }))
+    expect((await checkCliVersionGateCached({ ...options, fetch: refusing })).status).toBe(
+      'unknown',
+    )
+    // No verdict was remembered: the next command asks again, and gets the answer.
+    const serving = vi.fn(async () => metaResponse('0.2.0'))
     expect((await checkCliVersionGateCached({ ...options, fetch: serving })).status).toBe(
       'outdated',
     )
-    // The success is now cached for the longer meta lifetime.
-    clock += VERSION_GATE_REFUSAL_CACHE_MILLISECONDS + 1
+    expect(refusing).toHaveBeenCalledTimes(1)
+    expect(serving).toHaveBeenCalledTimes(1)
+    // The success is now cached for its own lifetime.
+    clock += API_META_MAX_AGE_MILLISECONDS - 1
     expect((await checkCliVersionGateCached({ ...options, fetch: serving })).status).toBe(
       'outdated',
     )
     expect(serving).toHaveBeenCalledTimes(1)
+  })
+
+  it('re-asks at once for another API or another CLI version', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ocbox-gate-cache-'))
+    roots.push(root)
+    const cacheFile = join(root, 'version-gate.json')
+    const fetch = vi.fn(async () => metaResponse('0.2.0'))
+    const options = {
+      apiUrl: 'https://api.example.test',
+      cacheFile,
+      currentVersion: '0.1.0',
+      fetch,
+      now: () => 1_000_000,
+    }
+    await checkCliVersionGateCached(options)
+    await checkCliVersionGateCached({ ...options, currentVersion: '0.2.0' })
+    expect(fetch).toHaveBeenCalledTimes(2)
+    await checkCliVersionGateCached({ ...options, apiUrl: 'https://other.example.test' })
+    expect(fetch).toHaveBeenCalledTimes(3)
   })
 
   it('reports an outdated CLI with the exact update command', async () => {

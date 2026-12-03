@@ -1,17 +1,57 @@
-import { existsSync } from 'node:fs'
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { existsSync, readFileSync } from 'node:fs'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join, relative, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import type { AuthStatusView } from '../../src/auth/service.js'
+import { authStatusLine } from '../../src/auth/views.js'
 import { parseFastAuthStatusArguments, runFastAuthStatus } from '../../src/cli/fast-auth-status.js'
 import {
   readOclifManifest,
   readPackageManifest,
   renderRootHelp,
-  rootHelpFromDisk,
   versionFromDisk,
   wrapText,
 } from '../../src/cli/fast-help.js'
+import { writeFastResult } from '../../src/cli/fast-output.js'
+import { OutputWriter } from '../../src/output/writer.js'
+
+const SOURCE_ROOT = join(import.meta.dirname, '..', '..', 'src')
+
+/**
+ * Follows every value import from one source module and returns the modules
+ * reachable from it inside `src/`. `import type`/`export type` statements are
+ * erased at build time, so they are not part of the runtime graph; every
+ * other static form (`export *` barrels included) and `import()` is.
+ */
+function moduleGraph(entry: string, seen = new Set<string>()): Set<string> {
+  if (seen.has(entry)) return seen
+  seen.add(entry)
+  const text = readFileSync(entry, 'utf8')
+  const specifiers = new Set<string>()
+  for (const match of text.matchAll(
+    /^\s*(?:import|export)\s+([^'"]*?)\s*from\s+['"]([^'"]+)['"]/gm,
+  )) {
+    // A leading `type` keyword marks the whole statement as erased.
+    if (!/^\s*type\b/.test(match[1] as string)) specifiers.add(match[2] as string)
+  }
+  for (const match of text.matchAll(/^\s*import\s+['"]([^'"]+)['"]/gm))
+    specifiers.add(match[1] as string)
+  for (const match of text.matchAll(/\bimport\(\s*['"]([^'"]+)['"]\s*\)/g))
+    specifiers.add(match[1] as string)
+  for (const source of specifiers) {
+    if (!source.startsWith('.')) continue
+    // ESM source names the emitted `.js`; the source file beside it is `.ts`.
+    const target = resolve(dirname(entry), source).replace(/\.js$/, '.ts')
+    if (!existsSync(target) || relative(SOURCE_ROOT, target).startsWith('..')) continue
+    moduleGraph(target, seen)
+  }
+  return seen
+}
+
+function relativeGraph(entry: string): string[] {
+  return [...moduleGraph(entry)].map((path) => relative(SOURCE_ROOT, path)).sort()
+}
 
 const roots: string[] = []
 let root: string
@@ -26,6 +66,28 @@ function memoryStream(): { isTTY: boolean; text(): string; write(chunk: string):
       chunks.push(String(chunk))
       return true
     },
+  }
+}
+
+/**
+ * An environment whose home and XDG roots all point inside `home`. The
+ * credential directory is XDG-based on Linux and derived from the home
+ * directory on macOS and Windows; the path resolver reads the home from the
+ * environment it is given, so this points every platform at a temp directory
+ * instead of the runner's real profile.
+ */
+function isolatedEnvironment(home: string): NodeJS.ProcessEnv {
+  return {
+    ...process.env,
+    HOME: home,
+    USERPROFILE: home,
+    // Unset so a runner-set APPDATA/LOCALAPPDATA cannot point Windows back
+    // at the real profile; the fallback then uses the isolated home.
+    APPDATA: undefined,
+    LOCALAPPDATA: undefined,
+    XDG_CONFIG_HOME: join(home, '.config'),
+    XDG_STATE_HOME: join(home, '.local', 'state'),
+    XDG_CACHE_HOME: join(home, '.cache'),
   }
 }
 
@@ -112,6 +174,68 @@ describe('fast help', () => {
   })
 })
 
+describe('fast auth status module graph', () => {
+  // The fast path exists to avoid the framework and schema cost. zod lives in
+  // the typed error model that `OutputWriter` imports, so an accidental static
+  // import of either would silently restore the load the path was meant to skip.
+  it('reaches no zod, @oclif/core, or typed-error module', () => {
+    const graph = relativeGraph(join(SOURCE_ROOT, 'cli', 'fast-auth-status.ts'))
+    expect(graph.length).toBeGreaterThan(0)
+    expect(graph).not.toContain(join('errors', 'ocbox-error.ts'))
+    expect(graph).not.toContain(join('output', 'writer.ts'))
+    expect(graph).not.toContain(join('cli', 'runtime.ts'))
+    expect(graph).not.toContain(join('cli', 'base-command.ts'))
+    for (const path of graph) {
+      const text = readFileSync(join(SOURCE_ROOT, path), 'utf8')
+      expect(text).not.toMatch(/from\s+['"]zod['"]/)
+      expect(text).not.toMatch(/from\s+['"]@oclif\/core['"]/)
+    }
+  })
+
+  it('keeps the local writer byte-identical to OutputWriter.result', () => {
+    const view: AuthStatusView = {
+      accessTokenExpiresAt: '2026-12-02T17:01:16.935Z',
+      expired: false,
+      expiresAt: '2026-12-02T17:01:16.935Z',
+      issuer: 'https://api.example.invalid',
+      loggedIn: true,
+      scopes: ['product:read', 'product:write'],
+    }
+    const notLoggedIn: AuthStatusView = {
+      accessTokenExpiresAt: null,
+      expired: false,
+      expiresAt: null,
+      issuer: null,
+      loggedIn: false,
+      scopes: [],
+    }
+    const fixedNow = () => new Date(1_700_000_000_000)
+    for (const mode of ['human', 'json', 'jsonl'] as const) {
+      for (const data of [view, notLoggedIn]) {
+        for (const humanMessage of [authStatusLine(data), undefined]) {
+          const expected = memoryStream()
+          new OutputWriter({
+            mode,
+            now: fixedNow,
+            stderr: memoryStream(),
+            stdout: expected,
+          }).result('auth.status', data, humanMessage === undefined ? {} : { humanMessage })
+          const actual = memoryStream()
+          writeFastResult({
+            data,
+            humanMessage,
+            mode,
+            name: 'auth.status',
+            now: fixedNow,
+            stdout: actual,
+          })
+          expect(actual.text()).toBe(expected.text())
+        }
+      }
+    }
+  })
+})
+
 describe('fast auth status parsing', () => {
   it('accepts only the shapes the renderer reproduces', () => {
     expect(parseFastAuthStatusArguments(['auth', 'status'])).toEqual({
@@ -180,36 +304,55 @@ describe('fast auth status rendering', () => {
     expect(stdout.text()).toBe('')
   })
 
-  // The credential directory is XDG on Linux and under the user's home on macOS
-  // and Windows. The resolver reads the home from the environment it is given,
-  // so isolating HOME and USERPROFILE here points every platform at the test's
-  // own temp home instead of the runner's real one.
-  it('prints Not logged in when no state exists at all', async () => {
+  it('does not call the network on the local path, with or without a stored expiry', async () => {
+    const stateDirectory = join(root, 'no-network-state')
+    const home = join(root, 'home')
+    await mkdir(stateDirectory, { recursive: true })
+    await mkdir(home, { recursive: true })
+    // The fast path chooses the not-logged-in answer from disk; a fetch would be
+    // both wrong (no server is named) and slow. Count any attempt to make one.
+    const originalFetch = globalThis.fetch
+    let fetches = 0
+    globalThis.fetch = (() => {
+      fetches += 1
+      throw new TypeError('the fast auth status path must not call the network')
+    }) as typeof fetch
+    try {
+      const stdout = memoryStream()
+      const code = runFastAuthStatus(['auth', 'status', '--state-dir', stateDirectory], {
+        environment: isolatedEnvironment(home),
+        stderr: memoryStream() as unknown as NodeJS.WriteStream,
+        stdout: stdout as unknown as NodeJS.WriteStream,
+      })
+      expect(fetches).toBe(0)
+      expect(code).toBe(1)
+      // The fast path renders the same lines as the command, sign-in step included.
+      expect(stdout.text()).toBe('Not logged in\nNext: Run `ocbox auth login` to sign in.\n')
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+  })
+
+  it('never answers --verify locally: it falls through to the command that may call /v1/me', () => {
+    // The server-asking mode is the real command's job; the fast renderer must
+    // decline so `--verify` can never print a stored expiry as a verified one.
+    expect(parseFastAuthStatusArguments(['auth', 'status', '--verify'])).toBeUndefined()
+  })
+
+  it('prints Not logged in with the sign-in step when no state exists at all', async () => {
     const stateDirectory = join(root, 'empty-state')
     const home = join(root, 'home')
     await mkdir(stateDirectory, { recursive: true })
     await mkdir(home, { recursive: true })
     const stdout = memoryStream()
-    const environment: NodeJS.ProcessEnv = {
-      ...process.env,
-      HOME: home,
-      USERPROFILE: home,
-      // Unset so a runner-set APPDATA/LOCALAPPDATA cannot point Windows back
-      // at the real profile; the fallback then uses the isolated home.
-      APPDATA: undefined,
-      LOCALAPPDATA: undefined,
-      XDG_CONFIG_HOME: join(home, '.config'),
-      XDG_STATE_HOME: join(home, '.local', 'state'),
-      XDG_CACHE_HOME: join(home, '.cache'),
-    }
     const code = runFastAuthStatus(['auth', 'status', '--state-dir', stateDirectory], {
-      environment,
+      environment: isolatedEnvironment(home),
       stderr: memoryStream() as unknown as NodeJS.WriteStream,
       stdout: stdout as unknown as NodeJS.WriteStream,
     })
     // Metadata absent with no credential is the command's own "Not logged in",
     // and it exits 1 so scripts can branch on it.
     expect(code).toBe(1)
-    expect(stdout.text()).toBe('Not logged in\n')
+    expect(stdout.text()).toBe('Not logged in\nNext: Run `ocbox auth login` to sign in.\n')
   })
 })

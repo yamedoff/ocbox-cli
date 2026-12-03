@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_PROJECT_CONFIG } from '../../src/cli/runtime.js'
 import { parseProjectConfig, toSandboxSpec } from '../../src/config/index.js'
+import type { OcboxError } from '../../src/errors/index.js'
 import { parseExecArguments } from '../../src/execution/cli-arguments.js'
 import { MemoryOperationCheckpointStore } from '../../src/providers/ocbox/operations.js'
 import {
@@ -9,6 +10,8 @@ import {
 } from '../../src/providers/ocbox/provider.js'
 import {
   ADMISSION_MESSAGES,
+  assertHostedMemoryMib,
+  hostedMemoryMib,
   requestedSpecFromConfig,
   requestedSpecFromFlags,
   SIZE_REFUSAL_MESSAGES,
@@ -1045,7 +1048,7 @@ describe('hosted create request and admission', () => {
   it('maps only explicit workspace fields to the five closed hosted names', () => {
     expect(requestedSpecFromConfig(DEFAULT_PROJECT_CONFIG)).toEqual({
       cpu: 1,
-      memory: 2147483648,
+      memory: 2048,
       image: 'fake-node-24',
       region: 'local',
       runtime: 'container',
@@ -1176,6 +1179,107 @@ describe('hosted create request and admission', () => {
     expect(requestedSpecFromFlags({})).toEqual({})
   })
 
+  it('sends the flags memory as whole MiB, the contract unit', () => {
+    // 4 GiB is 4096 MiB, and 512 MiB stays 512: the server reads the field as MiB.
+    expect(requestedSpecFromFlags({ memory: 4 * 2 ** 30 })).toEqual({ memory: 4096 })
+    expect(requestedSpecFromFlags({ memory: 512 * 2 ** 20 })).toEqual({ memory: 512 })
+  })
+
+  it('rounds a byte count up to the next whole MiB and never throws', () => {
+    // Building the spec never refuses: commands that only read the config
+    // (ls, stop, destroy) must work whatever the memory setting is.
+    expect(hostedMemoryMib(2 ** 20)).toBe(1)
+    expect(hostedMemoryMib(4 * 2 ** 30)).toBe(4096)
+    expect(hostedMemoryMib(2 ** 20 + 1)).toBe(2)
+    expect(hostedMemoryMib(4096)).toBe(1)
+    expect(requestedSpecFromFlags({ memory: 2 ** 20 + 1 })).toEqual({ memory: 2 })
+    expect(
+      requestedSpecFromConfig(
+        DEFAULT_PROJECT_CONFIG.replace('memoryBytes = 2147483648', 'memoryBytes = 4096'),
+      ).memory,
+    ).toBe(1)
+  })
+
+  it('accepts only a whole number of GiB, the hosted create rule', () => {
+    for (const mib of [1024, 2048, 4096]) expect(() => assertHostedMemoryMib(mib)).not.toThrow()
+    for (const mib of [0, 1, 512, 1023, 1536, 4097])
+      expect(() => assertHostedMemoryMib(mib)).toThrow(
+        `Requested memory must be a whole number of GiB, at least 1 GiB; got ${mib} MiB.`,
+      )
+  })
+
+  it('refuses a create with a memory that is not whole GiB before calling the API', async () => {
+    let posted = false
+    const route = routeFetch('happy')
+    const { api } = await seededApi((input, init) => {
+      if (String(input).endsWith('/sessions') && init?.method === 'POST') posted = true
+      return route(input, init)
+    })
+    const provider = new OcboxSandboxProvider({
+      api,
+      hostedProjectId: HOSTED_PROJECT,
+      requestedSpec: requestedSpecFromFlags({ memory: 512 * 2 ** 20 }),
+    })
+    await expect(
+      provider.create(
+        operationContext() as never,
+        {
+          projectId: LOCAL_IDS.project,
+          sessionId: LOCAL_IDS.session,
+          specification: testSpec(),
+        } as never,
+      ),
+    ).rejects.toMatchObject({ code: 'INVALID_SPEC' })
+    expect(posted).toBe(false)
+  })
+
+  it('sends the config memory as whole MiB, the contract unit', () => {
+    const gib = (amount: number) =>
+      DEFAULT_PROJECT_CONFIG.replace(
+        'memoryBytes = 2147483648',
+        `memoryBytes = ${amount * 2 ** 30}`,
+      )
+    expect(requestedSpecFromConfig(gib(4)).memory).toBe(4096)
+    expect(
+      requestedSpecFromConfig(
+        DEFAULT_PROJECT_CONFIG.replace(
+          'memoryBytes = 2147483648',
+          `memoryBytes = ${512 * 2 ** 20}`,
+        ),
+      ).memory,
+    ).toBe(512)
+    // The create body carries the MiB value as a string.
+    expect(
+      requestedSpecFromConfig(
+        DEFAULT_PROJECT_CONFIG.replace('memoryBytes = 2147483648', 'memoryBytes = 4294967296'),
+      ),
+    ).toMatchObject({ cpu: 1, memory: 4096 })
+  })
+
+  it('sends a 4 GiB box create the contract value "4096"', async () => {
+    let body: unknown
+    const route = routeFetch('happy')
+    const { api } = await seededApi((input, init) => {
+      if (String(input).endsWith('/sessions') && init?.method === 'POST')
+        body = JSON.parse(String(init.body))
+      return route(input, init)
+    })
+    const provider = new OcboxSandboxProvider({
+      api,
+      hostedProjectId: HOSTED_PROJECT,
+      requestedSpec: requestedSpecFromFlags({ memory: 4 * 2 ** 30 }),
+    })
+    await provider.create(
+      operationContext() as never,
+      {
+        projectId: LOCAL_IDS.project,
+        sessionId: LOCAL_IDS.session,
+        specification: testSpec(),
+      } as never,
+    )
+    expect(body).toEqual({ requestedSpec: { memory: '4096' } })
+  })
+
   it('sends the size and lifetime the customer asked for', async () => {
     let body: unknown
     const route = routeFetch('happy')
@@ -1231,6 +1335,59 @@ describe('hosted create request and admission', () => {
     },
   )
 
+  it('keeps the limit and next step the server put on a size refusal', async () => {
+    // The size refusals are catalogue codes without a named limit today; a
+    // refusal that carries one must still reach the caller with it.
+    const route = routeFetch('happy')
+    const { api } = await seededApi((input, init) =>
+      String(input).endsWith('/sessions') && init?.method === 'POST'
+        ? Promise.resolve(
+            jsonResponse(
+              {
+                error: {
+                  code: 'VALIDATION_ERROR',
+                  message: 'The requested box lifetime is longer than your plan allows',
+                  reasonCode: 'lifetime_over_limit',
+                  nextStep:
+                    'Ask for a lifetime at most the maxLifetimeSeconds of the size you chose, then retry.',
+                  limitName: 'lifetime_seconds',
+                  limitValue: 43200,
+                },
+                requestId: '11111111-1111-4111-8111-111111111111',
+              },
+              422,
+            ),
+          )
+        : route(input, init),
+    )
+    const provider = new OcboxSandboxProvider({ api, hostedProjectId: HOSTED_PROJECT })
+    const refused = provider.create(
+      operationContext() as never,
+      {
+        projectId: LOCAL_IDS.project,
+        sessionId: LOCAL_IDS.session,
+        specification: testSpec(),
+      } as never,
+    )
+    const failure = await refused.then(
+      () => null,
+      (error: unknown) => error as OcboxError,
+    )
+    expect(failure).toMatchObject({
+      code: 'INVALID_SPEC',
+      providerCode: 'lifetime_over_limit',
+    })
+    expect(failure?.message).toContain(SIZE_REFUSAL_MESSAGES['lifetime_over_limit'])
+    expect(failure?.message).toContain('The lifetime_seconds limit is 43200.')
+    expect(failure?.details).toMatchObject({
+      reasonCode: 'lifetime_over_limit',
+      nextStep:
+        'Ask for a lifetime at most the maxLifetimeSeconds of the size you chose, then retry.',
+      limitName: 'lifetime_seconds',
+      limitValue: 43200,
+    })
+  })
+
   it.each(Object.entries(ADMISSION_MESSAGES))(
     'explains admission denial %s',
     async (code, message) => {
@@ -1253,6 +1410,308 @@ describe('hosted create request and admission', () => {
       ).rejects.toMatchObject({ message, providerCode: code })
     },
   )
+})
+
+describe('hosted ocbox provider route surface', () => {
+  const seededProvider = async (): Promise<{
+    provider: OcboxSandboxProvider
+    requests: string[]
+  }> => {
+    const requests: string[] = []
+    let hostedOperationId = 'op_hosted_1'
+    const { api } = await seededApi((input, init) => {
+      const url = new URL(String(input))
+      requests.push(`${(init?.method ?? 'GET').toUpperCase()} ${url.pathname}`)
+      if (url.pathname === `/v1/projects/${HOSTED_PROJECT}`)
+        return Promise.resolve(jsonResponse(projectFixture()))
+      const verb = /\/sessions\/[^/]+\/(start|stop)$/.exec(url.pathname)?.[1]
+      if (verb !== undefined) {
+        hostedOperationId = `op_${verb}_1`
+        return Promise.resolve(
+          jsonResponse(
+            hostedOperationFixture({ id: hostedOperationId, kind: `session_${verb}` }),
+            202,
+          ),
+        )
+      }
+      if (url.pathname.includes('/operations/'))
+        return Promise.resolve(jsonResponse(hostedOperationFixture({ id: hostedOperationId })))
+      if (url.pathname.endsWith(`/sessions/${HOSTED_SESSION}`))
+        return Promise.resolve(jsonResponse(hostedSessionFixture()))
+      return Promise.resolve(jsonResponse({}))
+    })
+    const provider = new OcboxSandboxProvider({ api, hostedProjectId: HOSTED_PROJECT })
+    provider.seedForTests({
+      hostedSandboxId: HOSTED_SANDBOX,
+      hostedSessionId: HOSTED_SESSION,
+      localId: LOCAL_IDS.sandbox,
+      localProjectId: LOCAL_IDS.project,
+      localSessionId: LOCAL_IDS.session,
+      spec: testSpec() as never,
+    })
+    return { provider, requests }
+  }
+
+  it('never sends pauseSession, createPreview or deletePreview', async () => {
+    // Guard the whole reachable surface: the pause port, both preview ports,
+    // and every lifecycle verb. A route the hosted service stopped publishing
+    // must not reappear because a call site was added.
+    const { provider, requests } = await seededProvider()
+    const context = operationContext()
+    const request = { sandboxId: LOCAL_IDS.sandbox }
+
+    for (const verb of ['start', 'pause', 'resume', 'stop'] as const) {
+      await provider[verb](context as never, request as never)
+    }
+    const previewRequest = {
+      expiresInMilliseconds: 60_000,
+      port: 3_000,
+      protocol: 'http',
+      sandboxId: LOCAL_IDS.sandbox,
+    }
+    await expect(
+      provider.previews.create(context as never, previewRequest as never),
+    ).rejects.toMatchObject({ code: 'CAPABILITY_UNSUPPORTED' })
+    await expect(
+      provider.previews.revoke(
+        context as never,
+        {
+          sandboxId: LOCAL_IDS.sandbox,
+          url: 'https://preview.example.test/',
+        } as never,
+      ),
+    ).rejects.toMatchObject({ code: 'CAPABILITY_UNSUPPORTED' })
+
+    expect(requests.filter((route) => /pause|preview/i.test(route))).toEqual([])
+    for (const verb of ['start', 'stop']) {
+      expect(requests).toContain(`POST /v1/sessions/${HOSTED_SESSION}/${verb}`)
+    }
+  })
+
+  it('maps pause onto the stop operation', async () => {
+    const { provider, requests } = await seededProvider()
+    const result = await provider.pause(
+      operationContext() as never,
+      {
+        sandboxId: LOCAL_IDS.sandbox,
+      } as never,
+    )
+    expect(result.sandbox.lifecycle.normalizedState).toBe('stopped')
+    expect(requests).toContain(`POST /v1/sessions/${HOSTED_SESSION}/stop`)
+    expect(requests.filter((route) => route.includes('/pause'))).toEqual([])
+  })
+
+  it('advertises no preview capability', async () => {
+    const { provider } = await seededProvider()
+    const capabilities = await provider.capabilities({
+      issuedAt: operationContext().issuedAt,
+      requestId: operationContext().requestId,
+    } as never)
+    expect(capabilities.previews).toEqual({
+      authenticated: false,
+      http: false,
+      supported: false,
+      websocket: false,
+    })
+  })
+})
+
+describe('hosted create evidence', () => {
+  /**
+   * The Session the server stores after a create, in the public shape the
+   * product repo's `objectSessionViews.ts` projects: `requestedSpec` keeps the
+   * size and lifetime the create named, and `effectiveSpec` derives `cpu` in
+   * cores, `memory` in MiB, `region`, `runtime`, `lifetimeSeconds` and `sizeId`
+   * from the accepted birth. The image is never public. The box a lost create
+   * response left behind is the one Session this login does not map.
+   */
+  const SYNTHETIC_SESSION = 'ses_a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6'
+
+  function evidenceApi(
+    sessions: readonly Record<string, unknown>[],
+  ): (input: unknown, init?: RequestInit) => Promise<Response> {
+    return (input, init) => {
+      const url = String(input)
+      const method = (init?.method ?? 'GET').toUpperCase()
+      if (url.endsWith(`/projects/${HOSTED_PROJECT}`) && method === 'GET')
+        return Promise.resolve(jsonResponse(projectFixture()))
+      if (url.endsWith(`/projects/${HOSTED_PROJECT}/sessions`) && method === 'GET')
+        return Promise.resolve(jsonResponse({ data: sessions, nextCursor: null }))
+      return Promise.resolve(jsonResponse({}))
+    }
+  }
+
+  interface StoredBox {
+    readonly requestedSpec?: Record<string, unknown>
+    readonly effectiveSpec?: Record<string, unknown>
+  }
+
+  /** The server-made box a lost create left, as the public view answers it. */
+  function serverBox(stored: StoredBox): Record<string, unknown> {
+    return hostedSessionFixture({
+      id: SYNTHETIC_SESSION,
+      projectId: HOSTED_PROJECT,
+      primarySandboxId: 'sbx_server_made',
+      requestedSpec: stored.requestedSpec ?? {},
+      effectiveSpec: stored.effectiveSpec ?? {},
+      sandboxes: [
+        {
+          active: true,
+          boundAt: '2026-09-12T10:00:00.000Z',
+          ordinal: 0,
+          releasedAt: null,
+          role: 'primary',
+          sandboxId: 'sbx_server_made',
+          state: 'running',
+        },
+      ],
+    })
+  }
+
+  async function evidenceFor(
+    stored: StoredBox,
+    requested: Record<string, unknown>,
+  ): Promise<'session-exists' | 'none' | 'unknown'> {
+    const { api } = await seededApi(evidenceApi([serverBox(stored)]))
+    const provider = new OcboxSandboxProvider({
+      api,
+      hostedProjectId: HOSTED_PROJECT,
+      requestedSpec: requested,
+    })
+    return provider.hostedCreateEvidence()
+  }
+
+  it.each([
+    ['cpu only', { cpu: 2 }, { cpu: 2, memory: 2048 }],
+    ['memory only', { memory: 4096 }, { cpu: 1, memory: 4096 }],
+    ['image only', { image: 'opencloudbox/node:24' }, { cpu: 1, memory: 2048 }],
+    [
+      'cpu, memory and image',
+      { cpu: 2, memory: 4096, image: 'opencloudbox/node:24' },
+      { cpu: 2, memory: 4096 },
+    ],
+  ] as const)('recognises a lost create that set %s', async (_label, requested, effectiveSpec) => {
+    await expect(evidenceFor({ effectiveSpec }, requested)).resolves.toBe('session-exists')
+  })
+
+  it('compares memory in MiB even past the byte-count cutoff', async () => {
+    // A 192 GiB GPU box answers 196608 MiB, above the "this must be bytes"
+    // cutoff; the create asked for the same number of MiB.
+    await expect(
+      evidenceFor({ effectiveSpec: { cpu: 16, memory: 196_608 } }, { cpu: 16, memory: 196_608 }),
+    ).resolves.toBe('session-exists')
+  })
+
+  it('recognises a create whose pre-MiB request carried bytes and whose Session answers MiB', async () => {
+    // The K12 report, in the pre-MiB request form: the request names a byte
+    // count and the server answers the same box in MiB. A string comparison of
+    // the two never matched. The byte reading is kept as a defensive fallback.
+    await expect(
+      evidenceFor(
+        { requestedSpec: { memory: '4096' }, effectiveSpec: { memory: 4096 } },
+        { memory: 4 * 1024 ** 3 },
+      ),
+    ).resolves.toBe('session-exists')
+  })
+
+  it('recognises a create that named a size as the stored requested spec', async () => {
+    await expect(
+      evidenceFor(
+        {
+          requestedSpec: { sizeId: 'cpu-2c4g', lifetimeSeconds: 3600 },
+          effectiveSpec: { cpu: 2, memory: 4096, sizeId: 'cpu-2c4g', lifetimeSeconds: 3600 },
+        },
+        { cpu: 2, memory: 4096, sizeId: 'cpu-2c4g', lifetimeSeconds: 3600 },
+      ),
+    ).resolves.toBe('session-exists')
+  })
+
+  it('does not claim a box whose stored cpu differs from the one asked for', async () => {
+    await expect(
+      evidenceFor({ effectiveSpec: { cpu: 4, memory: 4096 } }, { cpu: 2, memory: 4096 }),
+    ).resolves.toBe('none')
+  })
+
+  it('does not claim a box whose stored memory differs from the one asked for', async () => {
+    await expect(
+      evidenceFor({ effectiveSpec: { cpu: 2, memory: 8192 } }, { cpu: 2, memory: 4096 }),
+    ).resolves.toBe('none')
+  })
+
+  it('does not claim a box whose stored size or lifetime differs from the one asked for', async () => {
+    await expect(
+      evidenceFor(
+        {
+          requestedSpec: { sizeId: 'cpu-2c4g', lifetimeSeconds: 3600 },
+          effectiveSpec: { cpu: 2, memory: 4096 },
+        },
+        { cpu: 2, sizeId: 'cpu-1c2g' },
+      ),
+    ).resolves.toBe('none')
+    await expect(
+      evidenceFor(
+        {
+          requestedSpec: { sizeId: 'cpu-2c4g', lifetimeSeconds: 7200 },
+          effectiveSpec: { cpu: 2, memory: 4096 },
+        },
+        { cpu: 2, sizeId: 'cpu-2c4g', lifetimeSeconds: 3600 },
+      ),
+    ).resolves.toBe('none')
+  })
+
+  it('still recognises a box the server placed in its own region or default runtime', async () => {
+    // A v2 box is born in the v2 region and the deployment's default fills the
+    // runtime; neither echoes the request, so neither is evidence against the
+    // box being ours.
+    await expect(
+      evidenceFor(
+        {
+          effectiveSpec: {
+            cpu: 2,
+            memory: 4096,
+            region: 'us-east-ash-1',
+            runtime: 'node-python',
+          },
+        },
+        { cpu: 2, memory: 4096, region: 'eu', runtime: 'container' },
+      ),
+    ).resolves.toBe('session-exists')
+  })
+
+  it('never claims a Session this login already maps', async () => {
+    const { api } = await seededApi(
+      evidenceApi([serverBox({ effectiveSpec: { cpu: 2, memory: 4096 } })]),
+    )
+    const provider = new OcboxSandboxProvider({
+      api,
+      hostedProjectId: HOSTED_PROJECT,
+      requestedSpec: { cpu: 2, memory: 4096 },
+    })
+    provider.seedForTests({
+      hostedSandboxId: 'sbx_server_made',
+      hostedSessionId: SYNTHETIC_SESSION,
+      localId: LOCAL_IDS.sandbox,
+      localProjectId: LOCAL_IDS.project,
+      localSessionId: LOCAL_IDS.session,
+      spec: testSpec() as never,
+    })
+    await expect(provider.hostedCreateEvidence()).resolves.toBe('none')
+  })
+
+  it('never claims a Session of another project', async () => {
+    const foreign = hostedSessionFixture({
+      id: SYNTHETIC_SESSION,
+      projectId: 'proj_other',
+      effectiveSpec: { cpu: 2, memory: 4096 },
+    })
+    const { api } = await seededApi(evidenceApi([foreign]))
+    const provider = new OcboxSandboxProvider({
+      api,
+      hostedProjectId: HOSTED_PROJECT,
+      requestedSpec: { cpu: 2, memory: 4096 },
+    })
+    await expect(provider.hostedCreateEvidence()).resolves.toBe('none')
+  })
 })
 
 describe('OcboxSandboxProvider source sync', () => {

@@ -157,10 +157,13 @@ try {
     ),
   )
 
+  // `pause` is an alias of `stop`: the hosted service has no pause route, and
+  // stopping keeps the box's filesystem.
   const paused = parseEnvelope(
     (await invoke(projectDirectory, ['pause', ...runtimeFlags, '--json'])).stdout,
   )
-  assert.equal(paused.data.session.state, 'paused')
+  assert.equal(paused.name, 'session.stopped')
+  assert.equal(paused.data.session.state, 'stopped')
   assert.equal(paused.data.sandbox.id, firstSandboxId)
 
   const stopped = parseEnvelope(
@@ -445,6 +448,9 @@ async function hostedLifecycle() {
     scopes: infrastructure.DEFAULT_SCOPES,
     expiresAt: credential.expiresAt,
     identity: key,
+    // `auth login` records the account subject, and the resolver refuses to
+    // guess a state directory without one; this fixture logs in the same way.
+    subject: 'hosted-lifecycle-subject',
     updatedAt: now,
   }
   const track = (pending) => {

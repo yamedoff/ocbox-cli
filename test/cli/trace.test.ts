@@ -93,7 +93,7 @@ describe('phase lines', () => {
 
     tracer.http(
       'get',
-      'https://api.staging.opencloudbox.dev/v1/projects/6f1c9f7e-2b4a-4c1d-9e8f-0123456789ab/sessions?cursor=next',
+      'https://api.opencloudbox.dev/v1/projects/6f1c9f7e-2b4a-4c1d-9e8f-0123456789ab/sessions?cursor=next',
       200,
       42.4,
     )
@@ -104,7 +104,7 @@ describe('phase lines', () => {
     )
     expect(sink.text()).not.toContain('6f1c9f7e')
     expect(sink.text()).not.toContain('cursor')
-    expect(sink.text()).not.toContain('staging.opencloudbox.dev')
+    expect(sink.text()).not.toContain('opencloudbox.dev')
   })
 
   it('keeps static API path words readable', () => {
@@ -413,5 +413,48 @@ describe('runtime integration', () => {
 
     const configLines = chunks.filter((line) => line.startsWith('ocbox-trace phase=config '))
     expect(configLines.length).toBeGreaterThanOrEqual(2)
+  })
+
+  it('reports the fresh-install marker write as a claim, not a skip', async () => {
+    // The run that writes the marker on a fresh install moves nothing, but it
+    // still claims the folder for the account. The account-state line must say
+    // so, or the trace of the very run that wrote the marker reads as a skip.
+    vi.resetModules()
+    vi.stubEnv('OCBOX_TRACE', '1')
+    const chunks: string[] = []
+    vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+      chunks.push(String(chunk))
+      return true
+    })
+    const root = await mkdtemp(join(tmpdir(), 'ocbox-trace-claim-'))
+    try {
+      const stateDirectory = join(root, 'state')
+      const { AuthMetadataStore } = await import('../../src/auth/metadata.js')
+      const { UtcTimestampSchema } = await import('../../src/domain/timestamps.js')
+      await new AuthMetadataStore(join(stateDirectory, 'auth.json')).save({
+        clientId: 'ocb_cli',
+        expiresAt: UtcTimestampSchema.parse(new Date(Date.now() + 3_600_000).toISOString()),
+        identity: { accountId: 'default', kind: 'hosted-oauth', provider: 'ocbox' },
+        issuer: 'https://api.test',
+        schemaVersion: 1,
+        // Cached, so the resolver claims without a network read.
+        subject: 'user-a',
+        scopes: [],
+        updatedAt: UtcTimestampSchema.parse(new Date().toISOString()),
+      })
+      const runtime = await import('../../src/cli/runtime.js')
+      await runtime.resolveAccountStateDirectory(
+        { 'api-url': 'https://api.test', 'state-dir': stateDirectory },
+        stateDirectory,
+        true,
+      )
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+    // The first resolve wrote the marker, so its line names the claim and says
+    // the marker is what was written.
+    expect(chunks.join('')).toMatch(
+      /^ocbox-trace phase=account-state elapsed_ms=\d+ claim=claimed reason=claim_marker_written\n/m,
+    )
   })
 })

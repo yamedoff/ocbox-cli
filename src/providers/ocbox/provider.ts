@@ -39,12 +39,8 @@ import {
   OperationSchema,
   type RequestContext,
 } from '../../domain/operation.js'
-import {
-  ImageReferenceSchema,
-  type RequestedEffectiveSpec,
-  type SandboxSpec,
-  SandboxSpecSchema,
-} from '../../domain/spec.js'
+import type { RequestedEffectiveSpec, SandboxSpec } from '../../domain/spec.js'
+import { SandboxSpecSchema } from '../../domain/spec.js'
 import { UtcTimestampSchema } from '../../domain/timestamps.js'
 import { OcboxError } from '../../errors/index.js'
 import {
@@ -89,7 +85,10 @@ import {
 } from './operations.js'
 import {
   admissionError,
+  assertHostedMemoryMib,
   friendlyAdmissionFailure,
+  hostedField,
+  hostedSpecFields,
   requestedSpecMatches,
   sizeRefusalError,
   type HostedRequestedSpec,
@@ -124,7 +123,7 @@ const HOSTED_CAPABILITIES: ProviderCapabilities = {
     move: false,
     checksum: false,
   },
-  previews: { supported: true, authenticated: true, http: true, websocket: false },
+  previews: { supported: false, authenticated: false, http: false, websocket: false },
   egressModes: ['open', 'restricted', 'blocked'],
   metadataSearch: true,
   secretExposureModes: ['unsupported'],
@@ -262,86 +261,6 @@ function commandString(request: ExecRequest): string {
   return request.command.argv.map(shellQuote).join(' ')
 }
 
-const MIB = 2 ** 20
-const MAX_HOSTED_MEMORY_MIB = 65_536
-const HOSTED_REGION_PATTERN = /^[a-z0-9][a-z0-9-]{0,62}$/
-
-/** Parses the hosted vCPU value (cores as a number or a decimal string). */
-function hostedCpuMillicores(value: unknown): number | null {
-  if (typeof value === 'number') {
-    if (!Number.isFinite(value) || value <= 0) return null
-    const millicores = Math.round(value * 1000)
-    return Number.isSafeInteger(millicores) && millicores > 0 ? millicores : null
-  }
-  if (typeof value !== 'string') return null
-  const text = value.trim()
-  const milli = /^([0-9]+(?:\.[0-9]+)?)m$/.exec(text)
-  if (milli?.[1] !== undefined) {
-    const millicores = Number(milli[1])
-    return Number.isSafeInteger(millicores) && millicores > 0 ? millicores : null
-  }
-  if (!/^[0-9]+(?:\.[0-9]+)?$/.test(text)) return null
-  const millicores = Math.round(Number(text) * 1000)
-  return Number.isSafeInteger(millicores) && millicores > 0 ? millicores : null
-}
-
-/**
- * Parses the hosted memory value. The V1 public view reports MiB while the
- * legacy REST view reports bytes; a value at or below the public MiB ceiling is
- * read as MiB, a larger one as bytes. Explicit units always win.
- */
-function hostedMemoryBytes(value: unknown): number | null {
-  let amount: number
-  let unit: string | null = null
-  if (typeof value === 'number') {
-    amount = value
-  } else if (typeof value === 'string') {
-    const match = /^([0-9]+(?:\.[0-9]+)?)\s*(B|KiB|MiB|GiB|KB|MB|GB)?$/i.exec(value.trim())
-    if (match?.[1] === undefined) return null
-    amount = Number(match[1])
-    unit = match[2]?.toLowerCase() ?? null
-  } else {
-    return null
-  }
-  if (!Number.isFinite(amount) || amount <= 0) return null
-  let bytes: number
-  if (unit === 'b') bytes = amount
-  else if (unit === 'kib' || unit === 'kb') bytes = amount * 1024
-  else if (unit === 'mib' || unit === 'mb') bytes = amount * MIB
-  else if (unit === 'gib' || unit === 'gb') bytes = amount * 1024 * MIB
-  else bytes = amount <= MAX_HOSTED_MEMORY_MIB ? amount * MIB : amount
-  return Number.isSafeInteger(bytes) && bytes > 0 ? bytes : null
-}
-
-function hostedImageReference(value: unknown): SandboxSpec['image'] | null {
-  const parsed = ImageReferenceSchema.safeParse(
-    typeof value === 'string' ? { kind: 'image', reference: value } : value,
-  )
-  return parsed.success ? parsed.data : null
-}
-
-function hostedRegion(value: unknown): string | null {
-  return typeof value === 'string' && HOSTED_REGION_PATTERN.test(value) ? value : null
-}
-
-/**
- * Reads the first parsable value of one hosted field. The observed spec is
- * authoritative; the Session's requested spec is the fallback the server uses
- * to report the box it actually provisioned when the observed view is sparse.
- */
-function hostedField<T>(
-  sources: readonly Readonly<Record<string, unknown>>[],
-  key: string,
-  parse: (value: unknown) => T | null,
-): T | null {
-  for (const source of sources) {
-    if (!Object.hasOwn(source, key)) continue
-    const parsed = parse(source[key])
-    if (parsed !== null) return parsed
-  }
-  return null
-}
-
 /**
  * Builds the observed specification from the server's Session answer. A
  * complete domain spec is used unchanged. Otherwise the public scalar fields
@@ -369,22 +288,22 @@ function hostedEffectiveSpec(
         : [effectiveSpec, requestedSpec]
   const merged: SandboxSpec = { ...requested }
   let observed = false
-  const cpu = hostedField(sources, 'cpu', hostedCpuMillicores)
+  const cpu = hostedField(sources, 'cpu', hostedSpecFields.cpu)
   if (cpu !== null) {
     merged.cpu = { millicores: cpu }
     observed = true
   }
-  const memory = hostedField(sources, 'memory', hostedMemoryBytes)
+  const memory = hostedField(sources, 'memory', hostedSpecFields.memory)
   if (memory !== null) {
     merged.memory = { bytes: memory }
     observed = true
   }
-  const image = hostedField(sources, 'image', hostedImageReference)
+  const image = hostedField(sources, 'image', hostedSpecFields.image)
   if (image !== null) {
     merged.image = image
     observed = true
   }
-  const region = hostedField(sources, 'region', hostedRegion)
+  const region = hostedField(sources, 'region', hostedSpecFields.region)
   if (region !== null) {
     merged.region = region
     observed = true
@@ -430,12 +349,12 @@ function hostedSpecification(
   const serverImage = hostedField(
     sessionRequestedSpec === null ? [] : [sessionRequestedSpec],
     'image',
-    hostedImageReference,
+    hostedSpecFields.image,
   )
   const serverRegion = hostedField(
     sessionRequestedSpec === null ? [] : [sessionRequestedSpec],
     'region',
-    hostedRegion,
+    hostedSpecFields.region,
   )
   const requestedWithDefaults = {
     ...requested,
@@ -542,7 +461,6 @@ export class OcboxSandboxProvider implements SandboxProvider {
       localSandboxId: string
     }
   >()
-  readonly #previews = new Map<string, string>()
 
   constructor(options: OcboxProviderOptions) {
     if (options.hostedProjectId.trim().length === 0) {
@@ -784,7 +702,10 @@ export class OcboxSandboxProvider implements SandboxProvider {
         (session) =>
           session.projectId === this.#hostedProjectId &&
           !mapped.has(session.id) &&
-          requestedSpecMatches(session.requestedSpec, requested),
+          requestedSpecMatches(
+            { effectiveSpec: session.effectiveSpec, requestedSpec: session.requestedSpec },
+            requested,
+          ),
       )
         ? 'session-exists'
         : 'none'
@@ -918,9 +839,17 @@ export class OcboxSandboxProvider implements SandboxProvider {
 
   readonly previews: ProviderPreviews = {
     create: (context: OperationContext, request: CreatePreviewRequest): Promise<Preview> =>
-      this.#createPreview(context, request),
+      this.#unsupportedPreview(context, request),
     revoke: (context: OperationContext, request: RevokePreviewRequest): Promise<Operation> =>
-      this.#revokePreview(context, request),
+      this.#unsupportedPreview(context, request),
+  }
+
+  /** The hosted service publishes no preview route; every call is refused locally. */
+  #unsupportedPreview(
+    context: OperationContext,
+    _request: CreatePreviewRequest | RevokePreviewRequest,
+  ): Promise<never> {
+    return Promise.reject(unsupported(context.requestId, 'preview'))
   }
 
   capabilities(_context: RequestContext): Promise<ProviderCapabilities> {
@@ -934,6 +863,7 @@ export class OcboxSandboxProvider implements SandboxProvider {
     await this.#records()
     await this.#assertProject(context.requestId)
     const secretReferenceIds = hostedSecretReferenceIds(request.specification)
+    if (this.#requestedSpec?.memory !== undefined) assertHostedMemoryMib(this.#requestedSpec.memory)
     const requestedSpec =
       this.#requestedSpec === undefined || Object.keys(this.#requestedSpec).length === 0
         ? {}
@@ -972,12 +902,20 @@ export class OcboxSandboxProvider implements SandboxProvider {
     })
     if (created.status >= 400) {
       const envelope = envelopeOf(created.body)
+      // `reasonCode` is the product catalogue's closed cause; `reason` only
+      // carries the subset the provider enum shares. A denial the admission
+      // table knows is answered from either, so its limit and next step are
+      // never lost to the field the server chose.
       const denial = admissionError(
-        envelope.reason ?? envelope.code,
+        envelope.reasonCode ?? envelope.reason ?? envelope.code,
         toRequestId(created.requestId),
       )
       if (denial) throw withRefusalEnvelope(denial, envelope)
-      const refusal = sizeRefusalError(envelope.reasonCode, toRequestId(created.requestId))
+      const refusal = sizeRefusalError(
+        envelope.reasonCode,
+        toRequestId(created.requestId),
+        envelope,
+      )
       if (refusal) throw refusal
     }
     const started = this.#assertSuccess('createSession', created, [200, 201, 202])
@@ -1148,7 +1086,8 @@ export class OcboxSandboxProvider implements SandboxProvider {
     context: OperationContext,
     request: LifecycleMutationRequest,
   ): Promise<SandboxMutationResult> {
-    return this.#mutate(context, request, 'pause', 'paused')
+    // The hosted service has no pause route; stopping keeps the filesystem.
+    return this.#mutate(context, request, 'stop', 'stopped')
   }
 
   async resume(
@@ -1226,7 +1165,11 @@ export class OcboxSandboxProvider implements SandboxProvider {
         retryAfterSeconds,
         serverCode: envelope.code,
         serverMessage: envelope.message,
+        reason: envelope.reason,
+        reasonCode: envelope.reasonCode,
         nextStep: envelope.nextStep,
+        limitName: envelope.limitName,
+        limitValue: envelope.limitValue,
         status: result.status,
       })
       if (result.status === 429) {
@@ -1360,7 +1303,7 @@ export class OcboxSandboxProvider implements SandboxProvider {
   async #mutate(
     context: OperationContext,
     request: LifecycleMutationRequest,
-    action: Extract<OperationAction, 'start' | 'pause' | 'resume' | 'stop' | 'destroy'>,
+    action: Extract<OperationAction, 'start' | 'resume' | 'stop' | 'destroy'>,
     expected: 'running' | 'paused' | 'stopped' | 'deleted',
   ): Promise<SandboxMutationResult> {
     // The 5-minute bound covers the whole destroy, not only the wait: the two
@@ -1373,11 +1316,6 @@ export class OcboxSandboxProvider implements SandboxProvider {
     const invoke = {
       destroy: () =>
         this.#api.generated.destroySession({
-          path: { sessionId: record.hostedSessionId },
-          idempotencyKey: context.idempotencyKey,
-        }),
-      pause: () =>
-        this.#api.generated.pauseSession({
           path: { sessionId: record.hostedSessionId },
           idempotencyKey: context.idempotencyKey,
         }),
@@ -1486,8 +1424,7 @@ export class OcboxSandboxProvider implements SandboxProvider {
       'resume',
       'destroy',
     ])
-    const previewLifecycle = actionIsPreview(input.action)
-    const terminal = lifecycle.has(input.action) || previewLifecycle
+    const terminal = lifecycle.has(input.action)
     return OperationSchema.parse({
       action: input.action,
       completedAt: terminal ? input.verifiedAt : null,
@@ -1906,103 +1843,4 @@ export class OcboxSandboxProvider implements SandboxProvider {
     }
     throw unsupported(context.requestId, 'source_apply')
   }
-
-  async #createPreview(context: OperationContext, request: CreatePreviewRequest): Promise<Preview> {
-    const record = await this.#record(request.sandboxId, context.requestId)
-    if (record === undefined) throw notFoundSandbox(context.requestId)
-    const ttlSeconds = Math.max(
-      60,
-      Math.min(86400, Math.ceil(request.expiresInMilliseconds / 1000)),
-    )
-    const protocol =
-      request.protocol === 'wss'
-        ? 'wss'
-        : request.protocol === 'ws'
-          ? 'ws'
-          : request.protocol === 'https'
-            ? 'https'
-            : 'http'
-    const created = await this.#api.generated.createPreview({
-      path: { sessionId: record.hostedSessionId },
-      body: { port: request.port, ttlSeconds },
-      idempotencyKey: context.idempotencyKey,
-    })
-    const done = this.#api.assertSuccess('createPreview', created, [200, 202])
-    const hosted = done.body as { id: string; url: string; expiresAt: string }
-    const url = new URL(hosted.url)
-    if (url.username !== '' || url.password !== '' || url.protocol.slice(0, -1) !== protocol) {
-      throw new OcboxError({
-        code: 'PREVIEW_UNAVAILABLE',
-        message: 'The hosted preview URL did not match the requested protocol',
-        requestId: toRequestId(done.meta.requestId),
-      })
-    }
-    this.#previews.set(hosted.url, hosted.id)
-    const now = this.#now()
-    const operation = OperationSchema.parse({
-      action: 'preview_create',
-      completedAt: now,
-      createdAt: context.issuedAt,
-      id: context.operationId,
-      idempotencyKey: context.idempotencyKey,
-      idempotencyResolution: done.meta.replay
-        ? { kind: 'replayed_result', originalOperationId: context.operationId }
-        : { kind: 'created' },
-      providerVerifiedAt: null,
-      requestId: context.requestId,
-      sandboxId: request.sandboxId,
-      sessionId: record.localSessionId,
-      startedAt: context.issuedAt,
-      status: 'succeeded',
-    })
-    return {
-      authenticated: true,
-      expiresAt: UtcTimestampSchema.parse(hosted.expiresAt),
-      operation,
-      port: request.port,
-      protocol,
-      sandboxId: request.sandboxId,
-      url: hosted.url,
-    }
-  }
-
-  async #revokePreview(
-    context: OperationContext,
-    request: RevokePreviewRequest,
-  ): Promise<Operation> {
-    const previewId = this.#previews.get(request.url)
-    if (previewId === undefined) {
-      throw new OcboxError({
-        code: 'PREVIEW_UNAVAILABLE',
-        message: 'The hosted preview was not found',
-        requestId: context.requestId,
-      })
-    }
-    const record = await this.#record(request.sandboxId, context.requestId)
-    if (record === undefined) throw notFoundSandbox(context.requestId)
-    const result = await this.#api.generated.deletePreview({
-      path: { previewId },
-      idempotencyKey: context.idempotencyKey,
-    })
-    this.#api.assertSuccess('deletePreview', result, [200, 202])
-    this.#previews.delete(request.url)
-    return OperationSchema.parse({
-      action: 'preview_revoke',
-      completedAt: null,
-      createdAt: context.issuedAt,
-      id: context.operationId,
-      idempotencyKey: context.idempotencyKey,
-      idempotencyResolution: null,
-      providerVerifiedAt: null,
-      requestId: context.requestId,
-      sandboxId: request.sandboxId,
-      sessionId: record.localSessionId,
-      startedAt: context.issuedAt,
-      status: 'running',
-    })
-  }
-}
-
-function actionIsPreview(action: OperationAction): boolean {
-  return action === 'preview_create' || action === 'preview_revoke'
 }

@@ -31,3 +31,14 @@ export class AuthBindingError extends OcboxError {
 export function isLoginRequired(error: unknown): boolean {
   return error instanceof OcboxError && error.code === 'AUTH_REQUIRED'
 }
+
+/**
+ * The honest wording for a 401 on a presented bearer: the saved login is dead,
+ * so a fresh login is needed. The generic "Authentication is required" reads
+ * like nobody signed in. The server refuses a bearer only when it is missing,
+ * expired, revoked, or belongs to a deleted session, client, or account (the
+ * product's `resolveActor`/`bearerActor`), and the authenticated transport has
+ * already spent its one refresh-and-retry before a caller sees this.
+ */
+export const SAVED_LOGIN_REFUSED_MESSAGE =
+  'The saved login is no longer valid; run `ocbox auth login` again'
