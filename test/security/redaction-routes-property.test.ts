@@ -506,6 +506,56 @@ describe('every string main hides, this branch hides too', () => {
     ...LOCAL_PATHS.map((path) => `${path}#top`),
   )
 
+  /**
+   * Every separator main's `LOCAL_PATH_BASE` accepted before a rooted POSIX
+   * path: each character `/^\s$/` matches, `"`, `'`, the backtick, `(` and `=`
+   * (its `(?:^|[\s"'`(=])` alternative). Inside a URL token the whitespace and
+   * the quotes end the token, so the separators that can sit *between* two
+   * parts of one token are `(`, the backtick and `=`; the rest are exercised as
+   * values of their own, where main read the separator and the path after it.
+   *
+   * Fix round 9: the generator placed a local path only at a value's start, so
+   * a path behind `(` or a backtick inside a token (`?q=v(/home/ada`,
+   * `https://host/a`/home/ada`) was never tried and the invariant missed it.
+   */
+  const SEPARATOR_CODES = [
+    0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x20, 0xa0, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004,
+    0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff,
+  ] as const
+  const MAIN_SEPARATORS = [
+    ...SEPARATOR_CODES.map((code) => String.fromCharCode(code)),
+    '"',
+    "'",
+    '`',
+    '(',
+    '=',
+  ] as const
+
+  /** A rooted POSIX path behind one of main's separators, in a value. */
+  const rootedAfterSeparator = fc
+    .tuple(
+      fc.constantFrom(...MAIN_SEPARATORS),
+      fc.constantFrom('/home/ada', '/Users/Ada/.ssh/id_rsa', '/tmp/x', '/'),
+    )
+    .map(([separator, path]) => `${separator}${path}`)
+
+  /**
+   * A URL part with a rooted path behind a separator and, for half the cases, a
+   * `\\` earlier in the token — the round-8 token rule now reads the whole
+   * token through a doubled backslash, so a path behind `(` or a backtick in
+   * that token is the shape the reviewer's HOLD-1 named.
+   */
+  const separatorInToken = fc.oneof(
+    rootedAfterSeparator,
+    rootedAfterSeparator.map((value) => `v${value}`),
+    rootedAfterSeparator.map((value) => `x=${value}`),
+    rootedAfterSeparator.map((value) => `a=v${value}`),
+    rootedAfterSeparator.map((value) => `a\\\\b${value}`),
+    rootedAfterSeparator.map((value) => `a\\\\b?v=${value}`),
+    rootedAfterSeparator.map((value) => `x/a\\\\b${value}`),
+    rootedAfterSeparator.map((value) => `/x${value}`),
+  )
+
   /** A whole URL: a hosted scheme, an authority shape, and a path. */
   const hostedUrl = fc
     .tuple(
@@ -527,6 +577,9 @@ describe('every string main hides, this branch hides too', () => {
    */
   const urlPart = fc.oneof(
     localValue,
+    // Fix round 9: a rooted path behind one of main's separators, inside the
+    // token and in every URL position this generator splices a part into.
+    separatorInToken,
     nestedUrl.map((url) => `u=${url}`),
     fc
       .constantFrom(...HOSTED)
@@ -680,6 +733,18 @@ describe('every string main hides, this branch hides too', () => {
       '/v1/sizes.x',
       '/v1/sizes//',
       '/app/elsewhere).',
+      // Fix round 9's shapes, verbatim: the reviewer's HOLD-1 inputs. A
+      // rooted path after `(` or a backtick inside a URL token — with a `\\`
+      // earlier in the token and without — which main hid and round 8 printed.
+      'https://host/a\\\\b(/home/ada',
+      'https://host/a\\\\b#(/home/ada',
+      'https://host/a\\\\b=(/home/ada',
+      'https://host/a\\\\b#`/home/ada',
+      'https://h\\\\(/home/ada',
+      'https://host/a#(/home/ada',
+      'https://host/a?q=(/home/ada',
+      'https://host/a#`/home/ada',
+      'https://host/a(/home/ada',
     ),
     urlWithPart,
   )

@@ -275,7 +275,7 @@ function schemeFormHidesLocalPath(
       // `//` are still a disk location: a drive or UNC path
       // (`news://C:/Users/Ada`, `urn://\\MY FILESERVER\share`, which main hid)
       // and a rooted POSIX path after an `=` (`urn://=/`, also main's).
-      if (kind === 'label') return hasDriveOrUncPath(rest) || hasRootedPathAfterEquals(rest)
+      if (kind === 'label') return hasDriveOrUncPath(rest) || hasRootedPathAfterSeparator(rest)
       return true
     }
     // One slash: the run before it reads as the drive letter `s:` (`https:/x`,
@@ -291,24 +291,39 @@ function schemeFormHidesLocalPath(
   // remainder looks like one, so `foo:bar` stays visible.
   if (kind === 'hosted') return false
   const rest = text.slice(colon + 1)
-  return looksLikePathRest(rest) || hasDriveOrUncPath(rest) || hasRootedPathAfterEquals(rest)
+  return looksLikePathRest(rest) || hasDriveOrUncPath(rest) || hasRootedPathAfterSeparator(rest)
 }
 
 /**
- * True when any `=` in `text` is directly followed by a rooted POSIX path: a
- * `/` that is not itself followed by another `/` (`=/`, `=/home/ada`). This is
- * main's `(?:^|[\s"'`(=])\/(?!\/)` alternative with `=` as the separator, and
- * it is what the label-scheme branch of `schemeFormHidesLocalPath` needs: main
- * hid the `=/` token inside `urn://=/` and `urn://host?x=/home/ada`, and the
- * URL token rule would otherwise read the whole thing as one label.
+ * The index of a rooted POSIX path written after one of main's separators, or
+ * -1: a `/` that is not itself followed by another `/`, preceded by `(`, a
+ * backtick or `=` (`=/`, `(/home/ada`, `` `/home/ada ``). This is main's
+ * `(?:^|[\s"'`(=])\/(?!\/)` alternative, which read every whitespace character,
+ * `"`, `'`, the backtick, `(` and `=` as separators. Inside a URL token the
+ * whitespace characters and the quotes end the token itself (see
+ * `readSchemeTokenEnd`), so `(`, the backtick and `=` are the separators that
+ * can precede a rooted path there — in a path, an authority, a query or
+ * fragment value, a bare piece, or a nested URL.
  *
  * One forward pass, so the cost is linear in the string.
  */
-function hasRootedPathAfterEquals(text: string): boolean {
-  for (let index = text.indexOf('='); index !== -1; index = text.indexOf('=', index + 1)) {
-    if (text.charCodeAt(index + 1) === 0x2f && text.charCodeAt(index + 2) !== 0x2f) return true
+function rootedPathAfterSeparatorIndex(text: string): number {
+  for (let index = text.indexOf('/'); index !== -1; index = text.indexOf('/', index + 1)) {
+    if (text.charCodeAt(index + 1) === 0x2f) continue
+    const before = text.charCodeAt(index - 1)
+    if (before === 0x28 || before === 0x60 || before === 0x3d) return index
   }
-  return false
+  return -1
+}
+
+/**
+ * True when `text` holds a rooted POSIX path written after one of main's
+ * separators (`?q=(/home/ada`, `https://host/a`/x`, `urn://host=(/home/ada`).
+ * `hasRootedPathAfterSeparator` without the index; see
+ * `rootedPathAfterSeparatorIndex`.
+ */
+function hasRootedPathAfterSeparator(text: string): boolean {
+  return rootedPathAfterSeparatorIndex(text) !== -1
 }
 
 /**
@@ -543,12 +558,21 @@ function localPathSpanInUrl(text: string, depth = 0): Span | null {
       if (drive !== -1) {
         pathSpan = { start: drive, end: pathEnd }
       } else {
-        // A drive path on the far side of an `=` in the path is a path too:
-        // `https+git://views.ws=/flowssh2` has one after the authority. The
-        // path is never read as a bare value: `localhost:8080` is an authority,
-        // and the `localhost:` in it is not a scheme. Only the value is the
-        // span, so the authority stays readable.
-        pathSpan = localPathSpanAfterEquals(path, depth)
+        // A rooted POSIX path after one of main's separators is a path too:
+        // `https://host/a(/home/ada` and ``https://h`/home/ada`` put one in the
+        // path or the authority, and main read the `(/home/ada` token there.
+        // The check runs before the `=` walk because it also covers `=`.
+        const afterSeparator = rootedPathAfterSeparatorIndex(path)
+        if (afterSeparator !== -1) {
+          pathSpan = { start: afterSeparator, end: pathEnd }
+        } else {
+          // A drive path on the far side of an `=` in the path is a path too:
+          // `https+git://views.ws=/flowssh2` has one after the authority. The
+          // path is never read as a bare value: `localhost:8080` is an
+          // authority, and the `localhost:` in it is not a scheme. Only the
+          // value is the span, so the authority stays readable.
+          pathSpan = localPathSpanAfterEquals(path, depth)
+        }
       }
     }
     if (pathSpan !== null) return pathSpan
@@ -710,7 +734,8 @@ function isLocalPathInBarePiece(text: string, start: number, end: number, depth:
   } else if (hasSchemeFormAfterSlash(text, start + 1, end, depth)) {
     return true
   }
-  return hasDriveOrUncPath(text.slice(start, end))
+  const piece = text.slice(start, end)
+  return hasDriveOrUncPath(piece) || hasRootedPathAfterSeparator(piece)
 }
 
 /**
@@ -764,7 +789,9 @@ function isLocalPathValue(text: string, start: number, end: number, depth: numbe
     return isLocalPathForm(text.slice(start, end))
   }
   if (first === 0x7e && HOME_RELATIVE.test(text.slice(start, end))) return true
-  return hasDriveOrUncPath(text.slice(start, end))
+  return (
+    hasDriveOrUncPath(text.slice(start, end)) || hasRootedPathAfterSeparator(text.slice(start, end))
+  )
 }
 
 /**
