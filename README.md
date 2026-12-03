@@ -184,6 +184,20 @@ Next: ocbox sync push
 `start` creates a box for the project, or resumes the selected one. The `Next:`
 line points at the source push the new box is waiting for.
 
+If a create's answer is lost — a timeout, a dropped connection, a 5xx, or the
+process being killed — the box may exist on the server while this machine has
+no record of it. The next `ocbox start` finds it by re-sending the create with
+the **same** `Idempotency-Key` and the exact request body first sent, which the
+CLI stored before that first send; the server answers with the original box
+instead of making a second one. The key and body survive config or flag changes
+between the two commands. If the stored body ever diverges from the one the
+server recorded, the replay is refused with a conflict naming the box you may
+already have (`ocbox use ses_...`), and no new box is made. A box is only ever
+found this way, never by matching specs. If the box is still starting, `ocbox
+start` says it is pending and the next run resumes the same create. A create
+the service never answers is retried a bounded number of times, then cleared
+with a message naming the box (if one was seen) and how to start fresh.
+
 ### 5. Push the source
 
 ```sh

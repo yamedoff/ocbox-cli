@@ -6,6 +6,7 @@ import type { RequestId } from '../../domain/ids.js'
 import type { SandboxSpec } from '../../domain/spec.js'
 import { ImageReferenceSchema } from '../../domain/spec.js'
 import { OcboxError, type OcboxErrorCode } from '../../errors/index.js'
+import { LocalOcboxError } from '../../errors/local-error.js'
 
 /**
  * Hosted wire units: CPU cores and memory MiB, sent to the API as strings;
@@ -47,15 +48,18 @@ export function hostedMemoryMib(bytes: number): number {
  */
 export function assertHostedMemoryMib(mib: number): void {
   if (Number.isSafeInteger(mib) && mib >= MIB_PER_GIB && mib % MIB_PER_GIB === 0) return
-  throw new OcboxError({
-    code: 'INVALID_SPEC',
-    message: `Requested memory must be a whole number of GiB, at least 1 GiB; got ${mib} MiB.`,
-    requestId: newRequestId(),
-    details: {
-      nextStep:
-        'Pass --memory as a whole number of GiB in bytes (for example 4294967296 for 4 GiB), or set sandbox.resources.memoryBytes in opencloudbox.toml the same way.',
-    },
-  })
+  // Raised before any request, so it never proves the service refused a key.
+  throw new LocalOcboxError(
+    new OcboxError({
+      code: 'INVALID_SPEC',
+      message: `Requested memory must be a whole number of GiB, at least 1 GiB; got ${mib} MiB.`,
+      requestId: newRequestId(),
+      details: {
+        nextStep:
+          'Pass --memory as a whole number of GiB in bytes (for example 4294967296 for 4 GiB), or set sandbox.resources.memoryBytes in opencloudbox.toml the same way.',
+      },
+    }),
+  )
 }
 
 /** The public view's largest MiB figure; a number above it is read as a byte count. */
