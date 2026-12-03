@@ -197,6 +197,7 @@ try {
   assert.notEqual(restartedAfterDestroy.data.session.id, destroyed.data.session.id)
 
   await hostedLifecycle()
+  await hostedCreateReplay()
   process.stdout.write('CLI lifecycle E2E passed\n')
 } finally {
   await rm(projectDirectory, { recursive: true, force: true })
@@ -720,6 +721,277 @@ async function hostedLifecycle() {
         'the warm daemon must exit before the temp root is removed',
       )
     }
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+  }
+}
+
+/**
+ * A95: when a create's answer is lost, the CLI finds the box by replaying the
+ * create with the SAME Idempotency-Key and the byte-identical body, never by
+ * matching specs. Each invocation is a fresh built CLI against a loopback API.
+ */
+async function hostedCreateReplay() {
+  const infrastructure = await import(
+    pathToFileURL(join(repositoryRoot, 'dist', 'infrastructure.js')).href
+  )
+  const root = await mkdtemp(join(tmpdir(), 'ocbox-create-replay-'))
+  const platformRoot = join(root, 'platform')
+  const state = join(root, 'state')
+  const config = join(root, 'opencloudbox.toml')
+  const flags = ['--config', config, '--state-dir', state]
+  const environment = {
+    ...Object.fromEntries(
+      Object.entries(process.env).filter(([name]) => name.toLowerCase() === 'path'),
+    ),
+    HOME: platformRoot,
+    XDG_CONFIG_HOME: platformRoot,
+    XDG_STATE_HOME: platformRoot,
+    APPDATA: platformRoot,
+    LOCALAPPDATA: platformRoot,
+    USERPROFILE: platformRoot,
+    NO_COLOR: '1',
+    OCBOX_PROJECT_ID: 'hosted_project',
+  }
+  const now = new Date().toISOString()
+  const requestId = '11111111-1111-4111-8111-111111111111'
+  /**
+   * The server journal, keyed by Idempotency-Key: what the first send wrote.
+   * `lostAnswers` drops that many replies after journaling (the A95 incident).
+   */
+  const journal = new Map()
+  const posted = []
+  const sessions = new Map()
+  const operations = new Map()
+  let nextSession = 0
+  /**
+   * How many create replies to drop. The transport replays an idempotency-keyed
+   * POST up to twice, so the incident needs every attempt's reply dropped while
+   * the server journals the box once.
+   */
+  let dropReplies = 0
+  const handler = (request, response) => {
+    let body = ''
+    request.on('data', (chunk) => {
+      body += chunk
+    })
+    request.on('end', () => {
+      const path = new URL(request.url, 'http://127.0.0.1').pathname
+      const send = (answer, status = 200) =>
+        response
+          .writeHead(status, {
+            'content-type': 'application/json',
+            'x-request-id': requestId,
+          })
+          .end(JSON.stringify(answer))
+      const absent = () =>
+        send({ error: { code: 'NOT_FOUND', message: 'missing' }, requestId }, 404)
+      if (path === '/v1/auth/oauth2/token')
+        return send({
+          access_token: 'mock_rotated_access'.padEnd(48, 'a'),
+          refresh_token: 'mock_rotated_refresh'.padEnd(48, 'r'),
+          token_type: 'Bearer',
+          expires_in: 900,
+          scope: infrastructure.DEFAULT_SCOPES.join(' '),
+        })
+      if (path === '/v1/projects/hosted_project' && request.method === 'GET')
+        return send({ id: 'hosted_project', name: 'mock', createdAt: now, updatedAt: now })
+      if (path === '/v1/projects/hosted_project/sessions' && request.method === 'POST') {
+        const key = request.headers['idempotency-key']
+        posted.push({ key, body })
+        const drop = () => {
+          dropReplies -= 1
+          request.socket.destroy()
+        }
+        // Same key + same body is a replay: answer the journal's box. A
+        // different body under a used key is the server's 409.
+        const existing = journal.get(key)
+        if (existing !== undefined) {
+          if (existing.body !== body) {
+            return send(
+              {
+                error: {
+                  code: 'IDEMPOTENCY_CONFLICT',
+                  message: 'This Idempotency-Key was already used for a different request',
+                  reasonCode: 'api_idempotency_conflict',
+                },
+                requestId,
+              },
+              409,
+            )
+          }
+          if (dropReplies > 0) return drop()
+          return accepted(existing.sessionId, true)
+        }
+        nextSession += 1
+        const sessionId = `hosted_session_${nextSession}`
+        const session = sessionBody(sessionId)
+        sessions.set(sessionId, session)
+        journal.set(key, { body, sessionId })
+        if (dropReplies > 0) return drop()
+        return accepted(sessionId, false)
+      }
+      const matched = /^\/v1\/sessions\/([^/]+)$/.exec(path)
+      if (matched !== null && request.method === 'GET') {
+        const session = sessions.get(matched[1])
+        return session === undefined ? absent() : send(session)
+      }
+      const operation = /^\/v1\/operations\/([^/]+)$/.exec(path)
+      if (operation !== null && request.method === 'GET') {
+        const op = operations.get(operation[1])
+        return op === undefined ? absent() : send(op)
+      }
+      return absent()
+
+      function sessionBody(sessionId) {
+        return {
+          createdAt: now,
+          effectiveSpec: {},
+          id: sessionId,
+          normalizedState: 'running',
+          primarySandboxId: `hosted_sandbox_${sessionId}`,
+          projectId: 'hosted_project',
+          rawState: 'running',
+          requestedSpec: {},
+          sandboxes: [
+            {
+              active: true,
+              boundAt: now,
+              ordinal: 0,
+              releasedAt: null,
+              role: 'primary',
+              sandboxId: `hosted_sandbox_${sessionId}`,
+              state: 'running',
+            },
+          ],
+          updatedAt: now,
+        }
+      }
+      function accepted(sessionId, replayed) {
+        const op = {
+          id: `opc_${sessionId}`,
+          kind: 'session_create',
+          createdAt: now,
+          updatedAt: now,
+          projectId: 'hosted_project',
+          sessionId,
+          state: 'succeeded',
+          progress: 100,
+          requestId: sessionId,
+          error: null,
+          resource: null,
+        }
+        operations.set(op.id, op)
+        response
+          .writeHead(202, {
+            'content-type': 'application/json',
+            'x-request-id': requestId,
+            ...(replayed ? { 'idempotency-replayed': 'true' } : {}),
+          })
+          .end(JSON.stringify({ ...op, session: sessions.get(sessionId) }))
+      }
+    })
+  }
+  const server = createServer(handler)
+  await new Promise((done) => server.listen(0, '127.0.0.1', done))
+  environment.OCBOX_API_URL = `http://127.0.0.1:${server.address().port}`
+  const credentials = new infrastructure.ProtectedFileCredentialStore(
+    infrastructure.resolvePlatformPaths({
+      platform: process.platform,
+      homeDirectory: platformRoot,
+      environment,
+      isWsl: false,
+    }).credentialDirectory,
+  )
+  const metadataStore = new infrastructure.AuthMetadataStore(join(state, 'auth.json'))
+  await credentials.set(
+    { kind: 'hosted-oauth', provider: 'ocbox', accountId: 'default' },
+    {
+      accessToken: 'mock_hosted_access',
+      expiresAt: new Date(Date.now() + 900_000).toISOString(),
+      refreshToken: 'mock_hosted_refresh',
+      scopes: infrastructure.DEFAULT_SCOPES,
+      tokenType: 'Bearer',
+    },
+  )
+  await metadataStore.save({
+    schemaVersion: 1,
+    issuer: environment.OCBOX_API_URL,
+    clientId: infrastructure.DEFAULT_CLIENT_ID,
+    scopes: infrastructure.DEFAULT_SCOPES,
+    expiresAt: new Date(Date.now() + 900_000).toISOString(),
+    identity: { kind: 'hosted-oauth', provider: 'ocbox', accountId: 'default' },
+    subject: 'create-replay-subject',
+    updatedAt: now,
+  })
+  const run = async (args) => {
+    try {
+      return {
+        code: 0,
+        stdout: await runCli(args),
+        stderr: '',
+      }
+    } catch (error) {
+      return error
+    }
+  }
+  const runCli = (args) =>
+    execFileAsync(process.execPath, [cli, ...args, ...flags], {
+      cwd: root,
+      env: environment,
+      encoding: 'utf8',
+      timeout: 30_000,
+    }).then((result) => result.stdout)
+  try {
+    const init = parseEnvelope((await runCli(['init', '--json'])).toString())
+    assert.equal(init.name, 'project.initialized')
+
+    // 1. The answer to the first create is lost after the server journals it.
+    // Three dropped replies cover the POST and the transport's two replays.
+    dropReplies = 3
+    const lost = await run(['start', '--new', '--json'])
+    assert.notEqual(lost.code, 0)
+    // The transport replayed the keyed POST twice before giving up; the server
+    // journaled one box for the key.
+    assert.equal(posted.length, 3)
+    const refusedKey = posted[0].key
+    assert.ok(refusedKey.startsWith('create:'), 'the create carried its key')
+    assert.equal(sessions.size, 1)
+
+    // The resume replays the same key and body, and adopts the first box.
+    const recovered = await run(['start', '--json'])
+    assert.equal(recovered.code, 0, recovered.stderr)
+    const recoveredEnvelope = parseEnvelope(recovered.stdout)
+    assert.equal(recoveredEnvelope.data.session.state, 'active')
+    assert.equal(posted.length, 4)
+    assert.equal(posted[3].key, refusedKey, 'the replay reused the persisted key')
+    assert.equal(posted[3].body, posted[0].body, 'the replay body is byte-identical')
+    assert.equal(sessions.size, 1, 'no second box was created')
+
+    // 2. A second, distinct box, whose answer is lost too: three resumes all
+    // carry its one key and one body, and no third box appears.
+    const before = posted.length
+    dropReplies = 3
+    const lostAgain = await run(['start', '--new', '--json'])
+    assert.notEqual(lostAgain.code, 0)
+    for (let resume = 0; resume < 3; resume += 1) {
+      // The first resume adopts the mapped box; the rest reconcile it.
+      const resumed = await run(['start', '--json'])
+      assert.equal(resumed.code, 0, resumed.stderr)
+    }
+    const replays = posted.slice(before)
+    assert.ok(replays.length >= 2)
+    assert.equal(new Set(replays.map((post) => post.key)).size, 1, 'one key across resumes')
+    assert.equal(new Set(replays.map((post) => post.body)).size, 1, 'one body across resumes')
+    assert.equal(sessions.size, 2, 'the second create made exactly one more box')
+
+    process.stdout.write(
+      'CLI create replay E2E passed (lost answer replayed with the same key and body, one box)\n',
+    )
+  } finally {
+    await new Promise((done) => {
+      server.close(done)
+      server.closeAllConnections()
+    })
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
   }
 }
