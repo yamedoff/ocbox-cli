@@ -36,10 +36,16 @@ export function isClassifiableLength(value: string): boolean {
  *
  * - A URL under a scheme that names a hosted place — `http(s):`, `ssh:`,
  *   `git:`, `ws:`, `wss:` and a `+`-compound of one (`git+ssh:`) — is not a
- *   host-local token. The service links to its own pages over https, and a git
- *   remote names a repository on a server, not the caller's disk. A trailing
- *   slash changes nothing: `ssh://git@host` and `ssh://git@host/` are the same
- *   origin.
+ *   host-local token *unless what follows the `://` is itself a local path*.
+ *   The service links to its own pages over https, and a git remote names a
+ *   repository on a server, not the caller's disk; a trailing slash changes
+ *   nothing: `ssh://git@host` and `ssh://git@host/` are the same origin. But a
+ *   hosted scheme may still carry a path on the caller's own disk — a drive
+ *   path (`https://C:/Users/Ada`, `https://host/C:/Users/Ada`), a UNC path
+ *   (`https://\\server\share`) or a rooted POSIX path (`ssh:///home/ada`) — so
+ *   the part after the `://` is read by the same local-path forms as a bare
+ *   token. What follows an authority (`https://host/home/ada`) is a path on
+ *   that host, not on the caller's disk, and stays visible.
  * - Any other scheme (`file:`, `smb:`, `ftp:`, `vscode:`, `nfs:` and every
  *   unknown one) names a disk somewhere, so the URL is a token with or without
  *   a path: `smb://host` and `smb://host/` are both redacted. `file:` with a
@@ -47,6 +53,9 @@ export function isClassifiableLength(value: string): boolean {
  *   authority, so it is a token too. A scheme run past 32 characters is not one
  *   any browser accepts; the token is then read by the drive/UNC forms, which
  *   find nothing, exactly as the old single rule did.
+ *
+ * A home-relative path (`~/x`, `~/.ssh/id_rsa`, `~root/x`) names a place on the
+ * caller's disk too, so it is host-local as well.
  *
  * The matcher is a hand-written scanner rather than one regular expression. A
  * scheme alternative whose run backtracks (`[A-Za-z][A-Za-z0-9+.-]+:\/\/`)
@@ -62,25 +71,27 @@ export interface HostPathMatch {
   readonly index: number
 }
 
-const ASCII_WHITESPACE = new Set([' ', '\t', '\n', '\r', '\f', '\v'])
-/** Matches the non-ASCII whitespace `\s` covers (`\u00a0`, `\u2028`, …). */
-const NON_ASCII_WHITESPACE = /^\s$/
 /** The separators a token may begin after, kept in the match. */
 const HOST_PATH_SEPARATORS = new Set([' ', '\t', '\n', '\r', '\f', '\v', '"', "'", '`', '(', '='])
 const LEADING_SEPARATOR = /^[\s"'`(=]+/
 const TRAILING_BACKTICK = /`$/
 
-function isWhitespace(character: string): boolean {
-  return ASCII_WHITESPACE.has(character) || NON_ASCII_WHITESPACE.test(character)
-}
+/**
+ * The whitespace characters `\s` covers, by code point. The set holds exactly
+ * the characters `/^\s$/` matches over the whole Unicode range.
+ */
+const WHITESPACE_CODES = new Set([
+  0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x20, 0xa0, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005,
+  0x2006, 0x2007, 0x2008, 0x2009, 0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff,
+])
 
-/** `[^\s"']`: a token body stops at whitespace or a quote, as before. */
-function isDelimiter(character: string): boolean {
-  return isQuote(character) || isWhitespace(character)
-}
-
-function isQuote(character: string): boolean {
-  return character === '"' || character === "'"
+/**
+ * True when the code point ends a token body: whitespace or a quote. The code
+ * point is read directly, so a scan over a long body does not allocate a
+ * string per character.
+ */
+function isDelimiterCode(code: number): boolean {
+  return code === 0x22 || code === 0x27 || WHITESPACE_CODES.has(code)
 }
 
 function isAsciiLetter(code: number): boolean {
@@ -101,35 +112,22 @@ const MAX_SCHEME_LENGTH = 32
 
 /**
  * Schemes that name a hosted place rather than a disk. A URL under one of these
- * is never a host-local token. A `+`-compound scheme (`git+ssh:`) is judged by
- * its last segment.
+ * is a host-local token only when what follows the `://` is itself a local path
+ * (see `isHostLocalToken`). A `+`-compound scheme (`git+ssh:`) is judged by its
+ * last segment.
  *
- * False positives are costly: `https://` may not contain a drive path like
- * `s://` or a UNC path, so any letter sequence ending in a scheme name has to be
- * set aside as a whole. The additions below are the ordinary English words and
- * word fragments that end in `http`, `https`, `ssh` or `ws` — `auth`, `aws`,
- * `flow`, `oauth`, `https` after `git` — because a word the list misses is read
- * as the scheme-less run `http`, leaving `s://` (or similar) to be redacted as
- * a drive path.
+ * The list holds real network schemes only. An ordinary English word that
+ * happens to end in one of them (`oauth`, `auth`, `news`, `views`, `k8s`, …) is
+ * not a scheme any client accepts, and listing it here used to hide a local
+ * path behind it: `oauth://C:/Users/Ada` was read as a hosted place and stayed
+ * visible. A scheme whose name ends in a digit (`ssh2:`) is not a scheme a
+ * client accepts either, and is not listed for the same reason.
+ *
+ * False positives are costly the other way round: `https://` may not contain a
+ * drive path like `s://` or a UNC path, so any letter sequence ending in a
+ * scheme name has to be set aside as a whole.
  */
-const NETWORK_SCHEMES = new Set([
-  'http',
-  'https',
-  'ssh',
-  'git',
-  'ws',
-  'wss',
-  'auth',
-  'aws',
-  'ssh2',
-  'flow',
-  'oauth',
-  'docusaurus',
-  'news',
-  'views',
-  'k8s',
-  'websocket',
-])
+const NETWORK_SCHEMES = new Set(['http', 'https', 'ssh', 'git', 'ws', 'wss'])
 
 /**
  * Reads the scheme run that starts at `index`: a letter followed by up to
@@ -148,7 +146,7 @@ function readScheme(text: string, index: number): number | null {
 function readDelimited(text: string, start: number): number {
   let cursor = start
   while (cursor < text.length) {
-    if (isDelimiter(text[cursor] as string)) break
+    if (isDelimiterCode(text.charCodeAt(cursor))) break
     cursor += 1
   }
   return cursor
@@ -175,6 +173,29 @@ function schemeFamily(scheme: string): string {
 /** A drive path or UNC path's leading form, for the base rule. */
 const DRIVE_PATH_ANYWHERE = /[A-Za-z]:[\\/]/
 const UNC_POSIX_PREFIX = /^\/\/[^/\s]+\//
+const UNC_WINDOWS = /^\\\\[^\\]+\\/
+const ROOTED_POSIX = /^\/(?!\/)/
+/**
+ * A home-relative path: `~/x`, `~/.ssh/id_rsa` and the `~user/x` spelling. The
+ * `~` starts the path, so it may only follow a separator the rule consumes, and
+ * a bare `~` (an approximation sign in prose) is not one.
+ */
+const HOME_RELATIVE = /^~(?:[A-Za-z0-9._-]+[\\/]|[\\/])/
+
+/**
+ * True when a path names a place on a disk: a drive path (anywhere, so
+ * `aC:\Users\Ada` is caught), a UNC path in either spelling, a rooted POSIX
+ * path, or a home-relative path. A bare `/` is a rooted POSIX path too.
+ */
+function isLocalPathForm(path: string): boolean {
+  return (
+    DRIVE_PATH_ANYWHERE.test(path) ||
+    UNC_WINDOWS.test(path) ||
+    UNC_POSIX_PREFIX.test(path) ||
+    ROOTED_POSIX.test(path) ||
+    HOME_RELATIVE.test(path)
+  )
+}
 
 /**
  * True when a token names a place on a disk. Every token the scanner emits is a
@@ -186,18 +207,21 @@ export function isHostLocalToken(token: string): boolean {
   if (path === '') return false
 
   const scheme = schemeOf(path)
-  if (scheme !== null && scheme.length > 1) return !NETWORK_SCHEMES.has(schemeFamily(scheme))
+  if (scheme !== null && scheme.length > 1) {
+    if (!NETWORK_SCHEMES.has(schemeFamily(scheme))) return true
+    // A hosted scheme may still carry a local path: `https://C:/Users/Ada`,
+    // `https://\\server\share` and `ssh:///home/ada` all name a place on the
+    // caller's disk. The part after the `://` is read by the same forms as a
+    // bare token, and an empty remainder names no path at all.
+    const rest = path.slice(scheme.length + 3)
+    return rest !== '' && isLocalPathForm(rest)
+  }
 
   // Main's base rule, unchanged apart from the POSIX UNC spelling: a drive path
   // anywhere (so `aC:\Users\Ada` is still caught), a UNC path, or a rooted
   // POSIX token, a bare `/` included. The scheme check above already returned
   // for any URL, so `s://` inside `https://` is never read as a drive path.
-  return (
-    DRIVE_PATH_ANYWHERE.test(path) ||
-    /^\\\\[^\\]+\\/.test(path) ||
-    UNC_POSIX_PREFIX.test(path) ||
-    /^\/(?!\/)/.test(path)
-  )
+  return isLocalPathForm(path)
 }
 
 /**
@@ -236,14 +260,21 @@ function matchAt(text: string, index: number): HostPathMatch | null {
         const afterSlashes = colon + 3
         if (
           colon - index > 0 &&
-          (afterSlashes >= text.length || !isDelimiter(text[afterSlashes] as string))
+          (afterSlashes >= text.length || !isDelimiterCode(text.charCodeAt(afterSlashes)))
         ) {
           return { token: text.slice(index, readDelimited(text, afterSlashes)), index }
         }
-      } else if (schemeFamily(scheme) === 'file' && text.charCodeAt(colon + 1) === 0x2f) {
-        // `file:/home/ada`: the same location spelled without an authority.
+      } else if (text.charCodeAt(colon + 1) === 0x2f) {
+        // A scheme with a single slash: `file:/home/ada` is the same location
+        // spelled without an authority, and `ssh2:/home/ada` is the same path
+        // under a scheme no client accepts. Both name a place on a disk, so
+        // both are tokens. A hosted scheme keeps its single-slash spelling
+        // visible, as it did before. The scheme run is bounded, so this reads
+        // at most 33 characters before it decides.
         const end = readDelimited(text, colon + 1)
-        if (end > colon + 1) return { token: text.slice(index, end), index }
+        if (end > colon + 1 && !NETWORK_SCHEMES.has(schemeFamily(scheme))) {
+          return { token: text.slice(index, end), index }
+        }
       }
     }
   }
@@ -282,17 +313,14 @@ function matchAt(text: string, index: number): HostPathMatch | null {
   }
 
   // UNC path, backslash spelling: `\\host\share`. The host is `[^\\]+`, so a
-  // space in it is allowed (`\\MY FILESERVER\project`); only a quote stops it.
+  // space in it is allowed (`\\MY FILESERVER\project`).
   if (code === 0x5c && text.charCodeAt(index + 1) === 0x5c) {
-    // The host run is `[^\]+` and only quotes stop it, so a space or a `/` in
-    // the host name stays (`\\MY FILESERVER\project`). The share body is then
-    // delimited as a path body normally is.
+    // The host run stops at the backslash that starts the share and at
+    // nothing else, so a space or a quote in the host name stays
+    // (`\\MY FILESERVER\project`). The share body is then delimited as a path
+    // body normally is.
     let cursor = index + 2
-    while (
-      cursor < text.length &&
-      text.charCodeAt(cursor) !== 0x5c &&
-      !isQuote(text[cursor] as string)
-    ) {
+    while (cursor < text.length && text.charCodeAt(cursor) !== 0x5c) {
       cursor += 1
     }
     if (cursor > index + 2 && text.charCodeAt(cursor) === 0x5c) {
@@ -310,11 +338,30 @@ function matchAt(text: string, index: number): HostPathMatch | null {
     (index === 0 || HOST_PATH_SEPARATORS.has(text[index - 1] as string))
   ) {
     let cursor = index + 2
-    while (cursor < text.length && text[cursor] !== '/' && !isDelimiter(text[cursor] as string)) {
+    while (
+      cursor < text.length &&
+      text.charCodeAt(cursor) !== 0x2f &&
+      !isDelimiterCode(text.charCodeAt(cursor))
+    ) {
       cursor += 1
     }
     if (cursor > index + 2 && text.charCodeAt(cursor) === 0x2f) {
       return { token: text.slice(index, readDelimited(text, index)), index }
+    }
+  }
+
+  // Home-relative path: `~/x`, `~/.ssh/id_rsa`, `~root/x`. It starts a token,
+  // so it may only follow a separator the rule consumes, and the `~` must be
+  // followed by a path segment (`~/x`, `~user/x`).
+  if (
+    !precededByWord &&
+    code === 0x7e &&
+    (index === 0 || HOST_PATH_SEPARATORS.has(text[index - 1] as string))
+  ) {
+    const end = readDelimited(text, index + 1)
+    const rest = text.slice(index + 1, end)
+    if (rest.startsWith('/') || /^[A-Za-z0-9._-]+\//.test(rest)) {
+      return { token: text.slice(index, end), index }
     }
   }
 
@@ -348,14 +395,17 @@ export function replaceHostPathTokens(text: string, replace: (token: string) => 
   if (!text.includes('/') && !text.includes('\\') && !text.includes(':')) return text
   const matches = findHostPathMatches(text)
   if (matches.length === 0) return text
-  let output = ''
+  // The pieces are collected and joined once: appending to a string one piece
+  // at a time copies the whole result every time, which is quadratic in the
+  // number of tokens a long body holds.
+  const pieces: string[] = []
   let cursor = 0
   for (const match of matches) {
-    output += text.slice(cursor, match.index)
-    output += replace(match.token)
+    pieces.push(text.slice(cursor, match.index), replace(match.token))
     cursor = match.index + match.token.length
   }
-  return output + text.slice(cursor)
+  pieces.push(text.slice(cursor))
+  return pieces.join('')
 }
 
 /**
@@ -481,15 +531,22 @@ function withoutSentenceEnd(token: string): string {
   return token.slice(0, token.length - run.length)
 }
 
-function matchesTemplate(path: string, template: string): boolean {
-  const expected = template.split('/')
-  const actual = path.split('/')
+/**
+ * The templates split into their segments once, so a scan over a long body
+ * does not split every template again for every token it finds.
+ */
+const ROUTE_TEMPLATE_SEGMENTS: readonly (readonly string[])[] = ROUTE_TEMPLATES.map((template) =>
+  template.split('/'),
+)
+
+function matchesTemplate(actual: readonly string[], expected: readonly string[]): boolean {
   // One optional trailing slash names the same route (`/app/billing/`,
   // `/v1/sizes/`); two or more stay host-local so `/v1/sizes//` is not a page.
-  if (actual.length === expected.length + 1 && actual.at(-1) === '') actual.pop()
-  if (expected.length !== actual.length) return false
+  const segments =
+    actual.length === expected.length + 1 && actual.at(-1) === '' ? actual.slice(0, -1) : actual
+  if (expected.length !== segments.length) return false
   return expected.every((segment, index) => {
-    const value = actual[index] ?? ''
+    const value = segments[index] ?? ''
     if (!PARAMETER_SEGMENT.test(segment)) return segment === value
     // The service writes the placeholder verbatim in its next steps
     // (`/v1/projects/{projectId}/environments`) and substitutes a real ID only
@@ -511,7 +568,8 @@ export function isServerRouteToken(token: string): boolean {
 /** True when a bare path names one of the server route templates. */
 export function isServerRoutePath(path: string): boolean {
   const withoutEnd = withoutSentenceEnd(path)
-  return ROUTE_TEMPLATES.some((template) => matchesTemplate(withoutEnd, template))
+  const actual = withoutEnd.split('/')
+  return ROUTE_TEMPLATE_SEGMENTS.some((expected) => matchesTemplate(actual, expected))
 }
 
 /**

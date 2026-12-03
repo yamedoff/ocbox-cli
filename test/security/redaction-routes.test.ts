@@ -260,9 +260,133 @@ describe('network schemes name hosted places, not disks', () => {
   ])('keeps a network remote intact: %s', (step) => {
     expect(redactForOutput(step)).toBe(step)
     expect(hasHostLocalPath(step)).toBe(false)
-    expect(hasHostLocalPath(step)).toBe(false)
     expect(findSensitiveMaterial(step)).toEqual([])
     expect(RedactedDetailsSchema.safeParse({ nextStep: step }).success).toBe(true)
+  })
+})
+
+/**
+ * The re-review's hold: a hosted scheme only names a hosted place for what
+ * follows its `://`. A drive path, a UNC path or a rooted POSIX path behind an
+ * allowed scheme is still a place on the caller's own disk, so it is host-local
+ * like the same path without a scheme.
+ */
+describe('an allowed scheme does not hide a local path behind it', () => {
+  it.each([
+    { value: 'oauth://C:/Users/Ada', leaked: 'C:/Users/Ada' },
+    { value: 'https://C:/Users/Ada', leaked: 'C:/Users/Ada' },
+    { value: 'ssh://C:/Users/Ada', leaked: 'C:/Users/Ada' },
+    { value: 'git://C:/Users/Ada', leaked: 'C:/Users/Ada' },
+    { value: 'ws://C:/Users/Ada', leaked: 'C:/Users/Ada' },
+    { value: 'https://host/C:/Users/Ada', leaked: 'C:/Users/Ada' },
+    { value: 'oauth://\\server\\share\\x', leaked: '\\server\\share' },
+    { value: 'https://\\\\server\\share\\x', leaked: '\\server\\share' },
+    { value: 'ssh:///home/ada/x', leaked: '/home/ada' },
+    { value: 'https://~/x', leaked: '~/x' },
+  ])('redacts a local path behind an allowed scheme: $value', ({ value, leaked }) => {
+    expect(hasHostLocalPath(value)).toBe(true)
+    expect(redactForOutput(value)).not.toContain(leaked)
+    expect(redactForOutput(value)).toContain('[LOCAL_PATH]')
+    expect(findSensitiveMaterial(value)).toEqual([{ kind: 'local-path', path: [] }])
+    expect(RedactedDetailsSchema.safeParse({ nextStep: value }).success).toBe(false)
+  })
+
+  it.each([
+    'ssh://git@host/repo',
+    'git://host/org/repo.git',
+    'git+ssh://git@host/repo',
+    'git+ssh://git@github.com:22/org/repo.git',
+    'ws://gateway.example/stream',
+    'wss://gateway.example/stream',
+    'https://opencloudbox.dev/app/billing',
+    'http://localhost:8080/docs',
+    'https://x',
+  ])('keeps a hosted place behind an allowed scheme: %s', (value) => {
+    expect(hasHostLocalPath(value)).toBe(false)
+    expect(redactForOutput(value)).toBe(value)
+    expect(findSensitiveMaterial(value)).toEqual([])
+    expect(RedactedDetailsSchema.safeParse({ nextStep: value }).success).toBe(true)
+  })
+
+  it.each(['/v1/sizes', '/v1/sizes/', '/app/billing', '/app/billing/'])(
+    'keeps a server route: %s',
+    (value) => {
+      expect(hasHostLocalPath(value)).toBe(false)
+      expect(redactForOutput(value)).toBe(value)
+      expect(findSensitiveMaterial(value)).toEqual([])
+      expect(RedactedDetailsSchema.safeParse({ nextStep: value }).success).toBe(true)
+    },
+  )
+})
+
+/**
+ * The re-review's hold, second part: the scheme list held ordinary English
+ * words (`oauth`, `auth`, `news`, `views`, `k8s`, …) next to the real network
+ * schemes. Any word in that list let a local path through: `oauth://C:/Users/Ada`
+ * was read as a hosted place and stayed visible. The list now holds real
+ * network schemes only, so an unknown scheme names a disk somewhere.
+ */
+describe('only real network schemes name a hosted place', () => {
+  it.each([
+    'oauth://C:/Users/Ada',
+    'auth://C:/Users/Ada',
+    'aws://C:/Users/Ada',
+    'flow://C:/Users/Ada',
+    'news://C:/Users/Ada',
+    'views://C:/Users/Ada',
+    'k8s://C:/Users/Ada',
+    'docusaurus://C:/Users/Ada',
+    'websocket://C:/Users/Ada',
+    'oauth://\\server\\share\\x',
+  ])('redacts a local path behind a word that is not a scheme: %s', (value) => {
+    expect(hasHostLocalPath(value)).toBe(true)
+    expect(redactForOutput(value)).toContain('[LOCAL_PATH]')
+    expect(findSensitiveMaterial(value)).toEqual([{ kind: 'local-path', path: [] }])
+    expect(RedactedDetailsSchema.safeParse({ nextStep: value }).success).toBe(false)
+  })
+
+  it('redacts a path under a scheme no client accepts: ssh2:/home/ada', () => {
+    // A scheme whose name ends in a digit is not one any client accepts, and
+    // the single-slash spelling is the same location written without an
+    // authority.
+    expect(hasHostLocalPath('ssh2:/home/ada')).toBe(true)
+    expect(redactForOutput('ssh2:/home/ada')).toBe('[LOCAL_PATH]')
+    expect(findSensitiveMaterial('ssh2:/home/ada')).toEqual([{ kind: 'local-path', path: [] }])
+    expect(RedactedDetailsSchema.safeParse({ nextStep: 'ssh2:/home/ada' }).success).toBe(false)
+  })
+})
+
+/**
+ * A home-relative path names a place on the caller's disk: `~/x` is the home
+ * directory, `~/.ssh/id_rsa` a key in it, and `~root/x` another user's home.
+ */
+describe('home-relative paths are host-local', () => {
+  it.each([
+    { value: '~/.ssh/id_rsa', leaked: '.ssh/id_rsa' },
+    { value: '~/x', leaked: '~/x' },
+    { value: '~root/x', leaked: '~root/x' },
+    { value: 'Copy ~/.ssh/id_rsa to the box first.', leaked: '.ssh/id_rsa' },
+    { value: 'Read ~/notes.txt before retrying.', leaked: 'notes.txt' },
+    { value: 'Open ~root/.ssh/id_rsa now.', leaked: '.ssh/id_rsa' },
+  ])('redacts a home-relative path: $value', ({ value, leaked }) => {
+    expect(hasHostLocalPath(value)).toBe(true)
+    expect(redactForOutput(value)).not.toContain(leaked)
+    expect(redactForOutput(value)).toContain('[LOCAL_PATH]')
+    expect(findSensitiveMaterial(value)).toEqual([{ kind: 'local-path', path: [] }])
+    expect(RedactedDetailsSchema.safeParse({ nextStep: value }).success).toBe(false)
+  })
+
+  it('leaves a tilde that is not a path alone', () => {
+    for (const value of [
+      'Two boxes cost ~5 EUR a month.',
+      'Use the ~ key for the home directory.',
+      'Approximate value: ~42',
+    ]) {
+      expect(hasHostLocalPath(value)).toBe(false)
+      expect(redactForOutput(value)).toBe(value)
+      expect(findSensitiveMaterial(value)).toEqual([])
+      expect(RedactedDetailsSchema.safeParse({ nextStep: value }).success).toBe(true)
+    }
   })
 })
 

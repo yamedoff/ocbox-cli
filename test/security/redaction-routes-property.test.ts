@@ -92,6 +92,39 @@ describe('the four classifiers agree on a shared corpus', () => {
     { value: '/app/elsewhere/', hostLocal: true },
     { value: '/v1/home/alice/x', hostLocal: true },
     { value: '/', hostLocal: true },
+    // The re-review's hold: an allowed scheme only names a hosted place for
+    // what follows its `://`.
+    { value: 'oauth://C:/Users/Ada', hostLocal: true },
+    { value: 'https://C:/Users/Ada', hostLocal: true },
+    { value: 'ssh://C:/Users/Ada', hostLocal: true },
+    { value: 'git://C:/Users/Ada', hostLocal: true },
+    { value: 'ws://C:/Users/Ada', hostLocal: true },
+    { value: 'https://host/C:/Users/Ada', hostLocal: true },
+    { value: 'oauth://\\server\\share\\x', hostLocal: true },
+    { value: 'https://\\\\server\\share\\x', hostLocal: true },
+    { value: 'ssh:///home/ada/x', hostLocal: true },
+    { value: 'https://~/x', hostLocal: true },
+    // The scheme list holds real network schemes only.
+    { value: 'auth://C:/Users/Ada', hostLocal: true },
+    { value: 'aws://C:/Users/Ada', hostLocal: true },
+    { value: 'flow://C:/Users/Ada', hostLocal: true },
+    { value: 'news://C:/Users/Ada', hostLocal: true },
+    { value: 'views://C:/Users/Ada', hostLocal: true },
+    { value: 'k8s://C:/Users/Ada', hostLocal: true },
+    { value: 'docusaurus://C:/Users/Ada', hostLocal: true },
+    { value: 'websocket://C:/Users/Ada', hostLocal: true },
+    { value: 'ssh2:/home/ada', hostLocal: true },
+    { value: 'file:///home/ada', hostLocal: true },
+    { value: 'smb://host/share', hostLocal: true },
+    // Home-relative paths.
+    { value: '~/.ssh/id_rsa', hostLocal: true },
+    { value: '~/x', hostLocal: true },
+    { value: '~root/x', hostLocal: true },
+    { value: 'Two boxes cost ~5 EUR a month.', hostLocal: false },
+    // The hosted places that must stay.
+    { value: 'git+ssh://git@host/repo', hostLocal: false },
+    { value: 'ssh://git@github.com:22/org/repo.git', hostLocal: false },
+    { value: 'https://opencloudbox.dev/app/billing', hostLocal: false },
   ]
 
   it.each(CORPUS)('agrees on whether a value is host-local: $value', ({ value, hostLocal }) => {
@@ -139,6 +172,16 @@ describe('the four classifiers agree on a shared corpus', () => {
       'git',
       'ws',
       'wss',
+      // Schemes that are not schemes: the words the scheme list used to hold
+      // beside the real ones, and a scheme whose name ends in a digit.
+      'auth',
+      'aws',
+      'flow',
+      'news',
+      'views',
+      'k8s',
+      'oauth',
+      'ssh2',
       'app',
       'v1',
       'sizes',
@@ -166,6 +209,71 @@ describe('the four classifiers agree on a shared corpus', () => {
       }),
       { numRuns: 4_000 },
     )
+  })
+})
+
+/**
+ * The K14 fix round's second performance guard. The shapes the re-review
+ * named — a run of `/`, `:`, `\`, `.`, `http://` x n, `C://` x n and a mixed
+ * run — are the ones a hostile or broken server body is most likely to be made
+ * of. The scanner's cost has to grow with the length of the body and with
+ * nothing else: a body four times as long may cost several times as much, but
+ * it may never cost a square of the time.
+ *
+ * The guard is a ratio, not a stopwatch: a loaded CI runner is slow for every
+ * shape at once, so an absolute budget would fail on the machine rather than
+ * on the rule. The measured times on an idle runner are in the PR body.
+ */
+describe('the scanner stays linear on the adversarial shapes', () => {
+  /** A shape of `size` characters, built from the characters the rule reads. */
+  const SHAPES: readonly (readonly [string, (size: number) => string])[] = [
+    ['slashes', (size) => '/'.repeat(size)],
+    ['colons', (size) => ':'.repeat(size)],
+    ['backslashes', (size) => '\\'.repeat(size)],
+    ['dots', (size) => '.'.repeat(size)],
+    ['http://', (size) => 'http://'.repeat(Math.ceil(size / 7)).slice(0, size)],
+    ['C://', (size) => 'C://'.repeat(Math.ceil(size / 4)).slice(0, size)],
+    ['mixed', (size) => `${'a:/\\. '.repeat(Math.ceil(size / 6))}`.slice(0, size)],
+    ['tilde', (size) => '~/.ssh/'.repeat(Math.ceil(size / 7)).slice(0, size)],
+  ]
+
+  const SMALL = 16_384
+  const LARGE = 262_144
+
+  function elapsed(run: () => void): number {
+    const start = process.hrtime.bigint()
+    run()
+    return Number(process.hrtime.bigint() - start) / 1e6
+  }
+
+  it.each(SHAPES)('scans the %s shape linearly', (_label, build) => {
+    const small = build(SMALL)
+    const large = build(LARGE)
+    // Sixteen times the input may cost many times the time, but not a hundred
+    // times: a super-linear rule would blow past this.
+    const smallMs = Math.max(
+      elapsed(() => hasHostLocalPath(small)),
+      0.05,
+    )
+    const largeMs = Math.max(
+      elapsed(() => hasHostLocalPath(large)),
+      0.05,
+    )
+    expect(largeMs / smallMs).toBeLessThan(100)
+  })
+
+  it.each(SHAPES)('redacts the %s shape linearly', (_label, build) => {
+    const small = build(SMALL)
+    const large = build(LARGE)
+    const smallMs = Math.max(
+      elapsed(() => redactForOutput(small)),
+      0.05,
+    )
+    const largeMs = Math.max(
+      elapsed(() => redactForOutput(large)),
+      0.05,
+    )
+    expect(largeMs / smallMs).toBeLessThan(100)
   })
 })
 

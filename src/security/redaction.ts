@@ -117,10 +117,10 @@ export function findSensitiveMaterial(
   if (typeof value === 'string') {
     const findings: SensitiveMaterialFinding[] = []
     if (SECRET_VALUE.test(value)) findings.push({ kind: 'credential-value', path })
-    // A string past the field cap is treated as host-local without a scan, the
-    // same refusal the public-error schema makes. `redactForOutput` still scans
-    // it (and is linear now), but a finding is a refusal, and nothing that long
-    // can be persisted or published.
+    // A string past the field cap is refused as host-local, the same refusal
+    // the public-error schema makes. The path scan is skipped for it — the cap
+    // exists to bound that scan — but `redactForOutput` still scans it. A
+    // finding is a refusal, and nothing that long can be published.
     if (!isClassifiableLength(value) || hasHostLocalPath(value)) {
       findings.push({ kind: 'local-path', path })
     }
