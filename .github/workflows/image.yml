@@ -152,6 +152,30 @@ jobs:
           scanners: vuln,secret
           ignore-unfixed: false
           trivyignores: .trivyignore
+      # The scan above writes JSON only, so a failure left the log with no
+      # finding. Render that same report as a table after either outcome; this
+      # step must not change the job result. The report already excludes
+      # .trivyignore findings, but trivy convert reads .trivyignore by default
+      # too, so point it at an empty file and name the scanners: without both,
+      # it silently prints an empty table for exactly the findings that failed
+      # the scan.
+      - name: Print scan findings
+        if: success() || failure()
+        shell: bash
+        run: |
+          if [ ! -s artifacts/trivy.json ]; then
+            echo "::warning::artifacts/trivy.json is missing; no findings table to print."
+            exit 0
+          fi
+          : > artifacts/trivy-empty-ignore
+          if trivy convert --scanners vuln,secret --format table --severity CRITICAL \
+              --ignorefile artifacts/trivy-empty-ignore artifacts/trivy.json \
+              > artifacts/trivy-table.txt 2>&1; then
+            cat artifacts/trivy-table.txt
+          else
+            cat artifacts/trivy-table.txt
+            echo "::warning::trivy convert could not render the findings table; see the raw report in artifacts/trivy.json."
+          fi
       - name: Preserve scan diagnostics on failure
         if: failure()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -159,6 +183,7 @@ jobs:
           name: ocbox-base-failure-${{ github.sha }}
           path: |
             artifacts/trivy.json
+            artifacts/trivy-table.txt
             artifacts/sbom.spdx.json
             artifacts/image-config.json
             build-metadata.json

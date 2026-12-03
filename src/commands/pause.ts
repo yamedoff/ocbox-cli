@@ -5,7 +5,7 @@ import { sessionViewLine } from '../cli/views.js'
 
 export default class Pause extends OcboxCommand {
   static override description =
-    'Pause a Session while preserving memory and filesystem; the hosted service refuses pause because it cannot preserve memory, so use `ocbox stop` to keep the filesystem and `ocbox start` to resume'
+    'Stop a Session and keep its filesystem; an alias of `ocbox stop`, because the hosted service has no pause and keeps box state on stop'
   static override flags = {
     ...runtimeFlags,
     session: Flags.string({ description: 'Session ID; defaults to the selected Session' }),
@@ -15,8 +15,8 @@ export default class Pause extends OcboxCommand {
     const { flags } = await this.parse(Pause)
     const interrupt = this.abortOnInterrupt()
     try {
-      await this.emitResult(flags, 'session.paused', sessionViewLine, async () =>
-        (await createLifecycleService(flags, interrupt.signal)).pause(flags.session),
+      await this.emitResult(flags, 'session.stopped', sessionViewLine, async () =>
+        (await createLifecycleService(flags, interrupt.signal)).stop(flags.session),
       )
     } finally {
       interrupt.dispose()

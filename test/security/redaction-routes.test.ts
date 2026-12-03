@@ -420,7 +420,7 @@ describe('server routes with one trailing slash', () => {
  */
 describe('agent doctor symlink refusal paths', () => {
   it('never keeps a resolved host path whose shape starts like a web page', async () => {
-    const { mkdir, mkdtemp, rm, symlink, writeFile } = await import('node:fs/promises')
+    const { mkdir, mkdtemp, realpath, rm, symlink, writeFile } = await import('node:fs/promises')
     const { tmpdir } = await import('node:os')
     const { join } = await import('node:path')
     const { liveFileAccess, planDoctor } = await import('../../src/agents/claude-code/planner.js')
@@ -457,10 +457,13 @@ describe('agent doctor symlink refusal paths', () => {
       )
       expect(error).not.toBeNull()
       const message = error instanceof Error ? error.message : String(error)
-      expect(message).toContain(elsewhere)
+      // Windows runners hand out a short-name temp path (RUNNER~1); the
+      // refusal names the resolved long path, so compare against that.
+      const resolved = await realpath(elsewhere)
+      expect(message).toContain(resolved)
 
       // Both redaction sites must hide the resolved host path.
-      expect(redactForOutput(message)).not.toContain(elsewhere)
+      expect(redactForOutput(message)).not.toContain(resolved)
       expect(findSensitiveMaterial(message)).toEqual([{ kind: 'local-path', path: [] }])
       expect(RedactedDetailsSchema.safeParse({ message }).success).toBe(false)
 

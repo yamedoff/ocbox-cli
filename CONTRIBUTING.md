@@ -36,6 +36,13 @@ Do not publish a release until all three OS smoke jobs pass. The release job, or
 the manual release steps, must depend on all three; on a tag push, wait for the
 workflow to succeed before publishing.
 
+When the smoke gate cannot run because its token is not configured, the live
+release check runs elsewhere instead. After that check passes for the tagged
+commit, a maintainer starts **Publish release** by hand (`workflow_dispatch`)
+with the existing tag and a link to the passing check run. The workflow refuses
+a tag that does not exist or a link that is not an Actions run, and records the
+link in the run summary.
+
 This public repository runs a content guard for internal terms on pull requests
 and branch pushes. It checks added lines and new filenames; the private pattern
 list is maintained only in a repository secret. When that secret is unavailable,

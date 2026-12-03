@@ -1,126 +1,100 @@
 import { z } from 'zod'
+import { toRequestId } from '../api/client/errors.js'
 import type { OcboxApiClient } from '../api/client/index.js'
+import { OcboxError } from '../errors/index.js'
 import { parseHostedResponse } from './response.js'
-import { getSession } from './session.js'
-
-const microcredits = z.string().regex(/^(0|[1-9][0-9]*)$/)
-const signedMicrocredits = z.string().regex(/^-?(0|[1-9][0-9]*)$/)
-export const BillingWalletSchema = z.strictObject({
-  ownerId: z.string().min(1),
-  availableMicrocredits: microcredits,
-  reservedMicrocredits: microcredits,
-  consumedMicrocredits: microcredits,
-  expiredMicrocredits: microcredits,
-  grantedMicrocredits: microcredits,
-  adjustmentsMicrocredits: signedMicrocredits,
-})
-export const BillingUsageSchema = z.strictObject({
-  eventId: z.string().min(1),
-  ownerId: z.string().min(1),
-  billingMode: z.enum(['managed', 'byok']),
-  billable: z.boolean(),
-  quantity: microcredits,
-  unit: z.string().min(1),
-  source: z.string().min(1),
-  windowStart: z.iso.datetime({ offset: true }),
-  windowEnd: z.iso.datetime({ offset: true }),
-  ingestedAt: z.iso.datetime({ offset: true }),
-  providerReportId: z.string().min(1).nullable().optional(),
-  sessionId: z.string().min(1).nullable().optional(),
-})
-export const BillingUsagePageSchema = z.strictObject({
-  data: z.array(BillingUsageSchema),
-  nextCursor: z.string().nullable(),
-})
-export type BillingWallet = z.infer<typeof BillingWalletSchema>
-export type BillingUsage = z.infer<typeof BillingUsageSchema>
-
-export interface ListUsageInput {
-  readonly sessionId?: string | undefined
-  readonly cursor?: string | undefined
-  readonly limit?: number | undefined
-}
-
-/** A Session filter walks at most this many pages so one call stays bounded. */
-export const MAX_USAGE_PAGES = 20
 
 /**
- * Owner-scoped usage events. The REST route has no sessionId filter, so an
- * optional sessionId is applied here while walking pages until a match is found
- * or the cursor ends; the Session is validated first, like the MCP tool.
+ * The account's billing state as `GET /v1/billing` publishes it: the plan, how
+ * it is paid, the credit and the box-hours this UTC month. Unknown fields are
+ * dropped so a newer service never leaks one into CLI output, and every field
+ * except the plan may be absent, which the human line shows as `-`.
  */
-export async function listUsage(
-  api: OcboxApiClient,
-  input: ListUsageInput,
-  signal?: AbortSignal,
-): Promise<{ readonly usage: readonly BillingUsage[]; readonly nextCursor: string | null }> {
-  if (input.sessionId !== undefined) await getSession(api, input.sessionId, signal)
-  let cursor = input.cursor
-  for (let page = 1; ; page += 1) {
-    const response = await api.generated.listBillingUsage({
-      query: {
-        ...(cursor === undefined ? {} : { cursor }),
-        ...(input.limit === undefined ? {} : { limit: input.limit }),
-      },
-      ...(signal === undefined ? {} : { signal }),
-    })
-    const { resource } = parseHostedResponse(
-      api,
-      'usage.list',
-      response,
-      [200],
-      BillingUsagePageSchema,
-      'usage',
-    )
-    const usage =
-      input.sessionId === undefined
-        ? resource.data
-        : resource.data.filter((event) => event.sessionId === input.sessionId)
-    if (
-      input.sessionId === undefined ||
-      usage.length > 0 ||
-      resource.nextCursor === null ||
-      page >= MAX_USAGE_PAGES
-    ) {
-      return { usage, nextCursor: resource.nextCursor }
-    }
-    cursor = resource.nextCursor
-  }
-}
+export const BillingStateSchema = z.object({
+  plan: z.string().min(1),
+  billing: z.enum(['none', 'credit', 'exempt']).optional(),
+  /** Micro-USD as a decimal string; may be negative while boxes run on debt. */
+  creditMicroUsd: z
+    .string()
+    .regex(/^-?[0-9]{1,30}$/)
+    .optional(),
+  /** Box-hours this UTC month, to one decimal. */
+  boxHoursUsed: z.number().nonnegative().optional(),
+  /** The plan's monthly box-hours, or null when it has no cap. */
+  boxHoursCap: z.number().nonnegative().nullable().optional(),
+  maxActiveBoxes: z.number().int().nonnegative().optional(),
+  month: z
+    .string()
+    .regex(/^[0-9]{4}-[0-9]{2}$/)
+    .optional(),
+})
+export type BillingState = z.infer<typeof BillingStateSchema>
 
-/** The derived wallet projection; balances are computed, never stored. */
-export async function getWallet(
+/** The stable reason code for a deployment that serves no billing route. */
+export const BILLING_NOT_ENABLED_REASON = 'cli_billing_not_enabled' as const
+
+/**
+ * Reads the account's billing state. The contract answers 404 when the
+ * deployment has no billing at all, which is a capability fact rather than a
+ * missing resource, so it becomes a local refusal instead of the generic
+ * not-found mapping.
+ */
+export async function getBillingState(
   api: OcboxApiClient,
   signal?: AbortSignal,
-): Promise<{ readonly wallet: BillingWallet }> {
-  const response = await api.generated.getBillingWallet(
-    signal === undefined ? undefined : { signal },
-  )
+): Promise<{ readonly billing: BillingState }> {
+  const response = await api.getBilling(signal)
+  if (response.status === 404) {
+    throw new OcboxError({
+      code: 'CAPABILITY_UNSUPPORTED',
+      message: 'Billing is not enabled for this deployment',
+      requestId: toRequestId(response.requestId),
+      details: { reasonCode: BILLING_NOT_ENABLED_REASON },
+    })
+  }
   const { resource } = parseHostedResponse(
     api,
-    'wallet.get',
+    'billing.get',
     response,
     [200],
-    BillingWalletSchema,
-    'wallet',
+    BillingStateSchema,
+    'billing',
   )
-  return { wallet: resource }
+  return { billing: resource }
 }
 
-/** One line per usage event, in the order the API returned it. */
-export function usageLine(event: BillingUsage): string {
-  const session = event.sessionId == null ? '' : ` session=${event.sessionId}`
-  return `${event.eventId}  ${event.windowStart}..${event.windowEnd}  ${event.quantity} ${event.unit}  ${event.source}  billable=${String(event.billable)}${session}`
+/**
+ * Micro-USD to an exact dollar string: six places when the amount needs them,
+ * at least two otherwise. BigInt keeps a long published amount exact.
+ */
+export function microUsdToUsd(microUsd: string): string {
+  const value = BigInt(microUsd)
+  const negative = value < 0n
+  const absolute = negative ? -value : value
+  const whole = absolute / 1_000_000n
+  const fraction = (absolute % 1_000_000n).toString().padStart(6, '0').replace(/0+$/, '')
+  const digits = fraction.length < 2 ? fraction.padEnd(2, '0') : fraction
+  return `${negative ? '-' : ''}$${whole.toString()}.${digits}`
 }
 
-/** Human wallet: every derived balance in microcredits. */
-export function walletLine(wallet: BillingWallet): string {
+function text(value: string | number | undefined): string {
+  return value === undefined ? '-' : String(value)
+}
+
+function capText(cap: number | null | undefined): string {
+  if (cap === undefined) return '-'
+  return cap === null ? 'no cap' : String(cap)
+}
+
+/** Human billing state: every published number on one line. */
+export function billingLine(state: BillingState): string {
+  const credit = state.creditMicroUsd === undefined ? '-' : microUsdToUsd(state.creditMicroUsd)
   return [
-    `Available ${wallet.availableMicrocredits} microcredits`,
-    `reserved ${wallet.reservedMicrocredits}`,
-    `consumed ${wallet.consumedMicrocredits}`,
-    `granted ${wallet.grantedMicrocredits}`,
-    `expired ${wallet.expiredMicrocredits}`,
-    `adjustments ${wallet.adjustmentsMicrocredits}`,
+    `plan ${state.plan}`,
+    `billing ${text(state.billing)}`,
+    `credit ${credit}`,
+    `box-hours ${text(state.boxHoursUsed)} of ${capText(state.boxHoursCap)}`,
+    `max boxes at once ${text(state.maxActiveBoxes)}`,
+    `month ${text(state.month)}`,
   ].join('; ')
 }

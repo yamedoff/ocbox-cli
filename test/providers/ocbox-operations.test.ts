@@ -279,6 +279,92 @@ describe('hosted operation waiter', () => {
     ).rejects.toMatchObject({ code: 'OPERATION_CANCELLED' })
   })
 
+  it('keeps the limit, next step and retry hint of a refusal outside the admission list', async () => {
+    // `billing_required` is an admission denial this CLI has no message for:
+    // the Operation still names it, and every refusal field must survive.
+    const { api } = await seededApi(() =>
+      Promise.resolve(
+        jsonResponse(
+          hostedOperationFixture({
+            error: {
+              code: 'SERVICE_UNAVAILABLE',
+              message: 'Box admission was refused',
+              reason: 'billing_required',
+              reasonCode: 'billing_required',
+              retryable: false,
+              limitName: 'monthly_ceiling_usd',
+              limitValue: 1000,
+              retryAfterSeconds: 3600,
+              nextStep: 'Add credit, then retry.',
+            },
+            state: 'failed',
+          }),
+        ),
+      ),
+    )
+    const failed = await waitForHostedOperation(api, 'op_hosted_1', {
+      sleep: () => Promise.resolve(),
+    }).then(
+      () => null,
+      (error: unknown) => error,
+    )
+    expect(failed).toBeInstanceOf(OcboxError)
+    const error = failed as OcboxError
+    expect(error.code).toBe('PROVIDER_UNAVAILABLE')
+    expect(error.providerCode).toBe('SERVICE_UNAVAILABLE')
+    expect(error.details).toEqual({
+      operation: 'operation:session_create',
+      reason: 'billing_required',
+      reasonCode: 'billing_required',
+      nextStep: 'Add credit, then retry.',
+      limitName: 'monthly_ceiling_usd',
+      limitValue: 1000,
+      retryAfterSeconds: 3600,
+    })
+    expect(error.message).toContain('Box admission was refused')
+    expect(error.message).toContain('monthly_ceiling_usd')
+  })
+
+  it('answers a refusal with the reasonCode the product catalogue names', async () => {
+    // `credit_exhausted` is not in the public provider `reason` enum, so the
+    // Operation carries it only as `reasonCode`.
+    const { api } = await seededApi(() =>
+      Promise.resolve(
+        jsonResponse(
+          hostedOperationFixture({
+            error: {
+              code: 'INSUFFICIENT_CREDITS',
+              message: 'Box admission was refused for billing',
+              reasonCode: 'credit_exhausted',
+              retryable: false,
+              nextStep: 'Add credit, then retry.',
+            },
+            state: 'failed',
+          }),
+        ),
+      ),
+    )
+    const failed = await waitForHostedOperation(api, 'op_hosted_1', {
+      sleep: () => Promise.resolve(),
+    }).then(
+      () => null,
+      (error: unknown) => error,
+    )
+    expect(failed).toBeInstanceOf(OcboxError)
+    const error = failed as OcboxError
+    // The server code names a catalogue code, so it (and its own message) survive
+    // the map instead of reading as an unexpected response.
+    expect(error.code).toBe('INSUFFICIENT_CREDITS')
+    expect(error).toMatchObject({
+      message: 'Box admission was refused for billing',
+      providerCode: 'INSUFFICIENT_CREDITS',
+    })
+    // biome-ignore lint/complexity/useLiteralKeys: TS4111 needs the indexed form for a record
+    expect(error.details?.['reasonCode']).toBe('credit_exhausted')
+    // biome-ignore lint/complexity/useLiteralKeys: TS4111 needs the indexed form for a record
+    expect(error.details?.['nextStep']).toBe('Add credit, then retry.')
+  })
+
   it('honours caller cancellation', async () => {
     const { api } = await seededApi(() =>
       Promise.resolve(jsonResponse(hostedOperationFixture({ state: 'running' }))),

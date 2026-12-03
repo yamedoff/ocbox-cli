@@ -249,15 +249,31 @@ function terminalFailureOf(operation: HostedOperation): OcboxError | null {
     })
   }
   if (operation.state === 'failed') {
-    const admission = admissionError(operation.error?.reason, toRequestId(operation.requestId))
-    if (admission !== undefined) return withRefusalEnvelope(admission, operation.error ?? {})
+    const error = operation.error
+    // The Operation's error names the refusal's closed reason twice: `reasonCode`
+    // carries the product catalogue code, while `reason` only carries the subset
+    // the public provider enum shares. Read either, so a refusal outside this
+    // CLI's admission list still keeps its limit, next step and retry hint.
+    const admission = admissionError(
+      error?.reasonCode ?? error?.reason,
+      toRequestId(operation.requestId),
+    )
+    if (admission !== undefined) return withRefusalEnvelope(admission, error ?? {})
+    // A reason this CLI's admission table does not know is still the server's
+    // refusal, not an unexpected response: every refusal field the error carries
+    // travels into the details instead of being dropped here.
     return mapApiFailureToOcboxError({
       operation: `operation:${operation.kind}`,
       requestId: operation.requestId,
       responseRequestId: operation.requestId,
-      retryAfterSeconds: operation.error?.retryAfterSeconds ?? null,
-      serverCode: operation.error?.code ?? undefined,
-      serverMessage: operation.error?.message ?? undefined,
+      retryAfterSeconds: error?.retryAfterSeconds ?? null,
+      serverCode: error?.code,
+      serverMessage: error?.message,
+      reason: error?.reason,
+      reasonCode: error?.reasonCode,
+      nextStep: error?.nextStep,
+      limitName: error?.limitName,
+      limitValue: error?.limitValue,
       status: 422,
     })
   }

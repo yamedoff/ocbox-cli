@@ -19,6 +19,13 @@ export const CAS_LIMITS = {
 
 const hash = z.string().regex(/^[a-f0-9]{64}$/)
 const size = z.number().int().nonnegative().safe()
+/**
+ * How many input paths an upload's rule skipped, when a server reports one. The released server
+ * (OCB-K17) sends none: it reports the count in the `OCB-Ignored-Paths` response header so the
+ * receipts stay strict. A server that later adds the field is accepted here, never required, so
+ * parsing an older count never fails the sync.
+ */
+const ignoredPaths = size.optional()
 export const CasBlobSchema = z.strictObject({ hash, size: size.max(CAS_LIMITS.partBytes) })
 const part = z.strictObject({ hash, offset: size, size })
 const path = ManifestPathSchema.refine((value) =>
@@ -67,6 +74,7 @@ export const CasFastApplyResultSchema = z.strictObject({
   removedFiles: size,
   fetchedBlobs: size,
   fetchedBytes: size,
+  ignoredPaths,
   editedPaths: z.array(z.string().max(4096)).max(1000).optional(),
   editedCount: size.optional(),
   replayed: z.boolean(),
@@ -83,6 +91,7 @@ export const CasResultSchema = z.strictObject({
     .optional(),
   fetchedBlobs: size.optional(),
   fetchedBytes: size.optional(),
+  ignoredPaths,
   reason: z.string().max(128).optional(),
 })
 const snapshotId = z.string().regex(/^cssnap_[a-f0-9]{30}$/)
@@ -95,6 +104,7 @@ export const CasSnapshotResultSchema = z.strictObject({
   replayed: z.boolean(),
   observedAt: size.optional(),
   stale: z.boolean().optional(),
+  ignoredPaths,
   manifest: CasManifestSchema.optional(),
   page: CasPageSchema.optional(),
   reason: z.string().max(128).optional(),
