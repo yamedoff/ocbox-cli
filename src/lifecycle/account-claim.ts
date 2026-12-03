@@ -73,7 +73,9 @@ import { AtomicJsonStore } from './atomic-json-store.js'
  * where there is nothing to move. A marker in the shared root records which
  * account resolved first, so a second account that signs in later starts empty
  * instead of inheriting the first account's sessions, and an unknown-subject
- * run fails closed instead of writing to a root that already has an owner.
+ * run fails closed instead of writing to the shared root, whether or not the
+ * root already has an owner: a box record written there before the first
+ * marker would be inherited by whichever account claims the folder next.
  */
 
 /**
@@ -178,8 +180,9 @@ export async function moveIntoAccountDirectory(source: string, destination: stri
 export interface ClaimOutcome {
   readonly kind: 'claimed' | 'skipped' | 'failed'
   /**
-   * Why the claim was skipped or failed; an error code or a short marker, safe
-   * to put in a debug line and in a typed error's `reasonCode`.
+   * Why the claim was skipped or failed, or that it only wrote the marker; an
+   * error code or a short marker, safe to put in a debug line. The typed claim
+   * error carries its own fixed `reasonCode`, not this value.
    */
   readonly reason?: string
 }
@@ -191,7 +194,7 @@ export interface ClaimOutcome {
  * and state written there now would never be associated with an account.
  */
 export class AccountStateClaimError extends OcboxError {
-  constructor(reason: string) {
+  constructor() {
     super({
       code: 'OPERATION_CONFLICT',
       message:
@@ -199,34 +202,42 @@ export class AccountStateClaimError extends OcboxError {
       requestId: newRequestId(),
       details: {
         reasonCode: 'account_state_claim_failed',
+        // A claim failure is a local filesystem problem (a permissions refusal,
+        // a full or read-only disk, a path that is not a directory — including
+        // a folder sitting where the marker file belongs), so the next step
+        // points at the state folder rather than at login: logging in again
+        // would attempt the same move against the same folder.
         nextStep:
-          'Retry the command. If it keeps failing, run `ocbox auth logout` then `ocbox auth login`, and retry.',
+          "Check that the state folder's `accounts` subfolder can be created and written by your user account, that nothing is in the way (such as a folder named `claimed.json`), and that the disk has free space, then retry the command.",
       },
     })
     this.name = 'AccountStateClaimError'
-    this.claimReason = reason
   }
-
-  /** The safe error code or marker the claim reported, never a path. */
-  readonly claimReason: string
 }
 
 /**
- * No account can be named for this run while the shared state has already been
- * claimed by one. Reading or writing the shared root now would either hide the
- * owner's sessions or strand new state there, so the run fails closed.
+ * The claim could not name the signed-in account's folder, and a box record is
+ * not something a later claim could ever attribute to an account. Reading the
+ * shared root would show someone else's sessions, and writing there would strand
+ * the record where the next account to claim the folder would inherit it, so
+ * the run fails closed with a next step that can actually confirm the account.
  */
 export class UnconfirmedAccountError extends OcboxError {
   constructor() {
     super({
       code: 'PROVIDER_UNAVAILABLE',
       message:
-        'Cannot confirm which account is signed in, and this machine’s saved boxes already belong to an account',
+        'Could not confirm the signed-in account, and this machine’s saved boxes cannot be attributed to an account yet',
       requestId: newRequestId(),
       details: {
         reasonCode: 'account_state_unconfirmed',
+        // Both remedies can name the account: a retry reaches `/v1/me` (or
+        // the cached subject) once the network is back, and a fresh login
+        // re-reads the identity with the new token, so a subject is committed
+        // then. A login that again commits without a subject (offline) still
+        // logs the user in; the retry is what writes the marker.
         nextStep:
-          'Retry when the hosted service is reachable. If it keeps failing, run `ocbox auth logout` then `ocbox auth login`.',
+          'Check your connection and retry; if it keeps failing, run `ocbox auth logout` then `ocbox auth login`.',
       },
     })
     this.name = 'UnconfirmedAccountError'
@@ -252,18 +263,14 @@ export interface ClaimSharedStateOptions {
   readonly lock?: ExclusiveFileLock
 }
 
-/** True when a readable claim marker names any account. */
-export async function hasClaimMarker(stateDirectory: string): Promise<boolean> {
-  return (await readClaimMarker(stateDirectory)) !== null
-}
-
 export async function claimSharedLifecycleState(
   options: ClaimSharedStateOptions,
 ): Promise<ClaimOutcome> {
   const { stateDirectory, accountDirectory, owner } = options
   // The common case after the first run: the account already holds its
-  // sessions. Answer without taking a lock, so a read-only command on a fresh
-  // install never creates a lock file just to learn there is nothing to claim.
+  // sessions. Answer without taking a lock, so a later command never creates
+  // a lock file just to learn there is nothing to claim. (A fresh install does
+  // take the lock below to write the marker.)
   if (await exists(join(accountDirectory, 'lifecycle'))) {
     return { kind: 'skipped', reason: 'account directory already has state' }
   }
@@ -276,15 +283,14 @@ export async function claimSharedLifecycleState(
     return { kind: 'skipped', reason: 'shared state was claimed by another account' }
   }
   // This account already marked the root and there is nothing left in it:
-  // answer without a lock, so a read-only command does not create one.
+  // answer without a lock, so a later command does not create one.
   if (marker !== null && !(await exists(join(stateDirectory, 'lifecycle')))) {
     return { kind: 'skipped', reason: 'shared state is empty' }
   }
   // Everything else — including a fresh install with nothing to move — runs
   // under the lock, so the first account to resolve writes the marker exactly
-  // once. An unknown-subject run only ever uses the shared root while no
-  // account owns it, so writing the marker now keeps a later offline run from
-  // putting a box list there that the next account would then claim whole.
+  // once, and a second account that resolves at the same time sees the marker
+  // and starts empty instead of inheriting the shared state.
   //
   // One claim at a time, across processes: the same `ExclusiveFileLock` the
   // auth gate and the lifecycle stores use. The lock lives in the shared root,
@@ -335,27 +341,43 @@ async function claimUnderLock(options: ClaimSharedStateOptions): Promise<ClaimOu
     await moveIntoAccountDirectory(join(stateDirectory, entry), join(accountDirectory, entry))
   }
   // The marker is written even when there was nothing to move: it names the
-  // account that resolved here first, so a later run whose subject cannot be
-  // confirmed fails closed instead of writing to the shared root. With no
-  // marker, such a run would strand a new box list there and the next account
-  // to claim the folder would inherit it.
+  // account that resolved here first, so the shared root never stays unowned
+  // after an account resolved on it. An unknown-subject run refuses the shared
+  // root whether or not a marker exists, so no box record can be written there
+  // and inherited by the next account to claim the folder.
   const moved = movable.length > 0
   try {
     await writeClaimMarker(stateDirectory, owner, options.now ?? Date.now)
-    return moved ? { kind: 'claimed' } : { kind: 'skipped', reason: 'shared state is empty' }
-  } catch (error) {
-    // Nothing moved, so this run carries on in the account's own folder; it
-    // never touches the shared root. With no marker, a later run whose subject
-    // cannot be confirmed still falls back to the shared root, as before any
-    // account resolved here.
-    if (!moved) return { kind: 'skipped', reason: errorCode(error) ?? 'claim marker not written' }
-    // The state already moved, so a marker that cannot be written must not turn
-    // this into a shared-root read (the shared root no longer has the sessions).
-    // It is best-effort bookkeeping for a later second account; with
-    // `lifecycle` gone from the shared root that account's claim finds nothing
-    // to move.
-    return { kind: 'claimed', reason: 'claim marker not written' }
+  } catch (firstError) {
+    // A failed marker write leaves the folder unowned, which is exactly the
+    // window this marker exists to close. One retry covers a transient refusal
+    // (a scanner or indexer holding the file open on Windows, for example);
+    // `writeClaimMarker` is idempotent, so a second attempt can only name the
+    // same owner with a later timestamp.
+    try {
+      await writeClaimMarker(stateDirectory, owner, options.now ?? Date.now)
+    } catch {
+      if (!moved) {
+        // Nothing moved and the folder is still unowned. Fail closed: the
+        // shared root is intact, so a later run can retry the whole claim, and
+        // this run must not carry on as the account that owns it.
+        return {
+          kind: 'failed',
+          reason: `claim marker not written: ${errorCode(firstError) ?? 'write failed'}`,
+        }
+      }
+      // The state already moved, so a marker that cannot be written must not
+      // turn this into a shared-root read (the shared root no longer has the
+      // sessions). It is best-effort bookkeeping for a later second account;
+      // with `lifecycle` gone from the shared root that account's claim finds
+      // nothing to move.
+      return { kind: 'claimed', reason: 'claim marker not written' }
+    }
   }
+  // A fresh install moves nothing but still claims the folder: the marker is
+  // what names it, so the outcome says so and the trace reports the marker
+  // being written instead of a skip that never touched the shared root.
+  return moved ? { kind: 'claimed' } : { kind: 'claimed', reason: 'claim marker written' }
 }
 
 /**
