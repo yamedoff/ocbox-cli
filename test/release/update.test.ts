@@ -94,11 +94,48 @@ vi.mock('../../src/release/install.js', async (importOriginal) => {
 })
 
 const npmCommand = process.platform === 'win32' ? 'npm.cmd' : 'npm'
+/**
+ * Names a restore command has to survive literally: a quote, a backtick, a
+ * `$(...)` substitution, a `$VAR` reference, a space and a literal `'`.
+ * Windows file names forbid `"`, so only the string-level test can use the
+ * full list there; the test that runs a real `/bin/sh` stays on POSIX.
+ */
+const hostileRestoreNames = [
+  'with"quote',
+  'with`tick',
+  'with$(id)',
+  'with$HOME',
+  'with space',
+  "with'apostrophe",
+]
+
+/**
+ * The POSIX single-quote escaping `restoreCommand` must produce, built
+ * independently of the product helper so a change to either shows up here: a
+ * literal `'` is closed, escaped and reopened (`'\''`), and everything else is
+ * literal.
+ */
+function posixQuote(value: string): string {
+  return value.replaceAll("'", "'\\''")
+}
+
 const roots: string[] = []
 let root: string
 let release: string
 let tarballName: string
 let installCounter = 0
+
+/** Runs `action` with `process.platform` reporting `platform`, then restores it. */
+async function onPlatform(platform: NodeJS.Platform, action: () => Promise<void>): Promise<void> {
+  const descriptor = Object.getOwnPropertyDescriptor(process, 'platform')
+  try {
+    Object.defineProperty(process, 'platform', { value: platform, configurable: true })
+    await action()
+  } finally {
+    if (descriptor === undefined) Reflect.deleteProperty(process, 'platform')
+    else Object.defineProperty(process, 'platform', descriptor)
+  }
+}
 
 function unixEnvironment(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
   const environment: NodeJS.ProcessEnv = { ...process.env }
@@ -1140,6 +1177,31 @@ describe('ocbox update', () => {
     expect(await loneBackups(target)).toEqual([])
   })
 
+  it('scans the Windows install-script prefix when the platform is win32', async () => {
+    // On Windows the install script lives in `%LOCALAPPDATA%\ocbox` and npm
+    // puts the package straight into `<prefix>\node_modules\opencloudbox`, so
+    // a backup left by an interrupted run is beside THAT directory, not under
+    // `lib`. The scan is the one the command runs at startup: losing it means
+    // a Windows user with a leftover backup is never told the old copy is
+    // there. Forced here so the branch is exercised on Linux CI too.
+    const localAppData = join(root, `win-script-localappdata-${++installCounter}`)
+    const prefix = join(localAppData, 'ocbox')
+    const target = join(prefix, 'node_modules', 'opencloudbox')
+    const backup = `${target}.ocbox-old-4242`
+    await mkdir(backup, { recursive: true })
+    await writeFile(join(backup, 'package.json'), JSON.stringify({ version: '0.1.0' }))
+    const environment = { LOCALAPPDATA: localAppData }
+    await onPlatform('win32', async () => {
+      // The install-script prefix is the Windows one, and it is the only
+      // prefix the scan sees when npm is not asked (`--check`).
+      expect(installScriptPrefix(environment)).toBe(prefix)
+      expect(await globalPackagePrefixes(environment, { includeNpmPrefix: false })).toEqual([
+        prefix,
+      ])
+      expect(await loneBackups(target)).toEqual([backup])
+    })
+  })
+
   it('sweeps a stale backup beside a healthy install but never a lone backup', async () => {
     const { packageRoot } = await makeInstalled('0.1.0')
     const stale = `${packageRoot}.ocbox-old-999999`
@@ -1205,30 +1267,50 @@ describe('ocbox update', () => {
     expect((error as OcboxError).message).not.toContain('supersecret')
   })
 
-  it('quotes a POSIX restore path so a copy-paste in sh restores it literally', async () => {
-    // Each name holds what an unquoted (or double-quoted) `mv` would break on:
-    // a quote, a backtick, a `$(...)` substitution, a `$VAR` reference and a
-    // space. The printed command is run in a real `/bin/sh` and must move the
-    // directory to exactly that name, with nothing expanded on the way.
-    const hostile = ['with"quote', 'with`tick', 'with$(id)', 'with$HOME', 'with space']
-    for (const name of hostile) {
-      const directory = join(root, `restore-quote-${++installCounter}`)
-      const backup = join(directory, `${name}-backup`)
-      const target = join(directory, `${name}-target`)
-      await mkdir(backup, { recursive: true })
-      await writeFile(join(backup, 'marker'), name)
-      const command = restoreCommand(backup, target)
-      // POSIX form is single-quoted with '\'' escaping, never double quotes
-      // around the path.
-      expect(command).toBe(`mv '${backup.replaceAll("'", "'\\''")}' '${target}'`)
+  // A real shell and its file naming: Windows has neither `/bin/sh` nor a
+  // legal `"` in a file name, so the POSIX command is run only where a POSIX
+  // shell exists. The command string itself is still asserted on every
+  // platform by the test below, and `restoreCommand(..., 'win32')` is held to
+  // the PowerShell form on every platform too.
+  it.skipIf(process.platform === 'win32')(
+    'quotes a POSIX restore path so a copy-paste in sh restores it literally',
+    async () => {
+      // Each name holds what an unquoted (or double-quoted) `mv` would break
+      // on. The printed command is run in a real `/bin/sh` and must move the
+      // directory to exactly that name, with nothing expanded on the way.
+      for (const name of hostileRestoreNames) {
+        const directory = join(root, `restore-quote-${++installCounter}`)
+        const backup = join(directory, `${name}-backup`)
+        const target = join(directory, `${name}-target`)
+        await mkdir(backup, { recursive: true })
+        await writeFile(join(backup, 'marker'), name)
+        const command = restoreCommand(backup, target)
+        // POSIX form is single-quoted with '\'' escaping, never double quotes
+        // around the path.
+        expect(command).toBe(`mv '${posixQuote(backup)}' '${posixQuote(target)}'`)
+        expect(command.startsWith("mv '")).toBe(true)
+        execFileSync('/bin/sh', ['-c', command], { stdio: 'pipe' })
+        // The restore landed at exactly the target path, and the backup is gone.
+        expect(await readFile(join(target, 'marker'), 'utf8')).toBe(name)
+        await expect(stat(backup)).rejects.toThrow()
+        // No substitution ran: no `id` output or expanded HOME turned up in the
+        // directory listing, and the two names are the only entries.
+        expect((await readdir(directory)).sort()).toEqual([`${name}-target`])
+      }
+    },
+  )
+
+  it('quotes a POSIX restore path on every platform, without running a shell', () => {
+    // The string half of the case above, kept off the skip: a path holding a
+    // quote, a backtick, `$(...)`, `$VAR` or a space is single-quoted with
+    // `'\''` escaping, never left bare and never double-quoted. This runs on
+    // Windows too, where the POSIX shell that would execute it does not exist.
+    for (const name of hostileRestoreNames) {
+      const backup = `/opt/ocbox/${name}-backup`
+      const target = `/opt/ocbox/${name}-target`
+      const command = restoreCommand(backup, target, 'linux')
+      expect(command).toBe(`mv '${posixQuote(backup)}' '${posixQuote(target)}'`)
       expect(command.startsWith("mv '")).toBe(true)
-      execFileSync('/bin/sh', ['-c', command], { stdio: 'pipe' })
-      // The restore landed at exactly the target path, and the backup is gone.
-      expect(await readFile(join(target, 'marker'), 'utf8')).toBe(name)
-      await expect(stat(backup)).rejects.toThrow()
-      // No substitution ran: no `id` output or expanded HOME turned up in the
-      // directory listing, and the two names are the only entries.
-      expect((await readdir(directory)).sort()).toEqual([`${name}-target`])
     }
   })
 
@@ -1559,10 +1641,13 @@ describe('ocbox update command', () => {
 
   /**
    * The interrupted-backup setup for the "one document" cases: a killed run
-   * left its backup as the only copy under the install script's prefix
-   * (`$HOME/.ocbox`), while the running copy is a healthy npm-global install
-   * this run can replace. That is exactly the state where the backup report
-   * and the result envelope used to be two separate documents.
+   * left its backup as the only copy under the install script's prefix, while
+   * the running copy is a healthy npm-global install this run can replace.
+   * That is exactly the state where the backup report and the result envelope
+   * used to be two separate documents. The prefix and the package layout are
+   * the ones each platform's install script and npm produce: `$HOME/.ocbox`
+   * with `lib/node_modules/opencloudbox` on macOS and Linux,
+   * `%LOCALAPPDATA%\ocbox` with `node_modules/opencloudbox` on Windows.
    */
   async function lonelyBackupBesideAnotherPrefix(): Promise<{
     packageRoot: string
@@ -1572,7 +1657,11 @@ describe('ocbox update command', () => {
   }> {
     const { packageRoot, prefix } = await makeInstalled('0.1.0')
     const home = join(root, `lone-other-home-${++installCounter}`)
-    const target = join(home, '.ocbox', 'lib', 'node_modules', 'opencloudbox')
+    const localAppData = join(root, `lone-other-localappdata-${++installCounter}`)
+    const target =
+      process.platform === 'win32'
+        ? join(localAppData, 'ocbox', 'node_modules', 'opencloudbox')
+        : join(home, '.ocbox', 'lib', 'node_modules', 'opencloudbox')
     const backup = `${target}.ocbox-old-4242`
     await mkdir(backup, { recursive: true })
     await writeFile(join(backup, 'package.json'), JSON.stringify({ version: '0.1.0' }))
@@ -1582,7 +1671,7 @@ describe('ocbox update command', () => {
     saved['HOME'] = process.env['HOME']
     process.env['HOME'] = home
     const savedLocalAppData = process.env['LOCALAPPDATA']
-    delete process.env['LOCALAPPDATA']
+    process.env['LOCALAPPDATA'] = localAppData
     return {
       packageRoot,
       backup,
