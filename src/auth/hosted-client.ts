@@ -350,7 +350,7 @@ export function createLoginSubjectReader(options: LoginSubjectReaderOptions): Lo
   if (!Number.isSafeInteger(maxResponseBytes) || maxResponseBytes <= 0) {
     throw new TypeError('The hosted response limit must be a positive integer')
   }
-  const timeoutMilliseconds = options.timeoutMilliseconds ?? DEFAULT_HTTP_TIMEOUT_MILLISECONDS
+  const timeoutMilliseconds = options.timeoutMilliseconds ?? DEFAULT_API_TIMEOUT_MILLISECONDS
   const client = new AuthenticatedHttpClient({
     apiOrigin: options.apiOrigin,
     fetch: options.fetch ?? defaultFetch,
