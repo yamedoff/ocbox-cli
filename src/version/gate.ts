@@ -27,8 +27,14 @@ export interface VersionGateResult {
   readonly currentVersion: string
   readonly minimumVersion?: string | undefined
   readonly message?: string | undefined
-  /** Set when the API answered with an HTTP error status instead of a meta document. */
+  /**
+   * Set when the API answered with an HTTP error status instead of a meta
+   * document. A 401 or 404 only says this deployment has no public meta route:
+   * the gate stays open and asks again.
+   */
   readonly refusedStatus?: number | undefined
+  /** How long the answer may be reused, from its `Cache-Control` or the contract. */
+  readonly maxAgeMilliseconds?: number | undefined
 }
 
 interface OutdatedState {
@@ -63,10 +69,48 @@ function apiBase(apiUrl: string): string {
     .replace(/\/+$/, '')
 }
 
+/** How long the contract lets the meta answer be reused. */
+export const API_META_MAX_AGE_MILLISECONDS = 5 * 60 * 1000
+
+const MAX_TIMER_MILLISECONDS = 2 ** 31 - 1
+
 /**
- * Reads `minCliVersion` from the API's meta answer. Anything other than a
- * well-formed answer leaves the gate open: an unreachable or older API must
- * never block local work or a command the API itself would accept.
+ * The answer's own lifetime, from its `Cache-Control: max-age` (the public
+ * `/meta` response names `public, max-age=300`), bounded by the contract's
+ * five minutes so a deployment cannot pin a stale minimum for longer.
+ * `no-store` or `no-cache` means ask every command; no header means the
+ * contract's default.
+ */
+function metaMaxAgeMilliseconds(response: Response): number {
+  const cacheControl = response.headers.get('cache-control')
+  if (cacheControl === null) return API_META_MAX_AGE_MILLISECONDS
+  const directives = cacheControl.split(',').map((directive) => directive.trim().toLowerCase())
+  if (directives.includes('no-store') || directives.includes('no-cache')) return 0
+  const maxAge = directives
+    .map((directive) => /^max-age\s*=\s*"?(\d+)"?$/.exec(directive))
+    .find((match) => match !== null)?.[1]
+  if (maxAge === undefined) return API_META_MAX_AGE_MILLISECONDS
+  return Math.min(Number(maxAge) * 1000, API_META_MAX_AGE_MILLISECONDS, MAX_TIMER_MILLISECONDS)
+}
+
+/**
+ * The contract's `ApiMeta`: an object with `minCliVersion`, a semantic version
+ * string. Unknown fields are ignored, because a newer server may add them.
+ */
+export function parseApiMeta(body: unknown): string | undefined {
+  if (body === null || typeof body !== 'object' || Array.isArray(body)) return undefined
+  const value = (body as { minCliVersion?: unknown }).minCliVersion
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  return parseVersion(trimmed) === undefined ? undefined : trimmed
+}
+
+/**
+ * Reads `minCliVersion` from the API's public `GET /meta`. Anything other than
+ * a well-formed answer leaves the gate open: an unreachable API, one without
+ * the route, or one whose answer cannot be read must never block local work or
+ * a command the API itself would accept. The request carries no credential —
+ * the route is public — and the CLI has none to send before a command starts.
  */
 export async function checkCliVersionGate(
   options: VersionGateOptions = {},
@@ -83,11 +127,15 @@ export async function checkCliVersionGate(
     return { status: 'unknown', currentVersion }
   }
   let minimumVersion: string | undefined
+  let maxAgeMilliseconds: number | undefined
   // The caller's early-abort and the request's own timeout both apply; either
   // one cancels the meta request and the gate stays open.
   const timeout = AbortSignal.timeout(options.timeoutMilliseconds ?? API_META_TIMEOUT_MILLISECONDS)
   const signal = options.signal === undefined ? timeout : AbortSignal.any([timeout, options.signal])
   try {
+    // No `authorization` header: the route is public, so a credential is never
+    // needed, and sending one (which this gate cannot obtain before a command
+    // starts anyway) would only leak a token to a gate that has no use for it.
     const response = await fetchImpl(`${apiBase(apiUrl)}${API_META_PATH}`, {
       headers: {
         accept: 'application/json',
@@ -96,16 +144,17 @@ export async function checkCliVersionGate(
       signal,
     })
     if (!response.ok) {
+      // A 401 or 404 means this deployment serves no public meta route (a 401
+      // is what an authentication-first router answers for an unknown path, a
+      // 404 what an edge that only routes known paths answers); any other
+      // error is transient. Neither is a verdict about this CLI, so the gate
+      // stays open and the next command asks again.
       outdated = undefined
       return { status: 'unknown', currentVersion, refusedStatus: response.status }
     }
+    maxAgeMilliseconds = metaMaxAgeMilliseconds(response)
     const body: unknown = await response.json()
-    if (body !== null && typeof body === 'object' && 'minCliVersion' in body) {
-      const value = (body as { minCliVersion?: unknown }).minCliVersion
-      if (typeof value === 'string' && parseVersion(value) !== undefined) {
-        minimumVersion = value.trim()
-      }
-    }
+    minimumVersion = parseApiMeta(body)
   } catch {
     outdated = undefined
     return { status: 'unknown', currentVersion }
@@ -116,46 +165,34 @@ export async function checkCliVersionGate(
   }
   if (!isVersionOlder(currentVersion, minimumVersion)) {
     outdated = undefined
-    return { status: 'current', currentVersion, minimumVersion }
+    return { status: 'current', currentVersion, minimumVersion, maxAgeMilliseconds }
   }
   const message = outdatedVersionMessage(currentVersion, minimumVersion)
   outdated = { minimumVersion, message }
-  return { status: 'outdated', currentVersion, minimumVersion, message }
+  return { status: 'outdated', currentVersion, minimumVersion, message, maxAgeMilliseconds }
 }
 
-/** How long a successful meta answer is reused before the CLI asks again. */
-export const VERSION_GATE_CACHE_MILLISECONDS = 6 * 60 * 60 * 1000
+/**
+ * The default lifetime of a cached meta answer, used when the answer names no
+ * `Cache-Control` lifetime. The served route names `public, max-age=300` and
+ * the contract fixes the same five minutes, so a longer guess would only make
+ * the CLI keep a stale minimum after a release raised it.
+ */
+export const VERSION_GATE_CACHE_MILLISECONDS = API_META_MAX_AGE_MILLISECONDS
 
 export interface CachedVersionGateOptions extends VersionGateOptions {
   readonly cacheFile: string
   readonly now?: (() => number) | undefined
+  /** Overrides the answer's own `Cache-Control` lifetime, for tests. */
   readonly maxAgeMilliseconds?: number | undefined
-}
-
-/**
- * How long a refusal (the API answered, but not with a meta document) is
- * remembered. The hosted API answers an unauthenticated `/v1/meta` with 401
- * and has no meta route to answer an authenticated one, so without this every
- * command paid the round trip again and learned nothing.
- */
-export const VERSION_GATE_REFUSAL_CACHE_MILLISECONDS = 60 * 60 * 1000
-
-/**
- * A refusal is remembered only when it is a definite answer about the route.
- * A timeout, a dropped connection, a 5xx, 408 or 429 are transient: asking
- * again next command is the right thing, so they are not cached.
- */
-function isDefiniteRefusal(status: number): boolean {
-  return status >= 400 && status < 500 && status !== 408 && status !== 429
 }
 
 interface VersionGateCacheEntry {
   readonly apiBase: string
   readonly cliVersion: string
-  /** Present for a successful answer, absent for a remembered refusal. */
-  readonly minCliVersion?: string
-  /** Present for a remembered refusal: the HTTP status the API answered. */
-  readonly refusedStatus?: number
+  readonly minCliVersion: string
+  /** How long this answer may be reused, from its `Cache-Control` or the contract. */
+  readonly maxAgeMilliseconds?: number
   readonly checkedAt: number
 }
 
@@ -168,28 +205,40 @@ async function readGateCache(path: string): Promise<VersionGateCacheEntry | unde
       typeof entry.apiBase !== 'string' ||
       typeof entry.cliVersion !== 'string' ||
       typeof entry.checkedAt !== 'number' ||
-      !Number.isFinite(entry.checkedAt)
+      !Number.isFinite(entry.checkedAt) ||
+      typeof entry.minCliVersion !== 'string' ||
+      parseVersion(entry.minCliVersion) === undefined
     )
       return undefined
-    const answered =
-      typeof entry.minCliVersion === 'string' && parseVersion(entry.minCliVersion) !== undefined
-    const refused =
-      typeof entry.refusedStatus === 'number' && isDefiniteRefusal(entry.refusedStatus)
-    return answered || refused ? (entry as VersionGateCacheEntry) : undefined
+    return entry as VersionGateCacheEntry
   } catch {
     return undefined
   }
 }
 
 /**
+ * The lifetime to reuse a cached answer for: never longer than the contract's
+ * five minutes, and never longer than the deployment asked for.
+ */
+function cacheLifetimeMilliseconds(maxAge: number | undefined): number {
+  if (maxAge === undefined || !Number.isFinite(maxAge) || maxAge < 0) {
+    return API_META_MAX_AGE_MILLISECONDS
+  }
+  return Math.min(maxAge, API_META_MAX_AGE_MILLISECONDS)
+}
+
+/**
  * The version gate with a small on-disk cache. Asking `/v1/meta` before every
  * command added a full round trip (up to the 500 ms timeout) to each
  * invocation; the minimum version changes on releases, not per command, so a
- * successful answer is reused for `VERSION_GATE_CACHE_MILLISECONDS`. The cache
- * is keyed by API base and the running CLI version, so `ocbox update` or a
- * different API re-asks at once. A definite HTTP refusal (a 4xx other than 408
- * and 429) is remembered for a shorter time; timeouts, dropped connections and
- * 5xx answers are never cached. A broken cache file is treated as absent.
+ * successful answer is reused for the answer's own `Cache-Control` lifetime,
+ * which is `public, max-age=300` (five minutes) on the served route and never
+ * more than the contract's five minutes. The cache is keyed by API base and
+ * the running CLI version, so `ocbox update` or a different API re-asks at
+ * once. Only a successful answer is cached: a 401, 404, other HTTP error,
+ * timeout or dropped connection asks again next command, because none of them
+ * is a verdict about this CLI. A broken cache file, including one written by an
+ * older CLI that remembered refusals, is treated as absent, which re-asks once.
  */
 export async function checkCliVersionGateCached(
   options: CachedVersionGateOptions,
@@ -197,7 +246,6 @@ export async function checkCliVersionGateCached(
   const currentVersion = options.currentVersion ?? cliVersion()
   const base = apiBase(options.apiUrl ?? DEFAULT_API_URL)
   const now = options.now ?? Date.now
-  const maxAge = options.maxAgeMilliseconds ?? VERSION_GATE_CACHE_MILLISECONDS
   if (parseVersion(currentVersion) !== undefined) {
     const cached = await readGateCache(options.cacheFile)
     const age = cached === undefined ? Number.POSITIVE_INFINITY : now() - cached.checkedAt
@@ -205,38 +253,34 @@ export async function checkCliVersionGateCached(
       cached !== undefined &&
       cached.apiBase === base &&
       cached.cliVersion === currentVersion &&
-      age >= 0
+      age >= 0 &&
+      age < cacheLifetimeMilliseconds(options.maxAgeMilliseconds ?? cached.maxAgeMilliseconds)
     ) {
       const minimumVersion = cached.minCliVersion
-      if (minimumVersion === undefined) {
-        // A remembered refusal leaves the gate open, exactly as a fresh one would.
-        if (age < Math.min(maxAge, VERSION_GATE_REFUSAL_CACHE_MILLISECONDS)) {
-          outdated = undefined
-          return { status: 'unknown', currentVersion, refusedStatus: cached.refusedStatus }
-        }
-      } else if (age < maxAge) {
-        if (!isVersionOlder(currentVersion, minimumVersion)) {
-          outdated = undefined
-          return { status: 'current', currentVersion, minimumVersion }
-        }
-        const message = outdatedVersionMessage(currentVersion, minimumVersion)
-        outdated = { minimumVersion, message }
-        return { status: 'outdated', currentVersion, minimumVersion, message }
+      if (!isVersionOlder(currentVersion, minimumVersion)) {
+        outdated = undefined
+        return { status: 'current', currentVersion, minimumVersion }
       }
+      const message = outdatedVersionMessage(currentVersion, minimumVersion)
+      outdated = { minimumVersion, message }
+      return { status: 'outdated', currentVersion, minimumVersion, message }
     }
   }
   const result = await checkCliVersionGate({ ...options, currentVersion })
-  const remember =
-    result.minimumVersion !== undefined ||
-    (result.refusedStatus !== undefined && isDefiniteRefusal(result.refusedStatus))
-  if (remember) {
+  // A `no-store` (or zero-lifetime) answer forbids keeping the value at all,
+  // so it is not written either.
+  if (
+    result.minimumVersion !== undefined &&
+    cacheLifetimeMilliseconds(result.maxAgeMilliseconds) > 0
+  ) {
     const entry: VersionGateCacheEntry = {
       apiBase: base,
       checkedAt: now(),
       cliVersion: currentVersion,
-      ...(result.minimumVersion !== undefined
-        ? { minCliVersion: result.minimumVersion }
-        : { refusedStatus: result.refusedStatus as number }),
+      minCliVersion: result.minimumVersion,
+      ...(result.maxAgeMilliseconds === undefined
+        ? {}
+        : { maxAgeMilliseconds: result.maxAgeMilliseconds }),
     }
     try {
       await mkdir(dirname(options.cacheFile), { recursive: true })
