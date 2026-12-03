@@ -135,6 +135,20 @@ describe('the four classifiers agree on a shared corpus', () => {
     { value: 'https://host/v1/sizes#aC:\\Users\\Ada', hostLocal: true },
     { value: 'https://host/a?b=C:/Users/Ada', hostLocal: true },
     { value: 'https://example.com/view?next=/home/ada', hostLocal: true },
+    // Fix round 8: a drive path written with a doubled backslash, inside a URL
+    // token. Main's drive form read it; the token scan used to cut the token at
+    // the `\\` and print it.
+    { value: 'https://host/x?p=C:\\\\Users', hostLocal: true },
+    { value: 'https://host/C:\\\\Users', hostLocal: true },
+    { value: 'https://host/x#p=C:\\\\Users', hostLocal: true },
+    { value: 'https://host/x?u=https://o/C:\\\\Users', hostLocal: true },
+    { value: 'https://C:\\\\Users', hostLocal: true },
+    // Fix round 8, DECIDE-1: the accepted route widening. A punctuation-strip
+    // that leaves a trailing slash is still a server route, not a disk path.
+    { value: '/v1/sizes/.', hostLocal: false },
+    { value: '/v1/sizes/)', hostLocal: false },
+    { value: '/app/billing/)', hostLocal: false },
+    { value: '/v1/sizes.x', hostLocal: true },
     // The builder's next step from the re-check: an `=` in the path after an
     // authority carries a drive-less POSIX path.
     { value: '9_:aws k8s\uFEFFhttps+git://views.ws=/flowssh2', hostLocal: true },
@@ -286,12 +300,15 @@ describe('the four classifiers agree on a shared corpus', () => {
 
 /**
  * The permanent differential against `origin/main`: every string main hides,
- * this branch hides too.
+ * this branch hides too — with one documented exception, the owner's
+ * fix-round-8 DECIDE-1.
  *
- * The rule is pinned by freezing main's two expressions here, character for
+ * The rule is pinned by freezing main's expressions here, character for
  * character (`MAIN_HOST_PATH_TOKEN`, `MAIN_LOCAL_PATH_BASE`, both from
- * `src/security/route-path.ts` on main), so the property does not change when
- * the branch's own rule does; a string this branch stops hiding fails the run.
+ * `src/security/route-path.ts` on main, and main's `withoutSentenceEnd` and
+ * no-trailing-slash template match in `stripSentenceEndForMain` and
+ * `isServerRoutePathForMain`), so the property does not change when the
+ * branch's own rule does; a string this branch stops hiding fails the run.
  *
  * The generator places a local-path shape in *every position* a URL has — the
  * path itself, a later path segment, a query name, a query value, a second
@@ -300,8 +317,26 @@ describe('the four classifiers agree on a shared corpus', () => {
  * in the path — under every hosted scheme and authority shape, plus the
  * shapes the round-6 reviewer named (a single-slash hosted scheme inside a
  * value, a lone `/` value, drive and UNC paths in bare query and fragment
- * pieces, fragment-only URLs and nested URLs). It runs 50,000 cases on every
- * CI run and accepts `PROPERTY_RUNS` to raise the count offline.
+ * pieces, fragment-only URLs and nested URLs), and, since fix round 8, a drive
+ * path written with a doubled backslash in every one of those positions. It
+ * runs 50,000 cases on every CI run and accepts `PROPERTY_RUNS` to raise the
+ * count offline.
+ *
+ * **The documented exceptions.** `mainHidesLocalPath` answers "main is sure
+ * this is host-local", and the branch is allowed to disagree in exactly two
+ * directions:
+ *
+ * - a server route with one trailing slash (gap 3: `/v1/sizes/` is the sizes
+ *   page), which main did not match; and
+ * - a route whose punctuation strip leaves a trailing slash (`/v1/sizes),`
+ *   strips to `/v1/sizes`, which main matched itself; `/v1/sizes/.`,
+ *   `/v1/sizes/)` and `/app/billing/)` strip to a path ending in `/`, which
+ *   main did not match). The second direction is the owner's fix-round-8
+ *   DECIDE-1: these are API routes and web-app pages, not places on a disk.
+ *   `isServerRoutePathForMain` freezes main's rule — the same strip, then a
+ *   template match with no trailing slash — so these tokens are not set aside
+ *   there, and `isDocumentedRouteWidening` is the only exception the property
+ *   allows.
  */
 describe('every string main hides, this branch hides too', () => {
   // main's `HOST_PATH_TOKEN` and `LOCAL_PATH_BASE`, verbatim.
@@ -324,15 +359,81 @@ describe('every string main hides, this branch hides too', () => {
   }
 
   /**
-   * main's `isServerRouteToken`. The template list is the same on both sides;
-   * the one route difference is the branch's trailing-slash relaxation (gap 3:
-   * `/v1/sizes/` is the sizes page), which main did not have. A path ending in
-   * `/` matched no template on main, so that is the only case to set aside.
+   * main's `withoutSentenceEnd`, frozen: the same character run and the same
+   * one-period limit as the branch's (main's expressions are unchanged here),
+   * re-implemented rather than imported because `isServerRoutePath` on this
+   * branch applies its own rule after the strip.
+   */
+  function stripSentenceEndForMain(path: string): string {
+    const run = /[)\].,;:!?`]+$/.exec(path)?.[0]
+    if (run === undefined) return path
+    if (run.split('.').length - 1 > 1) return path
+    return path.slice(0, path.length - run.length)
+  }
+
+  /**
+   * main's `isServerRoutePath`, frozen: a segment-exact template match with no
+   * trailing-slash relaxation. The template list, `PARAMETER_SEGMENT` and
+   * `IDENTIFIER_SEGMENT` are main's, unchanged by this branch, so the branch's
+   * `isServerRoutePath` answers main's question for a path with no trailing
+   * slash; main rejected a trailing slash, so such a path never matches here.
+   */
+  function isServerRoutePathForMain(path: string): boolean {
+    const stripped = stripSentenceEndForMain(path)
+    return !stripped.endsWith('/') && isServerRoutePath(stripped)
+  }
+
+  /**
+   * main's `isServerRouteToken`, frozen: the leading separator and backtick
+   * come off, then the path rule above. Main accepted neither the branch's
+   * trailing-slash relaxation (`/v1/sizes/`) nor the punctuation strip that
+   * leaves one (`/v1/sizes/.` strips to `/v1/sizes/`), so both are what
+   * `isDocumentedRouteWidening` names.
    */
   function isServerRouteTokenForMain(token: string): boolean {
-    const path = token.replace(/^[\s"'`(=]+/, '').replace(/`$/, '')
-    if (path.endsWith('/')) return false
-    return isServerRoutePath(path)
+    return isServerRoutePathForMain(token.replace(/^[\s"'`(=]+/, '').replace(/`$/, ''))
+  }
+
+  /**
+   * True when a token main flags is one of the two owner-accepted widenings:
+   * a route with one trailing slash, or a route that only matches after the
+   * sentence punctuation a token carries is stripped because the strip leaves a
+   * trailing slash (`/v1/sizes/.`, `/app/billing/)` both strip to a path ending
+   * in `/`). The second is the DECIDE-1 widening: main's strip ran first in its
+   * rule, but its template match rejected the trailing slash, so main hid these.
+   *
+   * A token that matches no template without the widening (`/v1/sizes.x`,
+   * `/v1/sizes//`, `/app/elsewhere).`) returns false, so the property still
+   * fails if the branch stops hiding it.
+   */
+  function isDocumentedRouteWidening(token: string): boolean {
+    const path = stripSentenceEndForMain(token.replace(/^[\s"'`(=]+/, '').replace(/`$/, ''))
+    // A path only names a route after the trailing slash comes off: one slash
+    // is the branch's `matchesTemplate` relaxation.
+    return path.endsWith('/') && isServerRoutePath(path.slice(0, -1))
+  }
+
+  /**
+   * True when every token main flags is a documented route widening, so the
+   * branch keeping the value whole is not a miss. Tokens are main's own
+   * (`MAIN_HOST_PATH_TOKEN`), not the branch's, so a string the branch fails to
+   * tokenize at all still fails the property.
+   */
+  function mainHidesOnlyDocumentedRoutes(value: string): boolean {
+    for (const match of value.matchAll(MAIN_HOST_PATH_TOKEN)) {
+      if (!MAIN_LOCAL_PATH_BASE.test(match[0])) continue
+      if (isServerRouteTokenForMain(match[0])) continue
+      if (isDocumentedRouteWidening(match[0])) continue
+      return false
+    }
+    return true
+  }
+
+  /** The differential's actual invariant, with its one documented exception. */
+  function branchMeetsDifferential(value: string): boolean {
+    return (
+      !mainHidesLocalPath(value) || hasHostLocalPath(value) || mainHidesOnlyDocumentedRoutes(value)
+    )
   }
 
   const LOCAL_PATHS = [
@@ -341,6 +442,13 @@ describe('every string main hides, this branch hides too', () => {
     'C:\\Users\\Ada',
     'C:/Users/Ada',
     'C://Users/Ada',
+    // Fix round 8: a drive path written with a doubled backslash
+    // (`C:\\Users`, two literal backslashes), which main's drive form
+    // `[A-Za-z]:\\[^\s"']*` read and the URL token scan used to cut at.
+    'C:\\\\Users\\Ada',
+    'C:\\\\Users',
+    'D:\\\\data\\x',
+    'C:\\\\',
     '\\\\server\\share\\x',
     '//server/share/x',
     '~/x',
@@ -488,6 +596,20 @@ describe('every string main hides, this branch hides too', () => {
       'https://host/x?u=\\\\MY FILESERVER\\project\\secret.txt',
       'https://host/x?path=/home/ada&u=\\\\MY FILESERVER\\share',
     ),
+    // Fix round 8's generator shapes: a drive path written with a doubled
+    // backslash, in the authority position and as the host of a nested URL.
+    // The URL token scan used to stop at a `\\` with no closing backslash and
+    // cut the token there, so the rest printed.
+    fc.constantFrom(
+      'https://C:\\\\Users',
+      'ssh://C:\\\\Users',
+      'git://C:\\\\',
+      'https://host/x?u=https://C:\\\\Users',
+      'https://host/x?u=wss://D:\\\\data\\x',
+      'https://host/x?p=C:\\\\Users&b=1',
+      'https://host/x#p=C:\\\\Users',
+      'https://host/x?q=1&C:\\\\Users',
+    ),
   )
 
   /** A URL with the part in one of its positions. */
@@ -544,6 +666,20 @@ describe('every string main hides, this branch hides too', () => {
       'http://\\\\',
       'https://host/x?a=/home/ada&b=/home/bob',
       'https://host/x?u==/home/ada',
+      // Fix round 8's shapes as whole values too: the reviewer's four
+      // examples, plus the accepted route widening (DECIDE-1).
+      'https://host/x?p=C:\\\\Users',
+      'https://host/C:\\\\Users',
+      'https://host/x#p=C:\\\\Users',
+      'https://host/x?u=https://o/C:\\\\Users',
+      '/v1/sizes/.',
+      '/v1/sizes/)',
+      '/app/billing/)',
+      // A route-shaped path the widening must not reach: the differential's
+      // exception has to leave it a miss.
+      '/v1/sizes.x',
+      '/v1/sizes//',
+      '/app/elsewhere).',
     ),
     urlWithPart,
   )
@@ -554,16 +690,18 @@ describe('every string main hides, this branch hides too', () => {
   const RUNS = Number(process.env['PROPERTY_RUNS'] ?? '50000')
 
   /**
-   * The invariant on the *input*: every string main hides, this head hides too.
-   * This was round 6's whole property, and on its own it cannot see a leak the
-   * rewrite introduces in the output.
+   * The invariant on the *input*: every string main hides, this head hides too
+   * — except the owner's documented route widening (one trailing slash, or a
+   * sentence-punctuation strip that still leaves a template). This was round
+   * 6's whole property, and on its own it cannot see a leak the rewrite
+   * introduces in the output.
    */
   it(`hides every string main hides (${RUNS.toLocaleString('en-US')} cases)`, () => {
     let misses = 0
     let firstMiss = ''
     fc.assert(
       fc.property(value, (text) => {
-        if (mainHidesLocalPath(text) && !hasHostLocalPath(text)) {
+        if (!branchMeetsDifferential(text)) {
           misses += 1
           if (firstMiss === '') firstMiss = text
         }
@@ -579,6 +717,11 @@ describe('every string main hides, this branch hides too', () => {
    * classifier and nothing host-local under main's frozen rule. This is the
    * property round 6 lacked: its check ran on the input only, so a rewrite that
    * left a second local value in place still passed.
+   *
+   * The same documented route widening is set aside for the output: a printed
+   * API route (`/v1/sizes/.`, `/app/billing/)`) is visible text, and printing
+   * it cannot leak a disk path. Any token main flags that is *not* one of the
+   * documented widenings is still a leak when printed.
    */
   it(`prints no host-local path, under either rule (${RUNS.toLocaleString('en-US')} cases)`, () => {
     let leaks = 0
@@ -586,7 +729,9 @@ describe('every string main hides, this branch hides too', () => {
     fc.assert(
       fc.property(value, (text) => {
         const output = String(redactForOutput(text))
-        const leaked = hasHostLocalPath(output) || mainHidesLocalPath(output)
+        const leaked =
+          hasHostLocalPath(output) ||
+          (mainHidesLocalPath(output) && !mainHidesOnlyDocumentedRoutes(output))
         if (leaked) {
           leaks += 1
           if (firstLeak === '') firstLeak = `${JSON.stringify(text)} -> ${JSON.stringify(output)}`
@@ -601,18 +746,24 @@ describe('every string main hides, this branch hides too', () => {
     fc.assert(
       fc.property(value, (text) => {
         const redacted = redactForOutput(text)
-        // Whatever main hid, output hid too: a string main caught is never
-        // printed unchanged.
-        if (mainHidesLocalPath(text)) expect(redacted).not.toBe(text)
+        // Whatever main hid, output hid too, except the documented route
+        // widening — which is printed whole, so "not the same string" is not
+        // the assertion; `branchMeetsDifferential` states the exception.
+        if (!branchMeetsDifferential(text)) expect(redacted).toBe(text)
         // The two definition sites agree: a string the classifier calls
         // host-local is redacted by output, and one it clears prints whole.
         if (hasHostLocalPath(text)) expect(String(redacted)).toContain('[LOCAL_PATH]')
         else expect(redacted).toBe(text)
         // The output check is repeated here so a failure also names the input
         // string, which the counting test above only does for the first one.
+        // The documented route widening is set aside here too: a printed route
+        // is visible text, not a hidden disk path.
         const output = String(redacted)
         expect(hasHostLocalPath(output), `output of ${JSON.stringify(text)}`).toBe(false)
-        expect(mainHidesLocalPath(output), `output of ${JSON.stringify(text)}`).toBe(false)
+        expect(
+          mainHidesLocalPath(output) && !mainHidesOnlyDocumentedRoutes(output),
+          `output of ${JSON.stringify(text)}`,
+        ).toBe(false)
       }),
       { numRuns: RUNS, seed: 0x9e3779b9 },
     )
@@ -886,6 +1037,13 @@ describe('the scanner stays linear on the adversarial shapes', () => {
     [
       'many path values',
       (size) => `https://host/${'a=/home/ada&'.repeat(Math.ceil(size / 12)).slice(0, size)}`,
+    ],
+    // Fix round 8 reads a URL token through a `\\` that opens no UNC host run
+    // by stepping past one backslash, so a body made only of `\\` pairs is the
+    // shape that guards it: every step advances, and no step scans back.
+    [
+      'double backslashes',
+      (size) => `https://host/a?${'x\\\\'.repeat(Math.ceil(size / 3)).slice(0, size)}`,
     ],
   ]
 
@@ -1207,5 +1365,71 @@ describe('fix round 7: each named shape', () => {
       expect(hasHostLocalPath(nest(d)), `depth ${d}`).toBe(false)
       expect(redactForOutput(nest(d)), `depth ${d}`).toBe(nest(d))
     }
+  })
+})
+
+/**
+ * Fix round 8's shapes, pinned one by one: the reviewer's regression (a drive
+ * path written with a doubled backslash inside a URL token printed where main
+ * hid it) and the owner's DECIDE-1 (a punctuation-stripped route stays
+ * visible). The differential above sets the route widening aside as a
+ * documented exception; this block is the witness that the exception is real,
+ * narrow, and does not reach a path that only looks like a route.
+ */
+describe('fix round 8: the doubled-backslash leak and the route widening', () => {
+  it.each([
+    { value: 'https://host/x?p=C:\\\\Users', leaked: 'Users' },
+    { value: 'https://host/C:\\\\Users', leaked: 'Users' },
+    { value: 'https://host/x#p=C:\\\\Users', leaked: 'Users' },
+    { value: 'https://host/x?u=https://o/C:\\\\Users', leaked: 'Users' },
+    { value: 'https://C:\\\\Users', leaked: 'Users' },
+    { value: 'https://host/x?u=https://C:\\\\Users', leaked: 'Users' },
+    { value: 'https://host/x#u=wss://D:\\\\data\\x', leaked: 'data' },
+  ])('hides a doubled-backslash drive path where main did: $value', ({ value, leaked }) => {
+    expect(hasHostLocalPath(value)).toBe(true)
+    const redacted = String(redactForOutput(value))
+    expect(redacted).not.toContain(leaked)
+    expect(hasHostLocalPath(redacted)).toBe(false)
+    expect(findSensitiveMaterial(value)).toEqual([{ kind: 'local-path', path: [] }])
+    expect(RedactedDetailsSchema.safeParse({ nextStep: value }).success).toBe(false)
+  })
+
+  it('leaves a real URL visible: a doubled backslash never starts a scheme', () => {
+    for (const value of [
+      'https://host/a/b',
+      'https://host/a/https://b',
+      'wss://gateway.example/stream',
+    ]) {
+      expect(hasHostLocalPath(value)).toBe(false)
+      expect(redactForOutput(value)).toBe(value)
+    }
+  })
+
+  it.each([
+    '/v1/sizes/.',
+    '/v1/sizes/)',
+    '/app/billing/)',
+    '/v1/sizes),',
+    '/v1/sizes).',
+    '/v1/sizes],',
+    '/v1/sizes/,',
+  ])('keeps a punctuation-stripped route visible (DECIDE-1): %s', (value) => {
+    expect(hasHostLocalPath(value)).toBe(false)
+    expect(redactForOutput(value)).toBe(value)
+    expect(findSensitiveMaterial(value)).toEqual([])
+    expect(RedactedDetailsSchema.safeParse({ nextStep: value }).success).toBe(true)
+  })
+
+  it.each([
+    { value: '/v1/sizes.x', leaked: '/v1/sizes.x' },
+    { value: '/v1/sizes./', leaked: '/v1/sizes' },
+    { value: '/v1/sizes//', leaked: '/v1/sizes' },
+    { value: '/v1/sizes/..', leaked: '/v1/sizes' },
+    { value: '/app/elsewhere).', leaked: '/app/elsewhere' },
+    { value: '/app/billing..', leaked: '/app/billing' },
+  ])('still hides a route-shaped path the widening does not reach: $value', ({ value, leaked }) => {
+    expect(hasHostLocalPath(value)).toBe(true)
+    expect(String(redactForOutput(value))).not.toContain(leaked)
+    expect(RedactedDetailsSchema.safeParse({ nextStep: value }).success).toBe(false)
   })
 })

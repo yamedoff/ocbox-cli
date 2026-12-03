@@ -585,6 +585,140 @@ describe('server routes with one trailing slash', () => {
 })
 
 /**
+ * Fix round 8, DECIDE-1: the owner accepted the punctuation-stripped route
+ * widening. The scanner stops a slash-path token at whitespace, so a route in
+ * prose carries the sentence punctuation after it (`/v1/sizes).`), and
+ * `withoutSentenceEnd` strips it before the template match. Main did the same
+ * strip but did not accept a trailing slash, so `/v1/sizes/.` and
+ * `/v1/sizes/)` are routes here and were host-local there. These are API
+ * routes and web-app pages, not places on a disk, so they stay visible.
+ */
+describe('fix round 8: a punctuation-stripped route stays a route', () => {
+  it.each([
+    { value: '/v1/sizes/.', core: '/v1/sizes' },
+    { value: '/v1/sizes/)', core: '/v1/sizes' },
+    { value: '/app/billing/)', core: '/app/billing' },
+    { value: '/v1/sizes),', core: '/v1/sizes' },
+    { value: '/v1/sizes).', core: '/v1/sizes' },
+    { value: '/v1/sizes),.', core: '/v1/sizes' },
+    { value: '/v1/sizes;', core: '/v1/sizes' },
+    { value: '/v1/sizes:', core: '/v1/sizes' },
+    { value: '/v1/sizes!', core: '/v1/sizes' },
+    { value: '/v1/sizes?', core: '/v1/sizes' },
+    { value: '/v1/sizes]', core: '/v1/sizes' },
+    { value: '/v1/sizes/,', core: '/v1/sizes' },
+  ])('keeps the stripped route visible: $value', ({ value, core }) => {
+    expect(isServerRoutePath(value)).toBe(true)
+    expect(isServerRoutePath(core)).toBe(true)
+    expect(hasHostLocalPath(value)).toBe(false)
+    expect(redactForOutput(value)).toBe(value)
+    expect(findSensitiveMaterial(value)).toEqual([])
+    expect(RedactedDetailsSchema.safeParse({ nextStep: value }).success).toBe(true)
+  })
+
+  it.each([
+    // A path that only starts like a route is still host-local: the strip
+    // leaves a segment that matches no template.
+    { value: '/v1/sizes.x', leaked: '/v1/sizes.x' },
+    { value: '/v1/sizes./', leaked: '/v1/sizes' },
+    { value: '/v1/sizes//', leaked: '/v1/sizes' },
+    { value: '/v1/sizes..', leaked: '/v1/sizes' },
+    { value: '/v1/sizes/..', leaked: '/v1/sizes' },
+    { value: '/app/elsewhere).', leaked: '/app/elsewhere' },
+    // Two periods are never stripped: the token is a file name candidate.
+    { value: '/app/billing..', leaked: '/app/billing' },
+  ])('still hides a route-shaped path that does not match: $value', ({ value, leaked }) => {
+    expect(hasHostLocalPath(value)).toBe(true)
+    expect(redactForOutput(value)).not.toContain(leaked)
+    expect(findSensitiveMaterial(value)).toEqual([{ kind: 'local-path', path: [] }])
+    expect(RedactedDetailsSchema.safeParse({ nextStep: value }).success).toBe(false)
+  })
+
+  it('keeps a stripped route intact inside a sentence', () => {
+    const step = 'List the box sizes (GET /v1/sizes), then create one.'
+    expect(redactForOutput(step)).toBe(step)
+    expect(findSensitiveMaterial(step)).toEqual([])
+    expect(RedactedDetailsSchema.safeParse({ nextStep: step }).success).toBe(true)
+  })
+})
+
+/**
+ * Fix round 8's regression: a drive path written with a doubled backslash
+ * inside a URL token (`https://host/x?p=C:\\Users`, two literal backslashes)
+ * printed where main hid it. The URL token scan treated the `\\` as the start
+ * of a UNC host run, found no closing backslash, and cut the token there, so
+ * the drive path fell outside the token the drive rule reads. The scan now
+ * steps past the first backslash instead, and the drive rule reads the path.
+ */
+describe('fix round 8: a doubled-backslash drive path inside a URL token', () => {
+  it.each([
+    { value: 'https://host/x?p=C:\\\\Users', leaked: 'Users' },
+    { value: 'https://host/C:\\\\Users', leaked: 'Users' },
+    { value: 'https://host/x#p=C:\\\\Users', leaked: 'Users' },
+    { value: 'https://host/x?u=https://o/C:\\\\Users', leaked: 'Users' },
+    { value: 'https://C:\\\\Users', leaked: 'Users' },
+    { value: 'ssh://C:\\\\Users', leaked: 'Users' },
+    { value: 'https://host/x?q=1&C:\\\\Users', leaked: 'Users' },
+    { value: 'https://host/x?p=C:\\\\Users&b=1', leaked: 'Users' },
+  ])('hides the doubled-backslash drive path at output and schema: $value', ({ value, leaked }) => {
+    expect(hasHostLocalPath(value)).toBe(true)
+    expect(redactForOutput(value)).not.toContain(leaked)
+    expect(redactForOutput(value)).toContain('[LOCAL_PATH]')
+    expect(findSensitiveMaterial(value)).toEqual([{ kind: 'local-path', path: [] }])
+    expect(RedactedDetailsSchema.safeParse({ nextStep: value }).success).toBe(false)
+  })
+
+  it.each(['C:\\\\Users', 'See C:\\\\Users for the build.', 'D:\\\\data\\x', 'C:\\\\'])(
+    'hides the doubled-backslash drive path outside a URL too: %s',
+    (value) => {
+      expect(hasHostLocalPath(value)).toBe(true)
+      expect(redactForOutput(value)).toContain('[LOCAL_PATH]')
+    },
+  )
+
+  it('does not cut a token at a `\\\\` that closes its host', () => {
+    // The UNC exception still applies when a closing backslash exists: the
+    // host run is read through the share, spaces included.
+    const value = 'https://host/\\\\MY FILESERVER\\project\\secret.txt'
+    expect(hasHostLocalPath(value)).toBe(true)
+    expect(redactForOutput(value)).not.toContain('FILESERVER')
+  })
+
+  it('keeps a scheme tail visible: `https://b` after a word character', () => {
+    // The doubled-backslash change must not turn a `letter://` tail into a
+    // drive path: `s` here is the last letter of `https`, not a drive letter.
+    for (const value of ['https://host/a/https://b', 'https://host/a/https://b/c']) {
+      expect(hasHostLocalPath(value)).toBe(false)
+      expect(redactForOutput(value)).toBe(value)
+    }
+  })
+
+  it.each([
+    // `letter:` followed by a backslash is main's `[A-Za-z]:[\\/]` drive form,
+    // and the drive scan accepts it wherever a URL's text is read: the
+    // authority, the path, a query value and a fragment value alike.
+    'https://host/x?p=C:\\Users',
+    'https://host/x#p=D:\\data',
+    'https://host/x?u=https://o/C:\\Users',
+    'https://host/x?p=\\\\C:\\Users',
+    'https://C:\\Users',
+  ])('accepts a backslash as a drive separator wherever a URL is read: %s', (value) => {
+    expect(hasHostLocalPath(value)).toBe(true)
+    expect(redactForOutput(value)).toContain('[LOCAL_PATH]')
+    expect(RedactedDetailsSchema.safeParse({ nextStep: value }).success).toBe(false)
+  })
+
+  it('does not read a bare drive letter as a path', () => {
+    // Main's form needed a separator after the colon; `C:` alone names no
+    // place on a disk and stays visible.
+    for (const value of ['https://host/x?q=C:', 'C:']) {
+      expect(hasHostLocalPath(value)).toBe(false)
+      expect(redactForOutput(value)).toBe(value)
+    }
+  })
+})
+
+/**
  * Fix round 5's rule: a hosted URL's path is read for a local path form, and so
  * is each *value* in its query and fragment. Round 3 read the path only, so
  * `https://host/x?path=C:\Users\Ada` printed the path; main redacted it.

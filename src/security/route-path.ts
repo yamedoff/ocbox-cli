@@ -9,6 +9,22 @@
  * hosted service names in a message or next step. Those describe the service,
  * not the caller's machine, so they are kept. Everything else that looks like a
  * slash path stays host-local.
+ *
+ * The carve-out is deliberately wider than main's in two ways:
+ *
+ * - one optional trailing slash names the same route (`/v1/sizes/` is the sizes
+ *   route, as `/v1/sizes` is). This is gap 3: the service links to its pages
+ *   with a trailing slash, and main read that slash as a different path; and
+ * - the sentence punctuation a token carries because the rule stops at
+ *   whitespace is stripped before the template match, so `/v1/sizes),` is the
+ *   sizes route, and a strip that leaves a trailing slash (`/v1/sizes/.`) is
+ *   the route too. Main stripped the same punctuation but rejected the trailing
+ *   slash, so it hid these. The owner accepted the widening in fix round 8
+ *   (DECIDE-1): these are API routes and web-app pages, not places on a disk,
+ *   so keeping them visible leaks nothing from the caller's machine.
+ *
+ * A path that only *starts* like a route (`/v1/sizes/x.js`, `/app/elsewhere/`,
+ * `/v1/sizes//`) matches no template and stays host-local.
  */
 
 /**
@@ -342,7 +358,17 @@ function readSchemeTokenEnd(text: string, start: number): number {
     if (code === 0x5c && text.charCodeAt(cursor + 1) === 0x5c) {
       let host = cursor + 2
       while (host < text.length && text.charCodeAt(host) !== 0x5c) host += 1
-      if (host >= text.length) break
+      if (host >= text.length) {
+        // No closing backslash: this `\\` is not a UNC host run. Step past
+        // the first backslash and read on by the ordinary rule, so the rest
+        // of the token is not cut off — a drive path written with a doubled
+        // separator (`https://host/x?p=C:\\Users`, `https://host/C:\\Users`)
+        // stays inside the token, where the drive rule finds it. The scan
+        // still only moves forward, and at most one such scan can reach the
+        // end, because nothing after it holds another backslash.
+        cursor += 1
+        continue
+      }
       cursor = host + 1
       continue
     }
@@ -989,7 +1015,9 @@ export function replaceHostPathTokens(text: string, replace: (token: string) => 
  * `openapi/openapi.yaml`, plus the web-app pages the service links to. The list
  * is explicit and case-sensitive: a slash path is a route only when it matches
  * one of these shapes, so `/app/elsewhere`, `/app/home/ada/.ssh/id_rsa` and
- * `/v1/home/alice/x` remain host-local paths.
+ * `/v1/home/alice/x` remain host-local paths. A route with one trailing slash
+ * or with the sentence punctuation a token carries is the same route; see
+ * `matchesTemplate`, `withoutSentenceEnd` and the module comment.
  */
 const ROUTE_TEMPLATES: readonly string[] = [
   // Web-app pages the service links to.
@@ -1097,6 +1125,14 @@ const SENTENCE_END = /[)\].,;:!?`]+$/
  * stops at whitespace (`/v1/sizes),`, `/v1/billing.`). At most one period may
  * be removed: `/app/billing..` is a file name, not the billing page, so a run
  * with two or more periods is left alone.
+ *
+ * The strip and the one-period limit are main's. What is new here is the
+ * trailing slash `matchesTemplate` accepts after the strip: `/v1/sizes/.` and
+ * `/v1/sizes/)` strip to `/v1/sizes/`, which main rejected and this branch
+ * keeps visible (fix round 8, DECIDE-1). The stripped route stays visible
+ * because it is an API route, not a place on a disk. A stripped path that
+ * still does not match a template (`/v1/sizes.x`) is left exactly as it came
+ * in, so it is still hidden.
  */
 function withoutSentenceEnd(token: string): string {
   const run = SENTENCE_END.exec(token)?.[0]
