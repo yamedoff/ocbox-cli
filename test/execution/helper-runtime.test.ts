@@ -220,13 +220,18 @@ describe('execution helper runtime', () => {
       const directory = await mkdtemp(join(tmpdir(), 'ocbox-exec-detach-'))
       temporaryDirectories.push(directory)
       const marker = join(directory, 'survivor-marker')
+      // The heartbeat stops on its own after a few seconds: the test proves
+      // the descendant outlives the run by that much, and a runtime that did
+      // not kill it must not leave a process behind for the rest of the
+      // suite. An escalation kills it before it would ever write again.
       const childScript = [
         "const fs = require('node:fs')",
-        'setInterval(() => {',
+        'const heartbeat = setInterval(() => {',
         '  try {',
         '    fs.writeFileSync(process.argv[1], String(Date.now()))',
         '  } catch {}',
         '}, 50)',
+        'setTimeout(() => clearInterval(heartbeat), 5_000)',
       ].join('\n')
       const parentScript = [
         "const child = require('node:child_process').spawn(process.execPath, ['-e', process.argv[1], process.argv[2]], { stdio: 'ignore' })",
