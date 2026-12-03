@@ -341,8 +341,6 @@ describe('the scanner stays linear on the adversarial shapes', () => {
  * and the schema must refuse an over-cap string without scanning it at all.
  */
 describe('classifying a large server body stays fast', () => {
-  const BUDGET_MILLISECONDS = 200
-
   function elapsed(run: () => void): number {
     const start = process.hrtime.bigint()
     run()
@@ -350,32 +348,58 @@ describe('classifying a large server body stays fast', () => {
   }
 
   it.each([
-    ['a.a.a…', `${'a.'.repeat(512 * 1_024)}a`],
-    ['a-a-a…', `${'a-'.repeat(512 * 1_024)}a`],
-    ['a/a/a…', `${'a/'.repeat(512 * 1_024)}a`],
-    ['a:a:a…', `${'a:'.repeat(512 * 1_024)}a`],
-  ])('classifies a 1 MiB %s string in under %i ms', (_label, text) => {
-    expect(text.length).toBeGreaterThanOrEqual(1_048_576)
+    ['a.a.a…', (size: number) => `${'a.'.repeat(Math.ceil(size / 2))}`.slice(0, size)],
+    ['a-a-a…', (size: number) => `${'a-'.repeat(Math.ceil(size / 2))}`.slice(0, size)],
+    ['a/a/a…', (size: number) => `${'a/'.repeat(Math.ceil(size / 2))}`.slice(0, size)],
+    ['a:a:a…', (size: number) => `${'a:'.repeat(Math.ceil(size / 2))}`.slice(0, size)],
+  ])('classifies a 1 MiB %s string without going super-linear', (_label, build) => {
+    const small = build(64 * 1_024)
+    const large = build(1_048_576)
+    expect(large).toHaveLength(1_048_576)
     // Refused before the scan: the string is far past the field cap.
-    expect(elapsed(() => expect(hasHostLocalPath(text)).toBe(false))).toBeLessThan(
-      BUDGET_MILLISECONDS,
+    expect(hasHostLocalPath(large)).toBe(false)
+    // A ratio, not a stopwatch: a loaded runner is slow for both sizes at
+    // once, so the ratio fails on the rule and not on the machine. Sixteen
+    // times the input may cost many times the time, but not a hundred times;
+    // the old backtracking rule took ~19 s at 200 KiB, so it would blow past
+    // this by orders of magnitude at 1 MiB.
+    const scanSmall = Math.max(
+      elapsed(() => hasHostLocalPath(small)),
+      0.05,
     )
-    expect(elapsed(() => redactForOutput(text))).toBeLessThan(BUDGET_MILLISECONDS)
+    const scanLarge = Math.max(
+      elapsed(() => hasHostLocalPath(large)),
+      0.05,
+    )
+    expect(scanLarge / scanSmall).toBeLessThan(100)
+    const redactSmall = Math.max(
+      elapsed(() => redactForOutput(small)),
+      0.05,
+    )
+    const redactLarge = Math.max(
+      elapsed(() => redactForOutput(large)),
+      0.05,
+    )
+    expect(redactLarge / redactSmall).toBeLessThan(100)
   })
 
-  it('maps a 16 MiB-class error body to a safe error in under the budget', () => {
-    const body = `${'a.'.repeat(8 * 1_024 * 1_024)}a`
-    expect(body.length).toBeGreaterThanOrEqual(16 * 1_024 * 1_024)
-    const mapped = elapsed(() =>
-      mapApiFailureToOcboxError({
-        requestId: REQUEST_ID,
-        status: 503,
-        serverMessage: body,
-        nextStep: body,
-        reason: body,
-      }),
-    )
-    expect(mapped).toBeLessThan(BUDGET_MILLISECONDS)
+  it('maps a 16 MiB-class error body to a safe error without going super-linear', () => {
+    const build = (size: number) => `${'a.'.repeat(Math.ceil(size / 2))}`.slice(0, size)
+    const map = (body: string) =>
+      elapsed(() =>
+        mapApiFailureToOcboxError({
+          requestId: REQUEST_ID,
+          status: 503,
+          serverMessage: body,
+          nextStep: body,
+          reason: body,
+        }),
+      )
+    const large = build(16 * 1_024 * 1_024)
+    expect(large).toHaveLength(16 * 1_024 * 1_024)
+    // Same ratio rule as the shapes above: the over-cap body is refused before
+    // it is scanned, so the cost must track the body and nothing else.
+    expect(Math.max(map(large), 0.05) / Math.max(map(build(1_024 * 1_024)), 0.05)).toBeLessThan(100)
   })
 
   it('still classifies a maximum-length field in full', () => {
