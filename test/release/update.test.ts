@@ -446,7 +446,7 @@ describe('ocbox update', () => {
   it('launches npm on Windows without a shell, quoting a path that holds a space', () => {
     // The old call passed the temporary prefix and tarball through `shell: true`,
     // which handed both to cmd.exe unquoted: a path with a space split into
-    // several arguments. The command is now built by hand, with every path
+    // several arguments. The command is now built by hand, with each path
     // quoted, and Node starts cmd.exe directly with a verbatim argument list.
     const tarball = 'C:\\Users\\Ada Lovelace\\AppData\\Local\\Temp\\ocbox update\\ocbox-0.2.0.tgz'
     const prefix = 'C:\\Users\\Ada Lovelace\\AppData\\Local\\ocbox'
@@ -458,15 +458,33 @@ describe('ocbox update', () => {
       '/d',
       '/s',
       '/c',
-      '""npm.cmd" install -g --prefix "C:\\Users\\Ada Lovelace\\AppData\\Local\\ocbox" ' +
+      '"npm.cmd install -g --prefix "C:\\Users\\Ada Lovelace\\AppData\\Local\\ocbox" ' +
         '"C:\\Users\\Ada Lovelace\\AppData\\Local\\Temp\\ocbox update\\ocbox-0.2.0.tgz""',
     ])
+    // The command token stays bare: `cmd.exe` points a batch file's `%~dp0` at
+    // the current directory when it is invoked as a quoted bare name, so
+    // `"npm.cmd"` made npm resolve its own entry module against the caller's
+    // working directory. The line opens with the quote pair `cmd /s` strips,
+    // then the unquoted token.
+    const line = command.args[3] as string
+    expect(line.startsWith('"npm.cmd ')).toBe(true)
     // Both paths stay one quoted element of the cmd.exe line, so a space in
     // either cannot split an argument.
-    const line = command.args[3] as string
     expect(line.match(/"[^"]*Ada Lovelace[^"]*"/g)).toHaveLength(2)
     // The launch never asks for a shell of its own.
     expect(Object.keys(command)).not.toContain('shell')
+  })
+
+  it('refuses an install path holding a cmd.exe metacharacter', () => {
+    // Nothing untrusted may reach cmd.exe: an argument with one of its control
+    // characters refuses instead of being quoted into the command line.
+    expect(() =>
+      npmInstallCommand('C:\\Temp\\a&b\\ocbox-0.2.0.tgz', 'C:\\Temp\\prefix', 'win32'),
+    ).toThrow(/shell metacharacters/)
+    // A path with a space is quoted, not refused.
+    expect(
+      npmInstallCommand('C:\\Temp\\a b\\ocbox-0.2.0.tgz', 'C:\\Temp\\prefix', 'win32').args[3],
+    ).toContain('"C:\\Temp\\a b\\ocbox-0.2.0.tgz"')
   })
 
   it('runs npm directly on POSIX, with no shell and the paths as plain argv', () => {

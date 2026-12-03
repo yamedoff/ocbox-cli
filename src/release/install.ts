@@ -305,18 +305,18 @@ async function findInstalledPackage(stagingPrefix: string): Promise<string> {
 const UNSAFE_WINDOWS_NPM_PATH = /["&|<>^%\r\n\0]/
 
 /**
- * The bytes of one safe argument, as `cmd.exe` reads them. Every npm argument
- * here is chosen from a fixed vocabulary plus two paths; a path that holds a
- * space is quoted, and every other character must be shell-neutral, so nothing
- * a caller supplies can become a command. The callers filter unsafe paths out
- * before this runs; the throw is the last line, not the first.
+ * One argument of the `cmd.exe` line. Every npm argument here is chosen from a
+ * fixed vocabulary plus two paths; an argument holding whitespace or a quote
+ * is quoted, and every argument must first pass the metacharacter filter, so
+ * nothing a caller supplies can become a command. The callers filter unsafe
+ * paths out before this runs; the throw is the last line, not the first.
  */
-function windowsNpmArgument(argument: string): { readonly text: string; readonly quoted: boolean } {
+function windowsNpmArgument(argument: string): string {
   if (UNSAFE_WINDOWS_NPM_PATH.test(argument)) {
     throw new Error('an npm argument contains shell metacharacters')
   }
-  if (argument === '' || /[\s]/.test(argument)) return { text: `"${argument}"`, quoted: true }
-  return { text: argument, quoted: false }
+  if (/[\s"]/.test(argument)) return `"${argument}"`
+  return argument
 }
 
 /**
@@ -329,8 +329,14 @@ function windowsNpmArgument(argument: string): { readonly text: string; readonly
  * space (a user name, `C:\Users\Ada Lovelace`, `C:\Program Files`) split
  * into several arguments. Instead this starts `cmd.exe` itself with
  * `windowsVerbatimArguments`, the way `cmd.exe /s /c` expects a single quoted
- * command line, and quotes each argument on the way in. No caller-supplied
- * value reaches the command unquoted, and there is no `shell: true` anywhere.
+ * command line, and quotes each argument that needs it.
+ *
+ * The command token stays bare, never quoted: `cmd.exe` sets a batch file's
+ * `%~dp0` to the current directory when the batch is invoked with a quoted
+ * bare name, so `"npm.cmd"` resolved `npm-cli.js` against the caller's working
+ * directory and npm failed with MODULE_NOT_FOUND. A bare name still resolves
+ * through PATH; only arguments are quoted, and `cmd.exe`'s own metacharacters
+ * are refused before this line is built.
  */
 export function npmInstallCommand(
   tarball: string,
@@ -339,10 +345,10 @@ export function npmInstallCommand(
 ): { file: string; args: string[]; windowsVerbatimArguments?: boolean } {
   const npmArguments = ['install', '-g', '--prefix', installPrefix, tarball]
   if (platform !== 'win32') return { file: 'npm', args: npmArguments }
-  const rendered = npmArguments.map(windowsNpmArgument)
-  // `/s` strips only the outermost quote pair, so the line must be
-  // `""npm.cmd" "arg" ..."` — Node would otherwise escape the inner quotes.
-  const commandLine = `""npm.cmd" ${rendered.map((part) => part.text).join(' ')}"`
+  // `/s` strips only the outermost quote pair, so the whole line — not the
+  // command token — is wrapped in one pair the way `cmd /s` expects, and Node
+  // must not re-quote it (`windowsVerbatimArguments`).
+  const commandLine = `"${['npm.cmd', ...npmArguments.map(windowsNpmArgument)].join(' ')}"`
   return { file: 'cmd.exe', args: ['/d', '/s', '/c', commandLine], windowsVerbatimArguments: true }
 }
 
