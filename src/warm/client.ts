@@ -5,6 +5,7 @@ import { createConnection, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { backgroundWorkAllowed, type PrivacySettings } from '../privacy/do-not-track.js'
 import type { HostedSessionCache } from '../providers/ocbox/session-cache.js'
 import { type HostedSession, HostedSessionSchema } from '../providers/ocbox/wire.js'
 import {
@@ -44,6 +45,8 @@ export interface WarmSessionClientOptions extends WarmSessionScope {
   readonly requestTimeoutMilliseconds?: number | undefined
   readonly spawn?: WarmSpawn | undefined
   readonly daemonEntryExists?: ((path: string) => boolean) | undefined
+  /** The project file's `[privacy]` table, when one was declared. */
+  readonly privacy?: PrivacySettings | undefined
 }
 
 /**
@@ -72,11 +75,19 @@ function withSecret(request: WarmRequest, secret: string | undefined): WarmReque
   return secret === undefined ? request : { ...request, secret }
 }
 
-/** Opt out with OCBOX_WARM=0 for debugging or hosts that disallow daemons. */
-export function warmSessionsEnabled(environment: NodeJS.ProcessEnv = process.env): boolean {
+/**
+ * Opt out with OCBOX_WARM=0 for debugging or hosts that disallow daemons, or
+ * with the shared privacy switch (DO_NOT_TRACK=1, OCBOX_TELEMETRY=0, or
+ * `[privacy] background = false` in the project file).
+ */
+export function warmSessionsEnabled(
+  environment: NodeJS.ProcessEnv = process.env,
+  settings?: PrivacySettings | undefined,
+): boolean {
   // Environment is an index signature; bracket access is required by TypeScript.
   // biome-ignore lint/complexity/useLiteralKeys: see explanation above
-  return environment['OCBOX_WARM'] !== '0'
+  if (environment['OCBOX_WARM'] === '0') return false
+  return backgroundWorkAllowed({ environment, settings })
 }
 
 function defaultDaemonEntry(): string | undefined {
@@ -114,6 +125,7 @@ export class WarmSessionClient implements HostedSessionCache {
   readonly #requestTimeoutMilliseconds: number
   readonly #spawn: WarmSpawn
   readonly #daemonEntryExists: (path: string) => boolean
+  readonly #privacy: PrivacySettings | undefined
   #spawnAttempted = false
   #closed = false
 
@@ -142,6 +154,7 @@ export class WarmSessionClient implements HostedSessionCache {
       options.requestTimeoutMilliseconds ?? DEFAULT_REQUEST_TIMEOUT_MILLISECONDS
     this.#spawn = options.spawn ?? nodeSpawn
     this.#daemonEntryExists = options.daemonEntryExists ?? existsSync
+    this.#privacy = options.privacy
   }
 
   get socketPath(): string {
@@ -175,6 +188,27 @@ export class WarmSessionClient implements HostedSessionCache {
 
   close(): void {
     this.#closed = true
+  }
+
+  /**
+   * Asks a warm daemon left by an earlier command to stop, so turning
+   * background work off ends the feature instead of only its next start. The
+   * daemon answers `shutdown` and exits; a stale socket, a foreign daemon or a
+   * slow one is ignored — it expires on its own idle timeout.
+   */
+  async stopDaemon(): Promise<void> {
+    const connection = await this.#connect()
+    if (connection === null) return
+    try {
+      await this.#roundTrip(
+        connection.socket,
+        withSecret({ op: 'shutdown', v: 1 }, connection.secret),
+      )
+    } catch {
+      /* Best effort: a daemon that does not answer is not this switch's job. */
+    } finally {
+      connection.socket.destroy()
+    }
   }
 
   async #request(request: WarmRequest): Promise<WarmResponse | null> {
@@ -295,7 +329,7 @@ export class WarmSessionClient implements HostedSessionCache {
 
   #start(): void {
     if (this.#spawnAttempted || this.#closed) return
-    if (!warmSessionsEnabled(this.#environment)) return
+    if (!warmSessionsEnabled(this.#environment, this.#privacy)) return
     const entry = this.#daemonEntry
     if (entry === undefined || !this.#daemonEntryExists(entry)) return
     this.#spawnAttempted = true

@@ -7,7 +7,8 @@ import { OcboxError } from '../errors/index.js'
 import { OUTPUT_SCHEMA_VERSION } from '../output/writer.js'
 import {
   currentPackageRoot,
-  installScriptPrefix,
+  deliverDeferredSignal,
+  globalPackagePrefixes,
   loneBackups,
   NotInstalledError,
   ReplaceFailedError,
@@ -78,34 +79,47 @@ export function updateFailure(error: unknown): unknown {
 
 /**
  * The package directories a replaceable install can occupy: the running copy
- * (when it resolves) and the install script's own prefix. The running copy is
- * included because a killed swap leaves the target missing, so it may not
- * resolve at all; the prefix is what the update would have replaced.
+ * (when it resolves) and every global prefix the update accepts — the install
+ * script's own prefix and whatever `npm prefix -g` reports, the same list
+ * `runUpdate` holds a swap to. The running copy is included because a killed
+ * swap leaves the target missing, so it may not resolve at all; the prefixes
+ * cover an npm-global install the running copy cannot be resolved from.
  */
-function installTargets(environment: NodeJS.ProcessEnv): string[] {
+async function installTargets(environment: NodeJS.ProcessEnv): Promise<string[]> {
   const targets: string[] = []
   try {
     targets.push(currentPackageRoot())
   } catch {
     /* The package is gone (an interrupted swap) or not a package install. */
   }
-  const prefix = installScriptPrefix(environment)
-  if (prefix !== undefined) {
+  for (const prefix of await globalPackagePrefixes(environment)) {
     targets.push(join(prefix, 'lib', 'node_modules', 'opencloudbox'))
     targets.push(join(prefix, 'node_modules', 'opencloudbox'))
   }
   return [...new Set(targets)]
 }
 
+/** The real paths a restore instruction carries into the structured output. */
+export interface RestoreInfo {
+  /** Where the only copy of the previous install is. */
+  readonly backupPath: string
+  /** Where restoring it puts the package directory back. */
+  readonly targetPath: string
+  /** The exact rename that restores it, as the human output prints it. */
+  readonly restoreCommand: string
+  /** `interrupted` when an earlier run left it; `failed` when this run did. */
+  readonly reason: 'interrupted' | 'failed'
+}
+
 /**
  * The restore instructions for a backup an interrupted run left beside a
- * missing package directory. Real paths are rejected by every error field, so
- * this goes to the human channel only; `--json`/`--jsonl` keep a clean
- * envelope and the printed line is the way back.
+ * missing package directory. The human channel prints them as lines here, the
+ * same facts `--json` carries in its one envelope's `restore` field and
+ * `--jsonl` as its own `update.backup` event line.
  */
-async function reportLoneBackup(flags: RuntimeFlags): Promise<LoneBackup[]> {
-  const found: LoneBackup[] = []
-  for (const target of installTargets(process.env)) {
+async function reportLoneBackup(flags: RuntimeFlags): Promise<RestoreInfo[]> {
+  const found: RestoreInfo[] = []
+  for (const target of await installTargets(process.env)) {
     let backups: string[]
     try {
       backups = await loneBackups(target)
@@ -113,15 +127,17 @@ async function reportLoneBackup(flags: RuntimeFlags): Promise<LoneBackup[]> {
       continue
     }
     for (const backup of backups) {
+      const command = restoreCommand(backup, target)
       found.push({
         backupPath: backup,
         targetPath: target,
-        restore: restoreCommand(backup, target),
+        restoreCommand: command,
+        reason: 'interrupted',
       })
       if (flags.json !== true && flags.jsonl !== true) {
         process.stderr.write(
           `An interrupted update left the previous copy at ${backup} and no ocbox is ` +
-            `installed beside it. Restore it with: ${restoreCommand(backup, target)}\n`,
+            `installed beside it. Restore it with: ${command}\n`,
         )
       }
     }
@@ -129,53 +145,30 @@ async function reportLoneBackup(flags: RuntimeFlags): Promise<LoneBackup[]> {
   return found
 }
 
-/** A backup an interrupted run left beside a missing package directory. */
-interface LoneBackup {
-  /** Where the only copy of the previous install is. */
-  readonly backupPath: string
-  /** Where restoring it puts the package directory back. */
-  readonly targetPath: string
-  /** The exact rename that restores it, as the human output prints it. */
-  readonly restore: string
-}
-
-/** One restore instruction, with the real paths `--json` carries. */
-export interface RestoreInfo {
-  readonly backupPath: string
-  readonly targetPath: string
-  readonly command: string
-  /** `interrupted` when an earlier run left it; `failed` when this run did. */
-  readonly reason: 'interrupted' | 'failed'
-}
-
 /**
- * The restore information `--json` carries. The human channel prints the same
- * facts as lines: the backup path and the exact rename that restores it. The
- * result envelope cannot carry them for a successful run's own backup (the
- * output redactor turns a host path into `[LOCAL_PATH]`), so the pre-existing
- * backup an interrupted run left is reported in a leading `update.backup`
- * event, whose real paths are written here unwrapped, and a swap that failed
- * past the point of return is reported as a second error envelope. Both name
- * the same fields the human line prints.
+ * One `update.backup` event line for `--jsonl`, the mode whose contract is one
+ * compact envelope per line. `--json` never writes this: it carries the same
+ * four fields inside its single result or error envelope instead.
  */
-function restoreEnvelope(restore: RestoreInfo): Record<string, unknown> {
-  return {
+function writeBackupEvent(restore: RestoreInfo): void {
+  const envelope = {
     schemaVersion: OUTPUT_SCHEMA_VERSION,
     kind: 'event',
     name: 'update.backup',
     timestamp: new Date().toISOString(),
-    data: {
-      backupPath: restore.backupPath,
-      targetPath: restore.targetPath,
-      restoreCommand: restore.command,
-      reason: restore.reason,
-    },
+    data: backupData(restore),
   }
+  process.stdout.write(`${JSON.stringify(envelope)}\n`)
 }
 
-/** Writes one structured envelope verbatim: these fields deliberately hold host paths. */
-function writeStructured(envelope: Record<string, unknown>, compact: boolean): void {
-  process.stdout.write(`${JSON.stringify(envelope, null, compact ? undefined : 2)}\n`)
+/** The restore facts one envelope field carries, `--json` and `--jsonl` alike. */
+function backupData(restore: RestoreInfo): Record<string, unknown> {
+  return {
+    backupPath: restore.backupPath,
+    targetPath: restore.targetPath,
+    restoreCommand: restore.restoreCommand,
+    reason: restore.reason,
+  }
 }
 
 /**
@@ -229,24 +222,24 @@ export default class Update extends OcboxCommand {
   async run(): Promise<void> {
     const { flags } = await this.parse(Update)
     const check = flags.check === true
-    // The double-failure restore command carries real host paths, which every
-    // error message and detail rejects. It is printed here instead, on the
-    // human channel, right after the typed error's message, and written as a
-    // structured envelope for `--json`/`--jsonl`.
-    let restore: string | undefined
-    const structured = flags.json === true || flags.jsonl === true
-    const compact = flags.jsonl === true
+    const json = flags.json === true
+    const jsonl = flags.jsonl === true
+    // A swap that failed past the point of return carries real host paths in
+    // its restore command; the typed error's message and details reject those.
+    // The command prints the line on the human channel and reports the same
+    // facts in the structured output (`--json` in its one envelope's `restore`
+    // field, `--jsonl` as a separate `update.backup` event line).
+    let failedRestore: RestoreInfo | undefined
     // An earlier run killed mid-swap can leave a backup with no package
     // directory beside it; only that backup holds the old install. Name it and
     // the restore command before anything else touches the install.
-    for (const found of await reportLoneBackup(flags)) {
-      if (structured) {
-        writeStructured(
-          restoreEnvelope({ ...found, command: found.restore, reason: 'interrupted' }),
-          compact,
-        )
-      }
+    const interrupted = await reportLoneBackup(flags)
+    if (jsonl) {
+      for (const found of interrupted) writeBackupEvent(found)
     }
+    /** The restore instructions this run's structured output carries. */
+    const restores = (): RestoreInfo[] =>
+      failedRestore === undefined ? interrupted : [...interrupted, failedRestore]
     let result: UpdateResult | undefined
     await this.emitResult(
       flags,
@@ -258,25 +251,29 @@ export default class Update extends OcboxCommand {
           return result
         } catch (error) {
           if (error instanceof ReplaceFailedError) {
-            restore = restoreCommand(error.backupPath, error.targetPath)
-            if (structured) {
-              writeStructured(
-                restoreEnvelope({
-                  backupPath: error.backupPath,
-                  targetPath: error.targetPath,
-                  command: restore,
-                  reason: 'failed',
-                }),
-                compact,
-              )
+            failedRestore = {
+              backupPath: error.backupPath,
+              targetPath: error.targetPath,
+              restoreCommand: restoreCommand(error.backupPath, error.targetPath),
+              reason: 'failed',
             }
+            if (jsonl) writeBackupEvent(failedRestore)
           }
           throw updateFailure(error)
         }
       },
+      // `--json` is one document: the restore facts ride inside the one
+      // envelope a run writes — the result on success, the typed error on a
+      // swap that failed past the point of return — never a second one.
+      () => {
+        const found = restores()
+        return json && found.length > 0 ? { data: { restore: found } } : {}
+      },
     )
-    if (restore !== undefined && !structured) {
-      process.stderr.write(`Next: restore the previous copy with: ${restore}\n`)
+    if (failedRestore !== undefined && !json && !jsonl) {
+      process.stderr.write(
+        `Next: restore the previous copy with: ${failedRestore.restoreCommand}\n`,
+      )
     }
     // The package directory now holds a new copy: `installReleaseTarball`
     // verified that version before the swap and this process is still the old
@@ -286,5 +283,10 @@ export default class Update extends OcboxCommand {
     if (result?.updated === true) {
       noteInstalledVersion(result.latestVersion)
     }
+    // A SIGINT/SIGTERM that arrived while the package was being swapped is
+    // still pending. Everything this run owed the user — the result line and
+    // the temporary-prefix cleanup — has now been written, so hand the signal
+    // back and let the process stop the way the user asked.
+    deliverDeferredSignal()
   }
 }

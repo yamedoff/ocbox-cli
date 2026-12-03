@@ -124,4 +124,28 @@ describe('project list command', () => {
     )
     expect(calls).toEqual(['/v1/projects'])
   })
+
+  it('forwards --order oldest like the MCP listing and keeps it in the follow-up command', async () => {
+    const timestamp = new Date().toISOString()
+    const queries: Record<string, string>[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: unknown) => {
+        queries.push(Object.fromEntries(new URL(String(input)).searchParams))
+        return jsonResponse({
+          data: [{ id: 'prj_first', name: 'First', createdAt: timestamp, updatedAt: timestamp }],
+          nextCursor: 'page-2',
+        })
+      }),
+    )
+
+    await ProjectList.run(
+      ['--config', config, '--state-dir', state, '--api-url', DEFAULT_API_URL, '--order', 'oldest'],
+      { root: process.cwd() },
+    )
+
+    expect(process.exitCode ?? 0).toBe(0)
+    expect(queries).toEqual([{ order: 'oldest' }])
+    expect(output(stdoutSpy)).toContain('More: ocbox project list --order oldest --cursor page-2')
+  })
 })

@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process'
+import { readdirSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import {
   chmod,
@@ -21,6 +22,7 @@ import { newRequestId } from '../../src/auth/errors.js'
 import Update, { updateFailure } from '../../src/commands/update.js'
 import { OcboxError } from '../../src/errors/index.js'
 import {
+  deliverDeferredSignal,
   globalPackagePrefixes,
   installScriptPrefix,
   installedLayout,
@@ -83,15 +85,10 @@ vi.mock('../../src/release/install.js', async (importOriginal) => {
   return {
     ...actual,
     currentPackageRoot: () => fakeRunningPackage.root,
-    installReleaseTarball: (
-      tarball: string,
-      layout: { packageRoot: string; prefix: string },
-      expectedVersion: string,
-      environment: NodeJS.ProcessEnv,
-    ) =>
+    installReleaseTarball: (...args: Parameters<typeof actual.installReleaseTarball>) =>
       fakeRunningPackage.install === undefined
-        ? actual.installReleaseTarball(tarball, layout, expectedVersion, environment)
-        : fakeRunningPackage.install(tarball, layout, expectedVersion, environment),
+        ? actual.installReleaseTarball(...args)
+        : fakeRunningPackage.install(args[0], args[1], args[2], args[3] ?? process.env),
   }
 })
 
@@ -934,7 +931,7 @@ describe('ocbox update', () => {
     expect(JSON.parse(await readFile(join(backup, 'package.json'), 'utf8')).version).toBe('0.1.0')
   })
 
-  it('finishes the swap when SIGINT arrives mid-rename, then delivers it', async () => {
+  it('finishes the swap when SIGINT arrives mid-rename, then delivers it on request', async () => {
     const { packageRoot } = await makeInstalled('0.1.0')
     const replacement = join(root, `staged-signal-${++installCounter}`)
     await mkdir(join(replacement, 'dist'), { recursive: true })
@@ -956,17 +953,22 @@ describe('ocbox update', () => {
       },
       (signal) => delivered.push(signal),
     )
-    // The swap completed: the new copy is in place, no backup is left, and
-    // the signal was re-delivered only after it finished.
+    // The swap completed and the signal is queued, not delivered: the caller
+    // still has its cleanup and its result line to write.
     expect(calls).toBe(2)
+    expect(delivered).toEqual([])
     expect(JSON.parse(await readFile(join(packageRoot, 'package.json'), 'utf8')).version).toBe(
       '0.2.0',
     )
     await expect(stat(`${packageRoot}.ocbox-old-${process.pid}`)).rejects.toThrow()
+    // Once the caller says it is done, the signal is handed back once.
+    deliverDeferredSignal()
+    expect(delivered).toEqual(['SIGINT'])
+    deliverDeferredSignal()
     expect(delivered).toEqual(['SIGINT'])
   })
 
-  it('delivers only the first of several signals after the swap', async () => {
+  it('queues only the first of several signals after the swap', async () => {
     const { packageRoot } = await makeInstalled('0.1.0')
     const replacement = join(root, `staged-signal-many-${++installCounter}`)
     await mkdir(join(replacement, 'dist'), { recursive: true })
@@ -988,6 +990,8 @@ describe('ocbox update', () => {
       },
       (signal) => delivered.push(signal),
     )
+    expect(delivered).toEqual([])
+    deliverDeferredSignal()
     expect(delivered).toEqual(['SIGTERM'])
     expect(JSON.parse(await readFile(join(packageRoot, 'package.json'), 'utf8')).version).toBe(
       '0.2.0',
@@ -1049,6 +1053,46 @@ describe('ocbox update', () => {
     expect(error).toBeInstanceOf(Error)
     // The last copy is still there, untouched by the pre-move cleanup.
     expect(JSON.parse(await readFile(join(backup, 'package.json'), 'utf8')).version).toBe('0.0.9')
+  })
+
+  it('removes the temporary prefix before a deferred signal is delivered', async () => {
+    // The swap is nested inside `installReleaseTarball`, whose `finally`
+    // deletes the temporary prefix. A signal deferred by the swap must not fire
+    // until that cleanup is done, or a killed update leaves the prefix behind.
+    const { packageRoot, prefix } = await makeInstalled('0.1.0')
+    const delivered: NodeJS.Signals[] = []
+    let leftoversAtDelivery: string[] | undefined
+    await installReleaseTarball(
+      join(release, tarballName),
+      { packageRoot, prefix },
+      '0.2.0',
+      unixEnvironment(),
+      {
+        renamePackage: async (from, to) => {
+          if (from === packageRoot) process.emit('SIGINT', 'SIGINT')
+          await rename(from, to)
+        },
+        deliverSignal: (signal) => {
+          // Synchronous on purpose: this reads the directory exactly when the
+          // signal would have ended the process.
+          leftoversAtDelivery = readdirSync(prefix).filter((name) =>
+            name.startsWith('.ocbox-update-'),
+          )
+          delivered.push(signal)
+        },
+      },
+    )
+
+    // The install resolved and the signal is queued, not delivered, so the
+    // temporary prefix could be cleaned up first.
+    expect(delivered).toEqual([])
+    expect(JSON.parse(await readFile(join(packageRoot, 'package.json'), 'utf8')).version).toBe(
+      '0.2.0',
+    )
+    deliverDeferredSignal()
+    expect(delivered).toEqual(['SIGINT'])
+    // At the moment the signal was delivered, the prefix was gone.
+    expect(leftoversAtDelivery).toEqual([])
   })
 
   it('reports the lone backup and its restore line at startup of ocbox update', async () => {
@@ -1409,19 +1453,21 @@ describe('ocbox update command', () => {
       fakeRunningPackage.install = undefined
     }
 
-    // The structured stream carries the backup path and the exact restore
-    // command, in a typed envelope, not only the human stderr line.
-    const envelopes = parseEnvelopes(stdoutText())
-    const restore = envelopes.find((envelope) => envelope['name'] === 'update.backup')
-    expect(restore).toBeDefined()
-    const data = restore?.['data'] as Record<string, unknown>
-    expect(data['backupPath']).toBe(backup)
-    expect(data['targetPath']).toBe(packageRoot)
-    expect(data['restoreCommand']).toBe(restoreCommand(backup, packageRoot))
-    expect(data['reason']).toBe('failed')
-    // The error travels as the shared envelope on stderr (the writer's
-    // structured channel), and the human restore line is not printed there.
-    expect(stderrText()).toContain('"kind": "error"')
+    // The error envelope on stderr carries the backup path and the exact
+    // restore command, not only the human stderr line. It is the one document
+    // this run writes: no second envelope on stdout.
+    const errorEnvelope = JSON.parse(stderrText()) as Record<string, unknown>
+    expect(errorEnvelope['kind']).toBe('error')
+    const data = errorEnvelope['data'] as Record<string, unknown>
+    const restores = data['restore'] as Record<string, unknown>[]
+    expect(restores).toHaveLength(1)
+    expect(restores[0]?.['backupPath']).toBe(backup)
+    expect(restores[0]?.['targetPath']).toBe(packageRoot)
+    expect(restores[0]?.['restoreCommand']).toBe(restoreCommand(backup, packageRoot))
+    expect(restores[0]?.['reason']).toBe('failed')
+    // `--json` is one JSON document on stdout in every case, and here the
+    // run writes nothing there at all.
+    expect(stdoutText()).toBe('')
     expect(stderrText()).not.toContain('Next: restore the previous copy with:')
     expect(JSON.parse(await readFile(join(backup, 'package.json'), 'utf8')).version).toBe('0.1.0')
   })
@@ -1436,11 +1482,13 @@ describe('ocbox update command', () => {
     const savedLocalAppData = process.env['LOCALAPPDATA']
     process.env['HOME'] = join(root, `json-home-${++installCounter}`)
     delete process.env['LOCALAPPDATA']
+    let output = ''
     try {
       // `--check` reaches the startup notice and the release check, which is
       // all this case needs; the lone backup is reported before either.
       await Update.run(['--check', '--json'], { root: process.cwd() })
     } finally {
+      output = stdoutText()
       fakeRunningPackage.root = ''
       await rename(backup, packageRoot)
       if (savedHome === undefined) delete process.env['HOME']
@@ -1449,15 +1497,154 @@ describe('ocbox update command', () => {
       else process.env['LOCALAPPDATA'] = savedLocalAppData
     }
 
-    const envelopes = parseEnvelopes(stdoutText())
-    const restore = envelopes.find((envelope) => envelope['name'] === 'update.backup')
-    expect(restore).toBeDefined()
-    const data = restore?.['data'] as Record<string, unknown>
-    expect(data['backupPath']).toBe(backup)
-    expect(data['targetPath']).toBe(packageRoot)
-    expect(data['restoreCommand']).toBe(restoreCommand(backup, packageRoot))
-    expect(data['reason']).toBe('interrupted')
+    // One JSON document on stdout, and the restore facts are a field of its
+    // result envelope — not a second envelope ahead of it.
+    const parsed = JSON.parse(output) as Record<string, unknown>
+    expect(parsed['kind']).toBe('result')
+    const data = parsed['data'] as Record<string, unknown>
+    const restores = data['restore'] as Record<string, unknown>[]
+    expect(restores).toHaveLength(1)
+    expect(restores[0]?.['backupPath']).toBe(backup)
+    expect(restores[0]?.['targetPath']).toBe(packageRoot)
+    expect(restores[0]?.['restoreCommand']).toBe(restoreCommand(backup, packageRoot))
+    expect(restores[0]?.['reason']).toBe('interrupted')
+    expect(parseEnvelopes(output)).toHaveLength(1)
     expect(stderrText()).not.toContain('An interrupted update left the previous copy')
+  })
+
+  /**
+   * The interrupted-backup setup for the "one document" cases: a killed run
+   * left its backup as the only copy under the install script's prefix
+   * (`$HOME/.ocbox`), while the running copy is a healthy npm-global install
+   * this run can replace. That is exactly the state where the backup report
+   * and the result envelope used to be two separate documents.
+   */
+  async function lonelyBackupBesideAnotherPrefix(): Promise<{
+    packageRoot: string
+    backup: string
+    target: string
+    restoreHome: () => void
+  }> {
+    const { packageRoot, prefix } = await makeInstalled('0.1.0')
+    const home = join(root, `lone-other-home-${++installCounter}`)
+    const target = join(home, '.ocbox', 'lib', 'node_modules', 'opencloudbox')
+    const backup = `${target}.ocbox-old-4242`
+    await mkdir(backup, { recursive: true })
+    await writeFile(join(backup, 'package.json'), JSON.stringify({ version: '0.1.0' }))
+    fakeRunningPackage.root = packageRoot
+    saved['npm_config_prefix'] = process.env['npm_config_prefix']
+    process.env['npm_config_prefix'] = prefix
+    saved['HOME'] = process.env['HOME']
+    process.env['HOME'] = home
+    const savedLocalAppData = process.env['LOCALAPPDATA']
+    delete process.env['LOCALAPPDATA']
+    return {
+      packageRoot,
+      backup,
+      target,
+      restoreHome: () => {
+        if (saved['HOME'] === undefined) delete process.env['HOME']
+        else process.env['HOME'] = saved['HOME']
+        if (savedLocalAppData === undefined) delete process.env['LOCALAPPDATA']
+        else process.env['LOCALAPPDATA'] = savedLocalAppData
+      },
+    }
+  }
+
+  it('keeps --json one document when a lone backup precedes a successful update', async () => {
+    const { packageRoot, backup, target, restoreHome } = await lonelyBackupBesideAnotherPrefix()
+    const newer = join(root, `release-command-lone-${++installCounter}`)
+    await mkdir(newer, { recursive: true })
+    await makeTarball('99.0.3', newer)
+    process.env['OCBOX_RELEASE_BASE'] = newer
+    let output = ''
+    try {
+      await Update.run(['--json'], { root: process.cwd() })
+    } finally {
+      output = stdoutText()
+      fakeRunningPackage.root = ''
+      restoreHome()
+    }
+
+    expect(process.exitCode ?? 0).toBe(0)
+    // `JSON.parse` throws on two concatenated documents, so this is the
+    // one-document guarantee itself, not a count of envelopes.
+    const parsed = JSON.parse(output) as Record<string, unknown>
+    expect(parsed['kind']).toBe('result')
+    expect(parsed['name']).toBe('update.installed')
+    const data = parsed['data'] as Record<string, unknown>
+    expect(data['updated']).toBe(true)
+    const restores = data['restore'] as Record<string, unknown>[]
+    expect(restores).toHaveLength(1)
+    expect(restores[0]?.['backupPath']).toBe(backup)
+    expect(restores[0]?.['targetPath']).toBe(target)
+    expect(restores[0]?.['reason']).toBe('interrupted')
+    expect(restores[0]?.['restoreCommand']).toBe(restoreCommand(backup, target))
+    // The healthy running install is gone; the other prefix was never touched.
+    expect(JSON.parse(await readFile(join(packageRoot, 'package.json'), 'utf8')).version).toBe(
+      '99.0.3',
+    )
+  })
+
+  it('keeps the update.backup event line on its own line under --jsonl', async () => {
+    const { packageRoot, backup, target, restoreHome } = await lonelyBackupBesideAnotherPrefix()
+    const newer = join(root, `release-command-jsonl-${++installCounter}`)
+    await mkdir(newer, { recursive: true })
+    await makeTarball('99.0.4', newer)
+    process.env['OCBOX_RELEASE_BASE'] = newer
+    let output = ''
+    try {
+      await Update.run(['--jsonl'], { root: process.cwd() })
+    } finally {
+      output = stdoutText()
+      fakeRunningPackage.root = ''
+      restoreHome()
+    }
+
+    const lines = output
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+    expect(lines.map((envelope) => envelope['name'])).toEqual(['update.backup', 'update.installed'])
+    // The event line keeps its own one-line envelope with the real paths, and
+    // the result envelope carries the currentVersion data only.
+    const event = lines[0]?.['data'] as Record<string, unknown>
+    expect(event['backupPath']).toBe(backup)
+    expect(event['targetPath']).toBe(target)
+    expect(event['reason']).toBe('interrupted')
+    expect(lines[0]?.['kind']).toBe('event')
+    const result = lines[1]?.['data'] as Record<string, unknown> | undefined
+    expect(result?.['updated']).toBe(true)
+    expect(JSON.parse(await readFile(join(packageRoot, 'package.json'), 'utf8')).version).toBe(
+      '99.0.4',
+    )
+  })
+
+  it('reports a lone backup beside an npm-global prefix the running copy cannot resolve', async () => {
+    // The running copy is gone (an interrupted swap), so the only way to find
+    // its backup is the `npm prefix -g` list, not `currentPackageRoot()`.
+    const prefix = join(root, `npm-global-${++installCounter}`)
+    const target = join(prefix, 'lib', 'node_modules', 'opencloudbox')
+    const backup = `${target}.ocbox-old-4242`
+    await mkdir(backup, { recursive: true })
+    await writeFile(join(backup, 'package.json'), JSON.stringify({ version: '0.1.0' }))
+    fakeRunningPackage.root = ''
+    saved['npm_config_prefix'] = process.env['npm_config_prefix']
+    process.env['npm_config_prefix'] = prefix
+    const savedHome = process.env['HOME']
+    process.env['HOME'] = join(root, `lone-home-${++installCounter}`)
+    delete process.env['LOCALAPPDATA']
+    let stderr = ''
+    try {
+      await Update.run(['--check'], { root: process.cwd() })
+    } finally {
+      stderr = stderrText()
+      if (savedHome === undefined) delete process.env['HOME']
+      else process.env['HOME'] = savedHome
+    }
+
+    expect(stderr).toContain(`An interrupted update left the previous copy at ${backup}`)
+    expect(stderr).toContain(`Restore it with: ${restoreCommand(backup, target)}`)
   })
 
   it('exits non-zero on a checksum mismatch and names the refusal', async () => {

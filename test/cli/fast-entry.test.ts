@@ -69,6 +69,28 @@ function memoryStream(): { isTTY: boolean; text(): string; write(chunk: string):
   }
 }
 
+/**
+ * An environment whose home and XDG roots all point inside `home`. The
+ * credential directory is XDG-based on Linux and derived from the home
+ * directory on macOS and Windows; the path resolver reads the home from the
+ * environment it is given, so this points every platform at a temp directory
+ * instead of the runner's real profile.
+ */
+function isolatedEnvironment(home: string): NodeJS.ProcessEnv {
+  return {
+    ...process.env,
+    HOME: home,
+    USERPROFILE: home,
+    // Unset so a runner-set APPDATA/LOCALAPPDATA cannot point Windows back
+    // at the real profile; the fallback then uses the isolated home.
+    APPDATA: undefined,
+    LOCALAPPDATA: undefined,
+    XDG_CONFIG_HOME: join(home, '.config'),
+    XDG_STATE_HOME: join(home, '.local', 'state'),
+    XDG_CACHE_HOME: join(home, '.cache'),
+  }
+}
+
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), 'ocbox-fast-entry-'))
   roots.push(root)
@@ -282,37 +304,34 @@ describe('fast auth status rendering', () => {
     expect(stdout.text()).toBe('')
   })
 
-  // Only Linux puts the credential directory under XDG_STATE_HOME; on macOS and Windows it is
-  // derived from the real home directory, which the test cannot isolate on a shared runner.
-  it.skipIf(process.platform !== 'linux')(
-    'does not call the network on the local path, with or without a stored expiry',
-    async () => {
-      const stateDirectory = join(root, 'no-network-state')
-      await mkdir(stateDirectory, { recursive: true })
-      // The fast path chooses the not-logged-in answer from disk; a fetch would be
-      // both wrong (no server is named) and slow. Count any attempt to make one.
-      const originalFetch = globalThis.fetch
-      let fetches = 0
-      globalThis.fetch = (() => {
-        fetches += 1
-        throw new TypeError('the fast auth status path must not call the network')
-      }) as typeof fetch
-      try {
-        const stdout = memoryStream()
-        const code = runFastAuthStatus(['auth', 'status', '--state-dir', stateDirectory], {
-          environment: { ...process.env, XDG_STATE_HOME: join(root, 'xdg') },
-          stderr: memoryStream() as unknown as NodeJS.WriteStream,
-          stdout: stdout as unknown as NodeJS.WriteStream,
-        })
-        expect(fetches).toBe(0)
-        expect(code).toBe(1)
-        // The fast path renders the same lines as the command, sign-in step included.
-        expect(stdout.text()).toBe('Not logged in\nNext: Run `ocbox auth login` to sign in.\n')
-      } finally {
-        globalThis.fetch = originalFetch
-      }
-    },
-  )
+  it('does not call the network on the local path, with or without a stored expiry', async () => {
+    const stateDirectory = join(root, 'no-network-state')
+    const home = join(root, 'home')
+    await mkdir(stateDirectory, { recursive: true })
+    await mkdir(home, { recursive: true })
+    // The fast path chooses the not-logged-in answer from disk; a fetch would be
+    // both wrong (no server is named) and slow. Count any attempt to make one.
+    const originalFetch = globalThis.fetch
+    let fetches = 0
+    globalThis.fetch = (() => {
+      fetches += 1
+      throw new TypeError('the fast auth status path must not call the network')
+    }) as typeof fetch
+    try {
+      const stdout = memoryStream()
+      const code = runFastAuthStatus(['auth', 'status', '--state-dir', stateDirectory], {
+        environment: isolatedEnvironment(home),
+        stderr: memoryStream() as unknown as NodeJS.WriteStream,
+        stdout: stdout as unknown as NodeJS.WriteStream,
+      })
+      expect(fetches).toBe(0)
+      expect(code).toBe(1)
+      // The fast path renders the same lines as the command, sign-in step included.
+      expect(stdout.text()).toBe('Not logged in\nNext: Run `ocbox auth login` to sign in.\n')
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+  })
 
   it('never answers --verify locally: it falls through to the command that may call /v1/me', () => {
     // The server-asking mode is the real command's job; the fast renderer must
@@ -320,23 +339,20 @@ describe('fast auth status rendering', () => {
     expect(parseFastAuthStatusArguments(['auth', 'status', '--verify'])).toBeUndefined()
   })
 
-  // Only Linux puts the credential directory under XDG_STATE_HOME; on macOS and Windows it is
-  // derived from the real home directory, which the test cannot isolate on a shared runner.
-  it.skipIf(process.platform !== 'linux')(
-    'prints Not logged in with the sign-in step when no state exists at all',
-    async () => {
-      const stateDirectory = join(root, 'empty-state')
-      await mkdir(stateDirectory, { recursive: true })
-      const stdout = memoryStream()
-      const code = runFastAuthStatus(['auth', 'status', '--state-dir', stateDirectory], {
-        environment: { ...process.env, XDG_STATE_HOME: join(root, 'xdg') },
-        stderr: memoryStream() as unknown as NodeJS.WriteStream,
-        stdout: stdout as unknown as NodeJS.WriteStream,
-      })
-      // Metadata absent with no credential is the command's own "Not logged in",
-      // and it exits 1 so scripts can branch on it.
-      expect(code).toBe(1)
-      expect(stdout.text()).toBe('Not logged in\nNext: Run `ocbox auth login` to sign in.\n')
-    },
-  )
+  it('prints Not logged in with the sign-in step when no state exists at all', async () => {
+    const stateDirectory = join(root, 'empty-state')
+    const home = join(root, 'home')
+    await mkdir(stateDirectory, { recursive: true })
+    await mkdir(home, { recursive: true })
+    const stdout = memoryStream()
+    const code = runFastAuthStatus(['auth', 'status', '--state-dir', stateDirectory], {
+      environment: isolatedEnvironment(home),
+      stderr: memoryStream() as unknown as NodeJS.WriteStream,
+      stdout: stdout as unknown as NodeJS.WriteStream,
+    })
+    // Metadata absent with no credential is the command's own "Not logged in",
+    // and it exits 1 so scripts can branch on it.
+    expect(code).toBe(1)
+    expect(stdout.text()).toBe('Not logged in\nNext: Run `ocbox auth login` to sign in.\n')
+  })
 })

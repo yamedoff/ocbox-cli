@@ -329,7 +329,11 @@ function windowsNpmArgument(argument: string): string {
  * space (a user name, `C:\Users\Ada Lovelace`, `C:\Program Files`) split
  * into several arguments. Instead this starts `cmd.exe` itself with
  * `windowsVerbatimArguments`, the way `cmd.exe /s /c` expects a single quoted
- * command line, and quotes each argument that needs it.
+ * command line, and quotes each argument that needs it. The one other
+ * `shell: true` in this module is the `npm prefix -g` probe
+ * (`globalPackagePrefixes`), which is safe because it passes a fixed argument
+ * list and no path; this function is the only npm call that receives paths
+ * from outside, and it never uses a shell.
  *
  * The command token stays bare, never quoted: `cmd.exe` sets a batch file's
  * `%~dp0` to the current directory when the batch is invoked with a quoted
@@ -401,17 +405,27 @@ async function verifyInstalledPackage(packageRoot: string, expectedVersion: stri
   }
 }
 
+/** Test seams for the swap inside a full install; production passes none. */
+export interface InstallSeams {
+  readonly renamePackage?: ((from: string, to: string) => Promise<void>) | undefined
+  readonly deliverSignal?: SignalDelivery | undefined
+}
+
 /**
  * Installs the tarball into a staging prefix beside the real one, verifies the
  * new command, then swaps the package directory. The swap is rename-based on
  * every platform: a running binary can be renamed on Windows, and POSIX rename
- * keeps the replacement atomic within the same filesystem.
+ * keeps the replacement atomic within the same filesystem. A signal deferred
+ * during the swap is queued, not delivered: this function's `finally` removes
+ * the temporary prefix first, and `deliverDeferredSignal` hands the signal
+ * back afterwards.
  */
 export async function installReleaseTarball(
   tarball: string,
   layout: InstalledLayout,
   expectedVersion: string,
   environment: NodeJS.ProcessEnv = process.env,
+  seams: InstallSeams = {},
 ): Promise<void> {
   let stagingPrefix: string
   try {
@@ -423,7 +437,12 @@ export async function installReleaseTarball(
     await npmInstall(tarball, stagingPrefix, environment)
     const stagedPackage = await findInstalledPackage(stagingPrefix)
     await verifyInstalledPackage(stagedPackage, expectedVersion)
-    await replaceInstalledPackage(layout.packageRoot, stagedPackage)
+    await replaceInstalledPackage(
+      layout.packageRoot,
+      stagedPackage,
+      seams.renamePackage ?? rename,
+      seams.deliverSignal ?? deliverSignalToProcess,
+    )
   } catch (error) {
     // The double-failure error is passed through whole: it carries the backup
     // path and the restore command the user cannot recover without.
@@ -522,9 +541,39 @@ const deliverSignalToProcess: SignalDelivery = (signal) => {
 }
 
 /**
+ * The first signal that arrived during a swap, held here rather than delivered
+ * from the swap's `finally`: dying there would lose the result line and leave
+ * the temporary prefix behind. The caller flushes it with
+ * `deliverDeferredSignal` once its output is written and its cleanup done.
+ */
+let pendingSignalDelivery: (() => void) | undefined
+
+/**
+ * Re-delivers the first SIGINT/SIGTERM that arrived during a swap. Call this
+ * after the result has been printed and the temporary prefix removed, as
+ * `ocbox update` does; the process then stops the way the signal asked. Safe
+ * to call when nothing is pending, and best effort: the swap itself already
+ * finished.
+ */
+export function deliverDeferredSignal(): void {
+  const deliver = pendingSignalDelivery
+  pendingSignalDelivery = undefined
+  if (deliver === undefined) return
+  try {
+    deliver()
+  } catch {
+    /* Re-delivery is best effort; the swap itself already finished. */
+  }
+}
+
+/**
  * Keeps SIGINT/SIGTERM from interrupting a swap half-done: the handlers are
  * installed for the duration of the two renames, and a signal that arrives
- * while they are queued lets them finish before it is re-delivered. A process
+ * while they are queued lets them finish. It is not re-delivered here: the
+ * swap runs inside `installReleaseTarball`, whose temporary-prefix cleanup and
+ * the command's result line both still have to happen, and re-raising would
+ * end the process before either. The signal is queued instead
+ * (`deliverDeferredSignal` hands it back once the caller is done). A process
  * that exits mid-swap is what leaves a lone backup beside a missing target.
  */
 async function withSignalsDeferred<T>(
@@ -547,11 +596,8 @@ async function withSignalsDeferred<T>(
     // take the restore line to the grave with it. The error travels to the
     // command, which prints the line before the process ends.
     if (signal !== undefined && !restorePending()) {
-      try {
-        deliver(signal)
-      } catch {
-        /* Re-delivery is best effort; the swap itself already finished. */
-      }
+      const delivered = signal
+      pendingSignalDelivery = () => deliver(delivered)
     }
   }
 }

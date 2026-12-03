@@ -21,6 +21,7 @@ import {
   UtcTimestampSchema,
 } from '../contracts.js'
 import { OcboxError } from '../errors/index.js'
+import { isLocalOcboxError } from '../errors/local-error.js'
 import { INVALID_SESSION_ID_MESSAGE } from '../errors/messages.js'
 import type { ExecutionTarget } from '../execution/service.js'
 import { FakeSandboxProvider } from '../providers/fake/provider.js'
@@ -29,13 +30,19 @@ import { isHostedCreateRefusal } from '../providers/ocbox/requested-spec.js'
 import type { ProviderRegistry } from '../providers/registry.js'
 import { AtomicStoreCancelledError, AtomicStoreConflictError } from './atomic-json-store.js'
 import { type CancellationResult, executionError } from './cancellation.js'
-import type { LifecycleProjectState } from './schema.js'
+import type { LifecycleProjectState, PendingCreateBody } from './schema.js'
 import type { LifecycleStore } from './store.js'
 
 type LifecycleAction = Extract<
   OperationAction,
   'create' | 'start' | 'resume' | 'pause' | 'stop' | 'destroy'
 >
+
+/** A create intent that can no longer be resumed, and what it saw. */
+interface CreateIntentExhaustion {
+  readonly resumes: number
+  readonly hostedSessionId?: string
+}
 
 export interface SessionView {
   readonly selected: boolean
@@ -258,6 +265,7 @@ export class LifecycleService {
             completedAt: now,
           })
           delete next.pendingCreateSpecs[existing.id]
+          delete next.pendingCreateBodies[existing.id]
         }
       }
       next.sessions[sessionId] = SessionSchema.parse({
@@ -569,6 +577,13 @@ export class LifecycleService {
       updatedAt: now,
     })
     const spec = toSandboxSpec(this.#config)
+    // Refuse the spec before an intent is saved, so a local rule about this
+    // config never leaves a reserved key behind. Only a hosted provider with
+    // stored request settings can be refused here; the fake has no rule.
+    if (this.#config.provider.name === 'ocbox') {
+      const provider = this.#provider(requestId)
+      if (provider instanceof OcboxSandboxProvider) provider.hostedCreateRequestBody(spec)
+    }
     let reserved = false
     await this.#update((current) => {
       if (!forceNew && current.activeSessionId !== null) return current
@@ -591,6 +606,8 @@ export class LifecycleService {
     let operation: Operation | undefined
     let attempt = 0
     let specification: ReturnType<typeof toSandboxSpec> | undefined
+    let stored: PendingCreateBody | undefined
+    let exhausted: CreateIntentExhaustion | undefined
     await this.#update((current) => {
       const next = copyState(current)
       const latest = next.sessions[session.id]
@@ -604,8 +621,43 @@ export class LifecycleService {
       // The first attempt was reserved when the Operation was persisted.
       if (next.operationAttempts[operation.id] === 1) attempt = 1
       next.operationAttempts[operation.id] = attempt
+      // A hosted create whose first answer was lost is resumed by replaying
+      // the exact body first sent under the persisted key, never by rebuilding
+      // the request from today's config. The fake provider keeps no hosted
+      // body, so nothing is stored for it. `sends` is this counter's own: the
+      // Operation's `attempt` stays 1 on the first resume by design, while a
+      // send past the first is what makes the next one a replay.
+      if (this.#config.provider.name === 'ocbox') {
+        const provider = this.#provider(operation.requestId)
+        if (provider instanceof OcboxSandboxProvider) {
+          const previous = next.pendingCreateBodies[operation.id]
+          const reachedCeiling = this.#createAttemptsExhausted(previous)
+          if (reachedCeiling !== undefined) {
+            // The intent has had its bounded chances and every one was
+            // unanswered. Clear it here, under the same lock, so the next
+            // `start` is a fresh create under a fresh key, and give the
+            // caller nothing to replay.
+            exhausted = reachedCeiling
+            delete next.pendingCreateBodies[operation.id]
+            delete next.pendingCreateSpecs[operation.id]
+            delete next.operations[operation.id]
+            delete next.operationAttempts[operation.id]
+            delete next.sessions[session.id]
+            if (next.activeSessionId === session.id) next.activeSessionId = null
+            return next
+          }
+          next.pendingCreateBodies[operation.id] = {
+            ...previous,
+            body: previous?.body ?? provider.hostedCreateRequestBody(specification),
+            sends: (previous?.sends ?? 0) + 1,
+            ...(previous?.firstSentAt === undefined ? { firstSentAt: this.#timestamp() } : {}),
+          }
+          stored = next.pendingCreateBodies[operation.id]
+        }
+      }
       return next
     })
+    if (exhausted !== undefined) throw this.#createExhausted(exhausted)
     if (operation === undefined || specification === undefined) return this.#view(session.id)
     const provider = this.#provider(operation.requestId)
     const context: OperationContext = {
@@ -615,24 +667,99 @@ export class LifecycleService {
       idempotencyKey: operation.idempotencyKey,
       attempt,
     }
+    const sends = stored?.sends ?? 0
+    const replay =
+      stored === undefined
+        ? undefined
+        : {
+            body: stored.body,
+            attempt: stored.sends,
+            resumeCeiling: LifecycleService.CREATE_RESUME_CEILING,
+          }
+    const reserved = operation
     try {
       const result = await this.#abortable(
-        provider.create(context, {
-          projectId: this.#projectId,
-          sessionId: session.id,
-          specification,
-          adoption: {
-            strategy: 'metadata_search_then_adopt',
-            metadata: { sessionId: session.id, operationId: operation.id },
+        provider.create(
+          context,
+          {
+            projectId: this.#projectId,
+            sessionId: session.id,
+            specification,
+            adoption: {
+              strategy: 'metadata_search_then_adopt',
+              metadata: { sessionId: session.id, operationId: reserved.id },
+            },
           },
-        }),
-        operation.requestId,
+          replay,
+        ),
+        reserved.requestId,
       )
       return this.#complete(session.id, result.operation, result.sandbox, 'active')
     } catch (error) {
-      await this.#recordFailure(session.id, operation, error)
+      // `replayed` describes the send that just ran: a send past the first
+      // under this key carries the first send's stored bytes, so a definite
+      // refusal to it is the key's own answer. A first send (or a provider
+      // with no stored body) cannot make that claim.
+      await this.#recordFailure(session.id, reserved, error, sends > 1)
       throw error
     }
+  }
+
+  /**
+   * How many unanswered sends one intent gets before the CLI stops resuming
+   * it. Every resume after a 5xx or a lost answer spends one; a refusal or a
+   * success ends the intent and is not counted here. A pending create names
+   * this ceiling so the user can see how close it is.
+   */
+  static readonly CREATE_RESUME_CEILING = 5
+  /** Age after which an intent that keeps losing its answer is no longer resumed. */
+  static readonly CREATE_INTENT_TTL_MILLISECONDS = 24 * 60 * 60 * 1_000
+
+  /**
+   * The count past which a create intent is no longer resumable, or undefined
+   * while it still is. A create that every attempt answers with a 5xx (or
+   * never answers) would otherwise be replayed forever under one key; a fresh
+   * create is what a user needs then. An intent that saw a hosted Session id
+   * still names it in the message the caller raises.
+   */
+  #createAttemptsExhausted(
+    pending: PendingCreateBody | undefined,
+  ): CreateIntentExhaustion | undefined {
+    if (pending === undefined) return undefined
+    const resumes = pending.resumes ?? 0
+    const firstSentAt = pending.firstSentAt === undefined ? NaN : Date.parse(pending.firstSentAt)
+    const age = this.#now().getTime() - firstSentAt
+    const expired =
+      Number.isFinite(firstSentAt) && age >= LifecycleService.CREATE_INTENT_TTL_MILLISECONDS
+    if (resumes < LifecycleService.CREATE_RESUME_CEILING && !expired) return undefined
+    return {
+      resumes,
+      ...(pending.hostedSessionId === undefined
+        ? {}
+        : { hostedSessionId: pending.hostedSessionId }),
+    }
+  }
+
+  #createExhausted(exhausted: CreateIntentExhaustion): OcboxError {
+    const box =
+      exhausted.hostedSessionId === undefined
+        ? 'No hosted box was reported for this create.'
+        : `The last answer named the hosted box ${exhausted.hostedSessionId}.`
+    return new OcboxError({
+      code: 'PROVIDER_UNAVAILABLE',
+      message:
+        `The hosted service did not answer the last ${exhausted.resumes} create ` +
+        `attempts, so this create is no longer retried under the same key. ${box} ` +
+        'Run `ocbox start --new` to create a new box; check `ocbox ls` for a box this ' +
+        'create may have made and adopt one with `ocbox use ses_...`.',
+      requestId: RequestIdSchema.parse(this.#createId()),
+      details: {
+        nextStep: 'ocbox start --new',
+        ...(exhausted.hostedSessionId === undefined
+          ? {}
+          : { session: exhausted.hostedSessionId.slice(0, 32) }),
+      },
+    })
   }
 
   async #refreshActive(session: Session): Promise<SessionView> {
@@ -720,6 +847,7 @@ export class LifecycleService {
             completedAt,
           })
           delete next.pendingCreateSpecs[existing.id]
+          delete next.pendingCreateBodies[existing.id]
         }
       }
 
@@ -801,7 +929,8 @@ export class LifecycleService {
               : 'active'
       return this.#complete(sessionId, result.operation, result.sandbox, target)
     } catch (error) {
-      await this.#recordFailure(sessionId, operation, error)
+      // Only a create replays a stored body; the other mutations never do.
+      await this.#recordFailure(sessionId, operation, error, false)
       throw error
     }
   }
@@ -868,6 +997,7 @@ export class LifecycleService {
       next.sandboxes[sandbox.id] = sandbox
       next.operations[operation.id] = operation
       delete next.pendingCreateSpecs[operation.id]
+      delete next.pendingCreateBodies[operation.id]
       next.sessions[sessionId] = SessionSchema.parse({
         ...session,
         state: target,
@@ -883,11 +1013,53 @@ export class LifecycleService {
     return this.#view(sessionId)
   }
 
-  async #recordFailure(sessionId: Session['id'], operation: Operation, error: unknown) {
-    const ambiguous =
-      error instanceof OcboxError &&
-      ['PROVIDER_TIMEOUT', 'OPERATION_TIMEOUT', 'OPERATION_CANCELLED'].includes(error.code)
-    if (ambiguous) return
+  /**
+   * Outcome classes that do not prove what the server did. A timeout, a
+   * cancellation, a network failure and a 5xx may all arrive after the hosted
+   * create was journaled, so the local create is left resumable and the next
+   * `start` replays the same key and body. A create that lost its answer must
+   * never mint a second key: a new key is a second box.
+   */
+  #ambiguousOutcome(operation: Operation, error: unknown): boolean {
+    if (!(error instanceof OcboxError)) return false
+    if (['PROVIDER_TIMEOUT', 'OPERATION_TIMEOUT', 'OPERATION_CANCELLED'].includes(error.code))
+      return true
+    // A create whose box exists but has not finished starting is pending, not
+    // failed: the same key and body resume it, so the Session stays `creating`.
+    if (
+      operation.action === 'create' &&
+      error.code === 'SANDBOX_NOT_READY' &&
+      error.providerCode === 'CREATE_PENDING'
+    )
+      return true
+    // A create that a network failure or a 5xx cut off is resumable; the same
+    // key replays it. The other mutations keep their existing classification.
+    return (
+      operation.action === 'create' &&
+      (error.code === 'PROVIDER_UNAVAILABLE' || error.code === 'INTERNAL')
+    )
+  }
+
+  /**
+   * `replayed` describes the send that just failed: true only when it was a
+   * replay of the persisted key and body. Only such a send's definite refusal
+   * can prove the key made no box; a first send (or a provider with no stored
+   * body) still needs the older spec evidence, and a locally raised error
+   * never proves anything about the service.
+   */
+  async #recordFailure(
+    sessionId: Session['id'],
+    operation: Operation,
+    error: unknown,
+    replayed: boolean,
+  ) {
+    if (this.#ambiguousOutcome(operation, error)) {
+      // A create sent under a key that lost its answer keeps counting toward
+      // the resume ceiling, so a service that never answers cannot be retried
+      // forever.
+      await this.#spendCreateResume(operation)
+      return
+    }
     const completedAt = this.#timestamp()
     // A hosted create refusal used to delete the local Session whenever no
     // mapping existed. A lost response followed by a refusal (say
@@ -895,25 +1067,35 @@ export class LifecycleService {
     // mapped; the box then vanished from `ocbox ls`. Only the server can prove
     // there is none, so ask it before the delete and keep the Session in
     // state error when it has the box or the check itself failed.
-    let discard = false
-    if (
+    //
+    // When the call that just failed was itself a replay of the stored key and
+    // body, its definite refusal is that proof: the hosted create answers a
+    // journal hit with the first send's Session, so a same-key replay that is
+    // refused means the key has no box. Only a refusal that also matches the
+    // admission's re-decidable set could be a fresh verdict, and the replay
+    // carries the key the first send spent, so a box made by that key would
+    // be answered, not re-decided.
+    //
+    // A local error (the CLI refused the spec itself, before any send) is
+    // never a server answer, so it can never take part in this proof.
+    const discard =
       operation.action === 'create' &&
+      !isLocalOcboxError(error) &&
       isHostedCreateRefusal(error) &&
-      (await this.#createLeftNothingBehind(sessionId))
-    ) {
-      discard = true
-    }
+      (replayed || (await this.#createLeftNothingBehind(sessionId)))
     await this.#update((current) => {
       const next = copyState(current)
       const session = next.sessions[sessionId]
       if (session?.currentOperationId !== operation.id) return next
       if (discard && session.bindings.length === 0) {
-        // The server proved the refusal created no hosted resource. Remove the
-        // intent instead of leaving a selected error Session to clean up.
+        // The key proved the refusal created no hosted resource. Remove the
+        // intent instead of leaving a selected error Session to clean up; the
+        // pending body goes with the Operation that owned it.
         delete next.sessions[sessionId]
         delete next.operations[operation.id]
         delete next.operationAttempts[operation.id]
         delete next.pendingCreateSpecs[operation.id]
+        delete next.pendingCreateBodies[operation.id]
         if (next.activeSessionId === sessionId) next.activeSessionId = null
         return next
       }
@@ -933,10 +1115,54 @@ export class LifecycleService {
   }
 
   /**
-   * True only when the server proves a refused create left no Session behind:
-   * the fake provider keeps its own ledger, and a hosted refusal must answer
-   * that no unmapped Session holds the requested spec. Anything else (no hosted
-   * provider configured, an unreadable or failed answer) keeps local state.
+   * Records that a resume sent under this create's key ended without a
+   * definite answer, so the next resume counts toward the ceiling. A provider
+   * that stores no body (the fake provider) has no entry and nothing to count.
+   */
+  async #spendCreateResume(operation: Operation): Promise<void> {
+    if (operation.action !== 'create') return
+    // An earlier attempt may have persisted a mapping before it lost its
+    // answer; that hosted Session is the box the user could still own, so the
+    // exhausted message can name it.
+    const provider = this.#provider(operation.requestId)
+    const hostedSessionId =
+      provider instanceof OcboxSandboxProvider
+        ? await provider.hostedSessionIdForLocalSession(operation.sessionId).catch(() => undefined)
+        : undefined
+    await this.#update((current) => {
+      const pending = current.pendingCreateBodies[operation.id]
+      if (pending === undefined) return current
+      const next = copyState(current)
+      next.pendingCreateBodies[operation.id] = {
+        ...pending,
+        resumes: (pending.resumes ?? 0) + 1,
+        ...(hostedSessionId === undefined || pending.hostedSessionId !== undefined
+          ? {}
+          : { hostedSessionId }),
+      }
+      return next
+    }).catch(() => undefined)
+  }
+
+  /**
+   * True only when the server proves a refused create left no Session behind.
+   *
+   * The primary recovery for a create whose answer was lost is a replay of the
+   * create's own Idempotency-Key with its stored body, and it runs on the
+   * resume path (`#continueCreate`) where a 202 is adopted like a fresh create.
+   * This check answers the different question a definite refusal raises: given
+   * that the server just refused, does a box the login never mapped already
+   * exist? A replay here could birth a new box on a re-decided denial
+   * (`user_active_limit` and its siblings are decided again for the same key),
+   * so the refusal path does not POST. It keeps the older spec match, which
+   * never creates anything: no unmapped Session holding the requested spec
+   * proves absence, a match or a failed check keeps the local Session.
+   *
+   * An Operation written before this CLI stored the create body has no replay
+   * to make either, so the same spec match answers for it. The fake provider
+   * creates nothing remotely, so a refusal there is a local decision with no
+   * server to ask. Any other provider cannot prove absence. Both keep the
+   * Session.
    */
   async #createLeftNothingBehind(sessionId: Session['id']): Promise<boolean> {
     const state = await this.#store.load()
@@ -951,9 +1177,6 @@ export class LifecycleService {
     const requestId = RequestIdSchema.parse(this.#createId())
     const provider = this.#provider(requestId)
     if (!(provider instanceof OcboxSandboxProvider)) {
-      // The fake provider creates nothing remotely, so a refusal there is a
-      // local decision with no server to ask. A configure-once hosted provider
-      // that reports another class cannot prove absence; keep the Session.
       return provider instanceof FakeSandboxProvider
     }
     return (await this.#abortable(provider.hostedCreateEvidence(), requestId)) === 'none'

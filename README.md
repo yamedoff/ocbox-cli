@@ -220,6 +220,20 @@ Next: ocbox sync push
 `start` creates a box for the project, or resumes the selected one. The `Next:`
 line points at the source push the new box is waiting for.
 
+If a create's answer is lost — a timeout, a dropped connection, a 5xx, or the
+process being killed — the box may exist on the server while this machine has
+no record of it. The next `ocbox start` finds it by re-sending the create with
+the **same** `Idempotency-Key` and the exact request body first sent, which the
+CLI stored before that first send; the server answers with the original box
+instead of making a second one. The key and body survive config or flag changes
+between the two commands. If the stored body ever diverges from the one the
+server recorded, the replay is refused with a conflict naming the box you may
+already have (`ocbox use ses_...`), and no new box is made. A box is only ever
+found this way, never by matching specs. If the box is still starting, `ocbox
+start` says it is pending and the next run resumes the same create. A create
+the service never answers is retried a bounded number of times, then cleared
+with a message naming the box (if one was seen) and how to start fresh.
+
 ### 5. Push the source
 
 ```sh
@@ -269,6 +283,17 @@ that lost the live stream still sees the run's output. A pending or running
 execution is refused with its state; use `ocbox execution get <id>` for the
 execution record.
 
+`ocbox execution events <id>` reads the retained event stream (started, stdout,
+stderr, then completed, failed or cancelled) while the command still runs.
+
+```sh
+ocbox execution events exe_9d6b3eb74aae3741801b93a37e4ff2 --after-sequence 0
+```
+
+The sequence cursor works like the hosted MCP `execution_events` read: each
+call returns events after the last sequence already read, so a long command can
+be tailed with `--after-sequence`.
+
 ### 8. Stop the box
 
 ```sh
@@ -303,6 +328,11 @@ ocbox sync push
 ocbox exec -- cat a.txt
 ocbox sync push --exclude 'fixtures/**' --exclude large.bin
 ```
+
+For a small explicit change, `ocbox sync push --files <path>…` sends only the
+listed files in one call (at most 200 files and 2 MiB decoded), the same
+request as the hosted MCP `source_push_files` tool; the server applies exactly
+that tree, so files an earlier push wrote and this list leaves out are removed.
 
 Hosted push uses the selected sandbox's persisted session mapping and the
 content-addressed v2 sync API, with the v3 fast apply when the server supports
@@ -361,6 +391,88 @@ otherwise they generate a new UUID per invocation. Environment update accepts
 `--name`, `--selected true`, or `--selected false` and requires at least one.
 
 Use `--state-dir` consistently with login if you override the auth state root.
+
+## Privacy and telemetry
+
+This CLI sends no telemetry. It has no analytics, crash reporting, usage
+events, tracing export, or experience-improvement program, and it does not
+invent request identifiers: every request carries only the fields the API needs
+to serve it. The default build makes no network request that the command you
+typed does not need, other than the version check described below.
+
+In one sentence: `DO_NOT_TRACK=1` stops the warm-session daemon and the
+background version check on purely local commands, but it does not stop the
+version check that rides along with a command that talks to the service, and it
+does not stop an explicit `ocbox update --check`.
+
+The only requests the CLI can make are:
+
+| What | Where | When |
+| --- | --- | --- |
+| The commands you run | The hosted API you are signed in to, and its OAuth endpoints for login, refresh, and logout | While the command runs |
+| Login browser page | The authorization page of the API you are signing in to | Only for `ocbox auth login`, until you approve |
+| Version gate | `GET /v1/meta` on that same API | At most once every five minutes; it carries only the client version and never a credential |
+| Release check | The public GitHub release page and the GitHub API; for a real `ocbox update` (not `--check`), the npm registry as well, with npm's audit, fund and update-notifier checks disabled | Only for `ocbox update` and `ocbox update --check` |
+| Warm-session daemon | A local socket; the daemon itself reads the hosted Session from the same API | Started by `ocbox exec`, exits after ten idle minutes |
+
+There is no background update check: the CLI only asks about releases when you
+run `ocbox update`.
+
+### Turning background work off
+
+Set either variable, or both:
+
+```sh
+export DO_NOT_TRACK=1          # the cross-tool convention
+export OCBOX_TELEMETRY=0       # the CLI-specific spelling
+```
+
+You can also set it per project in `opencloudbox.toml`:
+
+```toml
+[privacy]
+background = false
+```
+
+This project-file switch governs the warm-session daemon only. It starts no
+daemon in that project, and it does not change the version gate; only the two
+environment variables do that. It does not stop a daemon that is already
+running, either: set one of the environment variables when you want that. It is
+also the lowest layer of the precedence list below, so an environment variable
+that says `1` keeps the daemon on despite it.
+
+With either environment variable on, the CLI starts no warm-session daemon. Any
+invocation that loads the CLI proper (that is, everything except `ocbox
+--version`, `ocbox --help`, a bare `ocbox`, and `ocbox auth status`, which
+answer from local files without loading it) also stops a daemon left by an
+earlier command, as long as it can resolve the same API, project, and state
+directory that daemon was started with. Those variables also skip the version
+gate for commands that are purely local (such as `ocbox sync diff`), so those
+invocations reach the network only for the work you asked for.
+
+The switch never turns off the command you ran. `DO_NOT_TRACK` and
+`OCBOX_TELEMETRY` describe background work, not the API call a command exists
+to make: `ocbox status` still reads your Session, and `ocbox update --check`
+still asks about releases because you asked it to. The version gate stays on
+the commands that talk to the service anyway, since it is the check that tells
+you when this CLI is too old to talk to your API.
+
+Precedence, highest first. Both variables take the same set of values, `0`,
+`false`, `off`, or `no`, or anything else, but an opt-out variable reads a
+value differently from a telemetry switch:
+
+1. `DO_NOT_TRACK` — off for any non-empty value other than `0`, `false`, `off`,
+   or `no`. That is the standard's convention: the variable only ever opts out.
+2. `OCBOX_TELEMETRY` — off when it is `0`, `false`, `off`, or `no`; any other
+   non-empty value keeps background work on.
+3. `[privacy] background = false` in `opencloudbox.toml` (the warm daemon only).
+4. Otherwise, background work is on.
+
+The first layer that gives an answer decides. A `DO_NOT_TRACK=0` is not an
+answer — it is the documented way to leave the standard variable at its
+default — so `OCBOX_TELEMETRY=0` still turns background work off when it is
+set, and `OCBOX_TELEMETRY=1` keeps the daemon on even under a project file
+that says `background = false`.
 
 ## Toolchain
 

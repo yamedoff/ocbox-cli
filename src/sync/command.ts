@@ -13,7 +13,7 @@ import { OcboxError } from '../errors/index.js'
 import { type LifecycleService, LifecycleStore, type SessionView } from '../lifecycle/index.js'
 import { createOcboxProvider } from '../providers/ocbox/factory.js'
 import { type IgnoreRule, InvalidIgnoreRuleError } from './exclusions.js'
-import { cliRules } from './ignore-rules.js'
+import { cliRules, type LoadedIgnoreRules, loadIgnoreRuleGroups } from './ignore-rules.js'
 import type { SyncContext } from './service.js'
 
 export interface SyncCommandFlags extends RuntimeFlags {
@@ -154,6 +154,89 @@ export async function confirmSyncDeletion(): Promise<boolean> {
   const prompt = createInterface({ input: process.stdin, output: process.stderr })
   try {
     const answer = await prompt.question('Apply destructive sync deletions? [y/N] ')
+    return answer.trim().toLowerCase() === 'y'
+  } finally {
+    prompt.close()
+  }
+}
+
+/**
+ * The source-side rules the one-call push applies to the listed paths: the
+ * built-in exclusions plus `.gitignore` and `.opencloudboxignore`, exactly as
+ * the workspace push loads them. The one-call push takes no `--exclude` or
+ * `--include` of its own, so only the files on disk contribute user rules.
+ */
+export async function loadPushFileRules(root: string): Promise<LoadedIgnoreRules> {
+  try {
+    return await loadIgnoreRuleGroups(root, [])
+  } catch (error) {
+    if (error instanceof InvalidIgnoreRuleError) {
+      throw new OcboxError({
+        code: 'CONFIG_INVALID',
+        message: 'A source ignore file contains an invalid rule',
+        requestId: RequestIdSchema.parse(randomUUID()),
+        details: { line: error.line },
+      })
+    }
+    throw new OcboxError({
+      code: 'CONFIG_INVALID',
+      message: 'Source ignore files could not be read',
+      requestId: RequestIdSchema.parse(randomUUID()),
+    })
+  }
+}
+
+/**
+ * The notice the one-call push shows before it replaces the box tree, and the
+ * confirmation that gates it.
+ *
+ * The server applies the listed files as the whole project tree, so a file an
+ * earlier push wrote and this list omits is removed from the box. The user
+ * sees that before the push and confirms it: `--yes` acknowledges it, a
+ * terminal answers the prompt, and anywhere else the command refuses and names
+ * the flag. The refusal never sends anything.
+ */
+export async function confirmPushFilesReplacesTree(
+  flags: {
+    readonly yes?: boolean | undefined
+    readonly json?: boolean | undefined
+    readonly jsonl?: boolean | undefined
+  },
+  fileCount: number,
+  confirm: () => Promise<boolean> = confirmReplaceBoxTree,
+): Promise<void> {
+  if (flags.yes === true) return
+  // The notice is human guidance on stderr, so the structured envelope on
+  // stdout stays the single machine-readable answer.
+  if (flags.json !== true && flags.jsonl !== true) {
+    process.stderr.write(
+      `Source push replaces the box tree: it sends ${String(fileCount)} file(s), and any file an earlier push wrote that this list leaves out is removed from the box.\n`,
+    )
+  }
+  if (!isInteractiveForFlags(flags)) {
+    throw new OcboxError({
+      code: 'INVALID_STATE',
+      message:
+        'Source push replaces the box tree, so it needs confirmation; rerun with --yes to acknowledge',
+      requestId: RequestIdSchema.parse(randomUUID()),
+      details: { nextStep: 'ocbox sync push --files <path> --yes' },
+    })
+  }
+  if (!(await confirm())) {
+    throw new OcboxError({
+      code: 'INVALID_STATE',
+      message: 'Source push was not confirmed; nothing was sent',
+      requestId: RequestIdSchema.parse(randomUUID()),
+    })
+  }
+}
+
+/** Interactive acknowledgement that the listed files replace the box tree. */
+export async function confirmReplaceBoxTree(): Promise<boolean> {
+  if (!isInteractive()) return false
+  const prompt = createInterface({ input: process.stdin, output: process.stderr })
+  try {
+    const answer = await prompt.question('Replace the box tree with the listed files? [y/N] ')
     return answer.trim().toLowerCase() === 'y'
   } finally {
     prompt.close()

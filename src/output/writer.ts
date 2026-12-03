@@ -30,6 +30,14 @@ export interface OutputWriterOptions {
 
 export interface WriteOutputOptions {
   readonly humanMessage?: string
+  /**
+   * Fields merged into the written envelope's `data` after redaction. Only for
+   * values the command built itself and deliberately keeps verbatim — `ocbox
+   * update` uses it for restore instructions that name host paths; everything
+   * else still passes the redaction pass. The envelope this call returns is
+   * the redacted one without these fields.
+   */
+  readonly verbatimData?: Readonly<Record<string, unknown>> | undefined
 }
 
 function sortedJson(value: JsonValue): JsonValue {
@@ -51,6 +59,12 @@ function stableJson(value: JsonValue, indentation?: number): string {
 function safeHumanMessage(message: string | undefined, fallback: JsonValue): string {
   const redacted = redactForOutput(message ?? fallback)
   return typeof redacted === 'string' ? redacted : stableJson(redacted)
+}
+
+function isJsonRecord(
+  value: JsonValue | undefined,
+): value is { readonly [key: string]: JsonValue } {
+  return value !== null && value !== undefined && typeof value === 'object' && !Array.isArray(value)
 }
 
 /** Stable human/JSON/JSONL output with one centralized recursive redaction pass. */
@@ -78,7 +92,7 @@ export class OutputWriter {
     if (this.#mode === 'human') {
       this.#stdout.write(`${safeHumanMessage(options.humanMessage, envelope.data)}\n`)
     } else {
-      this.#stdout.write(this.#serialize(envelope))
+      this.#stdout.write(this.#serialize(envelope, options.verbatimData))
     }
     return envelope
   }
@@ -93,7 +107,7 @@ export class OutputWriter {
     return envelope
   }
 
-  error(error: unknown, name = 'error'): OutputEnvelope {
+  error(error: unknown, name = 'error', options: WriteOutputOptions = {}): OutputEnvelope {
     const safeError = error instanceof OcboxError ? error.toJSON() : error
     const envelope = this.#envelope('error', name, safeError)
     if (this.#mode === 'human') {
@@ -131,7 +145,7 @@ export class OutputWriter {
       const line = this.#useColor ? `\u001B[31m${rendered}\u001B[0m` : rendered
       this.#stderr.write(`${line}\n`)
     } else {
-      this.#stderr.write(this.#serialize(envelope))
+      this.#stderr.write(this.#serialize(envelope, options.verbatimData))
     }
     return envelope
   }
@@ -155,7 +169,27 @@ export class OutputWriter {
     }
   }
 
-  #serialize(envelope: OutputEnvelope): string {
-    return `${stableJson(redactForOutput(envelope), this.#mode === 'json' ? 2 : undefined)}\n`
+  #serialize(envelope: OutputEnvelope, verbatimData?: Readonly<Record<string, unknown>>): string {
+    const redacted = redactForOutput(envelope)
+    if (
+      verbatimData === undefined ||
+      redacted === null ||
+      typeof redacted !== 'object' ||
+      Array.isArray(redacted)
+    ) {
+      return `${stableJson(redacted, this.#mode === 'json' ? 2 : undefined)}\n`
+    }
+    // The caller-supplied fields replace redacted ones of the same name and
+    // are serialized unredacted on purpose; everything else keeps its pass.
+    const record = redacted as { readonly [key: string]: JsonValue }
+    const redactedData = record['data']
+    const withVerbatim: Record<string, unknown> = {
+      ...record,
+      data: {
+        ...(isJsonRecord(redactedData) ? redactedData : {}),
+        ...verbatimData,
+      },
+    }
+    return `${stableJson(withVerbatim as JsonValue, this.#mode === 'json' ? 2 : undefined)}\n`
   }
 }
