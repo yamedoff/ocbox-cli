@@ -93,7 +93,7 @@ describe('phase lines', () => {
 
     tracer.http(
       'get',
-      'https://api.staging.opencloudbox.dev/v1/projects/6f1c9f7e-2b4a-4c1d-9e8f-0123456789ab/sessions?cursor=next',
+      'https://api.opencloudbox.dev/v1/projects/6f1c9f7e-2b4a-4c1d-9e8f-0123456789ab/sessions?cursor=next',
       200,
       42.4,
     )
@@ -104,7 +104,7 @@ describe('phase lines', () => {
     )
     expect(sink.text()).not.toContain('6f1c9f7e')
     expect(sink.text()).not.toContain('cursor')
-    expect(sink.text()).not.toContain('staging.opencloudbox.dev')
+    expect(sink.text()).not.toContain('opencloudbox.dev')
   })
 
   it('keeps static API path words readable', () => {

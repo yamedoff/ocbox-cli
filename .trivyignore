@@ -6,3 +6,6 @@ CVE-2023-45853 exp:2026-12-23
 CVE-2026-60002 exp:2026-12-23
 # linux-libc-dev stays because build-essential is a guaranteed runtime tool and libc6-dev depends on it; CVE-2026-99362 is an nfsd kernel-server bug and this package only ships userspace headers.
 CVE-2026-99362 exp:2026-12-23
+# linux-libc-dev 6.1.192-3 in bookworm-security is still affected by both, so no Debian 12 upgrade clears them; build-essential (a guaranteed runtime tool) -> libc6-dev -> linux-libc-dev, and the package ships only /usr/include headers (no compiled code, and neither blk-mq.c nor nf_conntrack_reasm.c is in any header). CVE-2026-139120 (blk-mq queue teardown race) and CVE-2026-139281 (nf_conntrack IPv6 offset truncation) are server-side kernel bugs the image never runs.
+CVE-2026-139120 exp:2026-12-23
+CVE-2026-139281 exp:2026-12-23

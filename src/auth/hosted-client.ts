@@ -8,7 +8,8 @@ import { assertCliVersionSupported } from '../version/gate.js'
 import { cliVersion } from '../version/current.js'
 import { AuthenticatedHttpClient } from './authenticated-client.js'
 import {
-  DEFAULT_HTTP_TIMEOUT_MILLISECONDS,
+  DEFAULT_API_RESPONSE_BODY_TIMEOUT_MILLISECONDS,
+  DEFAULT_API_TIMEOUT_MILLISECONDS,
   HOSTED_IDENTITY_PATH,
   type HostedProtocolEndpoints,
   hostedApiUrl,
@@ -25,7 +26,13 @@ const DEFAULT_HOSTED_RESPONSE_LIMIT_BYTES = 16 * 1024 * 1024
 
 export interface AuthenticatedTransportOptions {
   readonly fetch?: FetchPort | undefined
+  /**
+   * Deadline for one request until its response headers arrive.
+   * Body reads have their own `bodyTimeoutMilliseconds` budget.
+   */
   readonly timeoutMilliseconds?: number | undefined
+  /** Total deadline for reading one response body; defaults to 30 s. */
+  readonly bodyTimeoutMilliseconds?: number | undefined
   /** Certified API base the bearer was minted for; defaults to the bound issuer. */
   readonly apiOrigin?: string | undefined
   /** Maximum generated-client response body size; defaults to 16 MiB. */
@@ -39,11 +46,17 @@ export interface AuthenticatedTransportOptions {
  */
 export interface LoginSubjectReaderOptions {
   readonly fetch?: FetchPort | undefined
+  /**
+   * Deadline for the identity request until its response headers arrive.
+   * Defaults to the hosted API deadline; body reads have their own budget.
+   */
   readonly timeoutMilliseconds?: number | undefined
   /** Certified API base the just-issued bearer was minted for. */
   readonly apiOrigin: string
   /** Maximum identity response body size; defaults to 16 MiB. */
   readonly maxResponseBytes?: number | undefined
+  /** Total deadline for reading the identity body; defaults to the API body budget. */
+  readonly bodyTimeoutMilliseconds?: number | undefined
 }
 
 /** The login identity read; see `createLoginSubjectReader`. */
@@ -127,8 +140,10 @@ function responseReadError(
 
 /**
  * Wraps a provider body so generated `response.text()` calls have a byte
- * ceiling, cancellation, and a deadline. The response is not eagerly read,
- * preserving the transport contract while preventing unbounded buffering.
+ * ceiling, cancellation, and a read deadline. The response is not eagerly
+ * read, preserving the transport contract while preventing unbounded
+ * buffering. The deadline is a total body budget, starting when the headers
+ * have arrived: the request deadline never covers the read.
  */
 function boundedResponse(
   response: Response,
@@ -155,7 +170,9 @@ function boundedResponse(
     fail(
       responseReadError(
         'PROVIDER_TIMEOUT',
-        'The hosted service response body did not complete in time',
+        `The hosted service response body did not complete within ${
+          options.timeoutMilliseconds / 1_000
+        } s`,
       ),
     )
   }, options.timeoutMilliseconds)
@@ -260,7 +277,12 @@ export function createAuthenticatedTransport(
       'An authenticated transport requires an explicit API base or an issuer-bound token manager',
     )
   }
-  const timeoutMilliseconds = options.timeoutMilliseconds ?? DEFAULT_HTTP_TIMEOUT_MILLISECONDS
+  const timeoutMilliseconds = options.timeoutMilliseconds ?? DEFAULT_API_TIMEOUT_MILLISECONDS
+  const bodyTimeoutMilliseconds =
+    options.bodyTimeoutMilliseconds ?? DEFAULT_API_RESPONSE_BODY_TIMEOUT_MILLISECONDS
+  if (!Number.isFinite(bodyTimeoutMilliseconds) || bodyTimeoutMilliseconds <= 0) {
+    throw new TypeError('The hosted response body timeout must be a positive number')
+  }
   const maxResponseBytes = options.maxResponseBytes ?? DEFAULT_HOSTED_RESPONSE_LIMIT_BYTES
   if (!Number.isSafeInteger(maxResponseBytes) || maxResponseBytes <= 0) {
     throw new TypeError('The hosted response limit must be a positive integer')
@@ -315,7 +337,7 @@ export function createAuthenticatedTransport(
       return boundedResponse(result.response, {
         maxBytes: maxResponseBytes,
         ...(signal === undefined ? {} : { signal }),
-        timeoutMilliseconds,
+        timeoutMilliseconds: bodyTimeoutMilliseconds,
       })
     },
   }
@@ -330,13 +352,23 @@ export function createAuthenticatedTransport(
  * credential store, so the read cannot trigger a rotation or disturb the
  * commit that follows. A server user id from `/v1/me` is the only thing kept;
  * an unexpected or unreadable body yields no subject rather than an error.
+ *
+ * `GET /v1/me` is a hosted API data call, not an OAuth protocol exchange, so
+ * it takes the API deadline (10 s until the headers arrive) and the API body
+ * budget (30 s from the headers onward) — not the longer OAuth budget, which
+ * covers only token exchange, refresh and revoke.
  */
 export function createLoginSubjectReader(options: LoginSubjectReaderOptions): LoginSubjectReader {
   const maxResponseBytes = options.maxResponseBytes ?? DEFAULT_HOSTED_RESPONSE_LIMIT_BYTES
   if (!Number.isSafeInteger(maxResponseBytes) || maxResponseBytes <= 0) {
     throw new TypeError('The hosted response limit must be a positive integer')
   }
-  const timeoutMilliseconds = options.timeoutMilliseconds ?? DEFAULT_HTTP_TIMEOUT_MILLISECONDS
+  const timeoutMilliseconds = options.timeoutMilliseconds ?? DEFAULT_API_TIMEOUT_MILLISECONDS
+  const bodyTimeoutMilliseconds =
+    options.bodyTimeoutMilliseconds ?? DEFAULT_API_RESPONSE_BODY_TIMEOUT_MILLISECONDS
+  if (!Number.isFinite(bodyTimeoutMilliseconds) || bodyTimeoutMilliseconds <= 0) {
+    throw new TypeError('The hosted response body timeout must be a positive number')
+  }
   const client = new AuthenticatedHttpClient({
     apiOrigin: options.apiOrigin,
     fetch: options.fetch ?? defaultFetch,
@@ -369,7 +401,7 @@ export function createLoginSubjectReader(options: LoginSubjectReaderOptions): Lo
       const response = boundedResponse(result.response, {
         maxBytes: maxResponseBytes,
         ...(signal === undefined ? {} : { signal }),
-        timeoutMilliseconds,
+        timeoutMilliseconds: bodyTimeoutMilliseconds,
       })
       try {
         return identityFromMe((await response.json()) as unknown).subject
@@ -388,6 +420,7 @@ export interface HostedApiClientOptions {
   readonly tokens: HostedTokenManager
   readonly fetch?: FetchPort | undefined
   readonly timeoutMilliseconds?: number | undefined
+  readonly bodyTimeoutMilliseconds?: number | undefined
   readonly maxResponseBytes?: number | undefined
   readonly headers?: Readonly<Record<string, string>> | undefined
 }
@@ -411,9 +444,10 @@ export function createHostedApiClient(options: HostedApiClientOptions): OpenClou
   }
   const transport = createAuthenticatedTransport(options.tokens, {
     apiOrigin: options.protocol.issuer,
+    bodyTimeoutMilliseconds: options.bodyTimeoutMilliseconds,
     fetch: options.fetch,
-    timeoutMilliseconds: options.timeoutMilliseconds,
     maxResponseBytes: options.maxResponseBytes,
+    timeoutMilliseconds: options.timeoutMilliseconds,
   })
   const headers = withoutManagedHeaders(options.headers)
   return createClient(options.protocol.issuer, {

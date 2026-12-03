@@ -157,10 +157,13 @@ try {
     ),
   )
 
+  // `pause` is an alias of `stop`: the hosted service has no pause route, and
+  // stopping keeps the box's filesystem.
   const paused = parseEnvelope(
     (await invoke(projectDirectory, ['pause', ...runtimeFlags, '--json'])).stdout,
   )
-  assert.equal(paused.data.session.state, 'paused')
+  assert.equal(paused.name, 'session.stopped')
+  assert.equal(paused.data.session.state, 'stopped')
   assert.equal(paused.data.sandbox.id, firstSandboxId)
 
   const stopped = parseEnvelope(
