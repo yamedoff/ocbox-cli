@@ -1,4 +1,5 @@
 import { parse } from 'smol-toml'
+import { type RefusalEnvelope, withRefusalEnvelope } from '../../api/client/errors.js'
 import { newRequestId } from '../../auth/errors.js'
 import { parseProjectConfig } from '../../config/index.js'
 import type { RequestId } from '../../domain/ids.js'
@@ -7,13 +8,14 @@ import { ImageReferenceSchema } from '../../domain/spec.js'
 import { OcboxError, type OcboxErrorCode } from '../../errors/index.js'
 
 /**
- * Hosted wire units: CPU cores and memory MiB; image is a reference string.
- * The create body sends every field as a string.
+ * Hosted wire units: CPU cores and memory MiB, sent to the API as strings;
+ * image is a reference string. The CLI config and `--memory` flag take bytes,
+ * so both builders convert through `hostedMemoryMib`.
  */
 export interface HostedRequestedSpec extends Record<string, unknown> {
   /** vCPU cores. */
   cpu?: number
-  /** Memory in MiB, the create contract's unit. */
+  /** Memory to request, in whole MiB, the contract's unit. */
   memory?: number
   image?: string
   region?: string
@@ -25,7 +27,38 @@ export interface HostedRequestedSpec extends Record<string, unknown> {
 
 const BYTES_PER_MIB = 1024 ** 2
 
-/** The public view's largest MiB figure; a number above it is a legacy byte count. */
+const MIB_PER_GIB = 1024
+
+/**
+ * Converts a memory amount in bytes to the MiB the create contract takes,
+ * rounding a byte count between two MiB boundaries up so a request never asks
+ * for less than configured. It never throws: a local command that only reads
+ * the config (`ls`, `stop`, `destroy`) must keep working whatever the memory
+ * setting is. The create path checks the value with `assertHostedMemoryMib`.
+ */
+export function hostedMemoryMib(bytes: number): number {
+  return Math.ceil(bytes / BYTES_PER_MIB)
+}
+
+/**
+ * The hosted create accepts memory only as a whole number of GiB, at least
+ * 1 GiB (the server's `requestedMemoryMib`); anything else would be refused
+ * remotely, so it is refused here first with the unit the customer typed.
+ */
+export function assertHostedMemoryMib(mib: number): void {
+  if (Number.isSafeInteger(mib) && mib >= MIB_PER_GIB && mib % MIB_PER_GIB === 0) return
+  throw new OcboxError({
+    code: 'INVALID_SPEC',
+    message: `Requested memory must be a whole number of GiB, at least 1 GiB; got ${mib} MiB.`,
+    requestId: newRequestId(),
+    details: {
+      nextStep:
+        'Pass --memory as a whole number of GiB in bytes (for example 4294967296 for 4 GiB), or set sandbox.resources.memoryBytes in opencloudbox.toml the same way.',
+    },
+  })
+}
+
+/** The public view's largest MiB figure; a number above it is read as a byte count. */
 const MAX_HOSTED_MEMORY_MIB = 65_536
 
 const HOSTED_REGION_PATTERN = /^[a-z0-9][a-z0-9-]{0,62}$/
@@ -50,9 +83,11 @@ function hostedCpuMillicores(value: unknown): number | null {
 }
 
 /**
- * Parses the hosted memory value. The V1 public view reports MiB while the
- * legacy REST view reports bytes; a value at or below the public MiB ceiling is
- * read as MiB, a larger one as bytes. Explicit units always win.
+ * Parses the hosted memory value into bytes. The public Session lane the
+ * CLI's create and list use answers MiB, so that is how a bare number is
+ * read; a number above the public MiB ceiling is read as a byte count instead.
+ * The byte reading is kept as a defensive fallback, so the comparison does not
+ * depend on which unit a value arrives in. Explicit units always win.
  */
 function hostedMemoryBytes(value: unknown): number | null {
   let amount: number
@@ -126,7 +161,7 @@ export function requestedSpecFromConfig(source: string): HostedRequestedSpec {
       : { cpu: config.sandbox.resources.cpuMillicores / 1000 }),
     ...(raw.sandbox?.resources?.memoryBytes === undefined
       ? {}
-      : { memory: config.sandbox.resources.memoryBytes }),
+      : { memory: hostedMemoryMib(config.sandbox.resources.memoryBytes) }),
     ...(raw.sandbox?.image === undefined ? {} : { image: config.sandbox.image.reference }),
     ...(raw.provider?.region === undefined ? {} : { region: config.provider.region }),
     ...(raw.provider?.runtimeClass === undefined ? {} : { runtime: config.provider.runtimeClass }),
@@ -139,7 +174,10 @@ export function requestedSpecFromConfig(source: string): HostedRequestedSpec {
   }
 }
 
-/** The resource flags a customer passed on the command line, as hosted request fields. */
+/**
+ * The resource flags a customer passed on the command line, as hosted request
+ * fields. `--memory` is a byte count, so it is converted to the contract's MiB.
+ */
 export function requestedSpecFromFlags(flags: {
   readonly cpu?: number | undefined
   readonly memory?: number | undefined
@@ -151,7 +189,7 @@ export function requestedSpecFromFlags(flags: {
 }): HostedRequestedSpec {
   return {
     ...(flags.cpu === undefined ? {} : { cpu: flags.cpu }),
-    ...(flags.memory === undefined ? {} : { memory: flags.memory }),
+    ...(flags.memory === undefined ? {} : { memory: hostedMemoryMib(flags.memory) }),
     ...(flags.image === undefined ? {} : { image: flags.image }),
     ...(flags.region === undefined ? {} : { region: flags.region }),
     ...(flags.runtime === undefined ? {} : { runtime: flags.runtime }),
@@ -203,15 +241,29 @@ export const SIZE_REFUSAL_MESSAGES: Readonly<Record<string, string>> = {
     'The requested lifetime is longer than this size allows; run `ocbox sizes` to see the maximum lifetime of each size, then retry with a shorter --lifetime.',
 }
 
+/**
+ * The refusal of a size or lifetime the plan does not allow. The catalogue
+ * message is the fallback; every refusal field the server sent (its reason
+ * code, next step, named limit and retry hint) rides along when the caller
+ * passes the envelope, so the human line and `--json` details read the same
+ * facts an admission refusal does.
+ */
 export function sizeRefusalError(
   reasonCode: string | undefined,
   requestId: RequestId,
+  envelope?: RefusalEnvelope,
 ): OcboxError | undefined {
   if (reasonCode === undefined || !Object.hasOwn(SIZE_REFUSAL_MESSAGES, reasonCode))
     return undefined
   const message = SIZE_REFUSAL_MESSAGES[reasonCode]
   if (message === undefined) return undefined
-  return new OcboxError({ code: 'INVALID_SPEC', message, providerCode: reasonCode, requestId })
+  const error = new OcboxError({
+    code: 'INVALID_SPEC',
+    message,
+    providerCode: reasonCode,
+    requestId,
+  })
+  return envelope === undefined ? error : withRefusalEnvelope(error, { ...envelope, reasonCode })
 }
 
 export function friendlyAdmissionFailure(error: unknown): never {
@@ -228,6 +280,12 @@ export function friendlyAdmissionFailure(error: unknown): never {
  * from the accepted birth: `cpu` in cores, `memory` in MiB, `region`,
  * `runtime`, `lifetimeSeconds` and, on a sized box, `sizeId`. The image is
  * never in either public map.
+ *
+ * The size id is only in the public view as long as the server keeps it: the
+ * product trunk at `718f6d486` does, while `6fe1ef4f3` stripped it. A server
+ * that strips it answers no `sizeId` to compare, so a box of a different size
+ * is not excluded by the size. That only keeps an error Session in local state
+ * for the customer to destroy; the check never adopts or destroys a box.
  */
 export interface StoredSessionSpec {
   readonly requestedSpec: Readonly<Record<string, unknown>>
@@ -235,12 +293,12 @@ export interface StoredSessionSpec {
 }
 
 /**
- * Every byte count a hosted memory value can mean. The value's unit is not
- * always knowable: the public view answers MiB, while the legacy REST lane
- * echoes whatever the client sent, and main's CLI sends bytes (OCB-K10, open
- * and unmerged at this commit, is what converts the request to MiB). Both
- * readings are returned so a comparison can accept the one that agrees,
- * without turning two different amounts into a match.
+ * Every byte count a hosted memory value can mean. The public Session lane the
+ * CLI's create and list use answers MiB, so that is what a bare number there
+ * means; the byte reading is kept alongside it as a defensive fallback, so the
+ * comparison does not depend on which unit a value arrives in. Both readings
+ * are returned so a comparison can accept the one that agrees, without turning
+ * two different amounts into a match.
  */
 function hostedMemoryByteReadings(value: unknown): readonly number[] {
   const asMib = hostedMemoryBytes(value)
@@ -260,15 +318,16 @@ function hostedMemoryByteReadings(value: unknown): readonly number[] {
  * server omits (a plan default nobody asked for) is not evidence either way.
  *
  * `memory` is compared by byte count, accepting either unit reading of each
- * side (MiB or bytes): main sends bytes, OCB-K10's open change sends MiB, and
- * the legacy lane echoes the raw request. Two different amounts never match
- * under a shared reading, so this does not widen the match to another box.
+ * side (MiB or bytes). The live lane answers MiB, while a request built from a
+ * byte count (the pre-MiB request form) names bytes; the byte reading is kept
+ * as a defensive fallback. Two different amounts never match under a shared
+ * reading, so this does not widen the match to another box.
  *
  * `region` and `runtime` are deliberately not compared. The server answers the
  * region and runtime it placed the box in, not the request: the v2 generation
- * moves every CPU box to the v2 region, and the legacy lane fills the runtime
- * from the deployment's default. Comparing them would stop the check from
- * recognising the create that set no region at all.
+ * moves every CPU box to the v2 region, and the deployment's default fills the
+ * runtime. Comparing them would stop the check from recognising the create
+ * that set no region at all.
  *
  * A named size or lifetime must agree: the Session stores exactly what the
  * create named, so a different size or lifetime is another box. `image` is
@@ -293,10 +352,12 @@ export function requestedSpecMatches(
     }
   }
   if (requested.sizeId !== undefined) {
+    // biome-ignore lint/complexity/useLiteralKeys: Record index signature access
     const observed = stored.requestedSpec['sizeId']
     if (typeof observed === 'string' && observed !== requested.sizeId) return false
   }
   if (requested.lifetimeSeconds !== undefined) {
+    // biome-ignore lint/complexity/useLiteralKeys: Record index signature access
     const observed = stored.requestedSpec['lifetimeSeconds']
     if (typeof observed === 'number' && observed !== requested.lifetimeSeconds) return false
   }

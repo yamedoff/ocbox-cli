@@ -61,7 +61,7 @@ idempotency, execution, file, preview, and error invariants. See
 [docs/execution.md](docs/execution.md) for command grammar, streaming, cancellation,
 exit behavior, and the deliberately local fake-provider harness. See
 [docs/sync.md](docs/sync.md) for the manifest, path/secret policy, three-way
-planner, deletion confirmation, and staging/recovery contract. See
+planner, deletion confirmation, and the atomic apply/recovery contract. See
 [docs/auth.md](docs/auth.md) for the OAuth 2.1 PKCE login/logout/status contract,
 token lifecycle, and the pinned hosted OpenAPI artifact. See
 [docs/claude-code-adapter.md](docs/claude-code-adapter.md) for the Claude Code
@@ -73,7 +73,7 @@ recovery, hook exit contract, Windows discovery, and byte-preserving edits.
 ## Your first box
 
 This walkthrough takes a new project from the install command above to a
-destroyed box. It uses the hosted staging service.
+destroyed box. It uses the hosted service at the default API.
 
 ### 1. Check the install
 
@@ -96,7 +96,7 @@ ocbox auth login
 The browser opens the consent page. After you approve access:
 
 ```text
-Logged in issuer=https://api.staging.opencloudbox.dev audience=cli scopes=source:read product:read product:edit product:run expires=2026-12-01T09:00:00.000Z (browser opened)
+Logged in issuer=https://api.opencloudbox.dev audience=cli scopes=source:read product:read product:edit product:run expires=2026-12-01T09:00:00.000Z (browser opened)
 ```
 
 ### 3. Initialize the project
@@ -110,7 +110,7 @@ ocbox init
 
 ```text
 Created project prj_7f3c2a1b9d ("hello-box") and wrote opencloudbox.toml
-Using the hosted OpenCloudBox provider (staging at https://api.staging.opencloudbox.dev).
+Using the hosted OpenCloudBox provider (https://api.opencloudbox.dev).
 ```
 
 `init` reuses a hosted project with the current directory's name, or creates
@@ -242,10 +242,10 @@ ocbox start
 ocbox exec -- node --version
 ```
 
-The default API is staging (`https://api.staging.opencloudbox.dev`), switched to
-production at launch via `DEFAULT_API_URL`. `--api-url` and `OCBOX_API_URL`
-override it. `init` reuses a project named after the current directory or creates
-one and saves its ID in `opencloudbox.toml`. Project selection is `--project`,
+The default API is `https://api.opencloudbox.dev` (`DEFAULT_API_URL`);
+`--api-url` and `OCBOX_API_URL` override it. `init` reuses a project named
+after the current directory or creates one and saves its ID in
+`opencloudbox.toml`. Project selection is `--project`,
 then `OCBOX_PROJECT_ID`, then the saved ID. Use `ocbox init --provider fake` for
 the offline harness. Hosted configs omit resource overrides by default so the
 server chooses the free tier. Optional `--cpu` (cores), `--memory` (bytes),

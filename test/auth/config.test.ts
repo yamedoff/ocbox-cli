@@ -2,7 +2,10 @@ import { describe, expect, it } from 'vitest'
 import {
   authEndpointsFromIssuer,
   buildAuthorizationUrl,
+  DEFAULT_API_RESPONSE_BODY_TIMEOUT_MILLISECONDS,
+  DEFAULT_API_TIMEOUT_MILLISECONDS,
   DEFAULT_CLIENT_ID,
+  DEFAULT_HTTP_TIMEOUT_MILLISECONDS,
   normalizeIssuer,
   protocolEndpointsFromIssuer,
 } from '../../src/auth/config.js'
@@ -163,5 +166,30 @@ describe('auth endpoint configuration', () => {
         revocationEndpoint: '/auth/oauth2/revoke',
       }),
     ).toThrow()
+  })
+
+  it('gives API data calls a shorter deadline than OAuth protocol calls', () => {
+    // A hung API must not stall a command for 30 s; token exchange keeps the
+    // longer budget for a slow interactive login.
+    expect(DEFAULT_API_TIMEOUT_MILLISECONDS).toBe(10_000)
+    expect(DEFAULT_HTTP_TIMEOUT_MILLISECONDS).toBe(30_000)
+    expect(DEFAULT_API_TIMEOUT_MILLISECONDS).toBeLessThan(DEFAULT_HTTP_TIMEOUT_MILLISECONDS)
+    // Every server-side wait the pinned contract documents fits well inside
+    // the API deadline: createExecution's completion window is 8000 ms
+    // (openapi.yaml, CreateExecutionRequest.wait), and operations are polled,
+    // not long-polled.
+    expect(DEFAULT_API_TIMEOUT_MILLISECONDS).toBeGreaterThan(8_000)
+    // The request deadline shares its value with undici's default connect
+    // timeout (10e3); pinned so the transport's UND_ERR_CONNECT_TIMEOUT
+    // mapping and this deadline cannot drift apart silently.
+    expect(DEFAULT_API_TIMEOUT_MILLISECONDS).toBe(10e3)
+  })
+
+  it('gives a response body its own budget, never weaker than the old 30 s read', () => {
+    // Before the API deadline was split, one 30 s deadline covered both the
+    // request and the read. The body budget must never be shorter: a slow but
+    // flowing 16 MiB body that main could read must still be readable.
+    expect(DEFAULT_API_RESPONSE_BODY_TIMEOUT_MILLISECONDS).toBe(DEFAULT_HTTP_TIMEOUT_MILLISECONDS)
+    expect(DEFAULT_API_RESPONSE_BODY_TIMEOUT_MILLISECONDS).toBeGreaterThanOrEqual(30_000)
   })
 })

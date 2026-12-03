@@ -14,6 +14,12 @@ import {
 } from '../config/index.js'
 import { OcboxError } from '../errors/index.js'
 import { NOT_LOGGED_IN_MESSAGE } from '../errors/messages.js'
+import {
+  AccountStateClaimError,
+  claimSharedLifecycleState,
+  hasClaimMarker,
+  UnconfirmedAccountError,
+} from '../lifecycle/account-claim.js'
 import { LifecycleService, LifecycleStore, projectIdForPath } from '../lifecycle/index.js'
 import {
   createMetadataClient,
@@ -202,17 +208,56 @@ export function createRegistry(
     .register('ocbox', () => createOcboxProvider({ environment, stateDirectory, ...hostedOptions }))
 }
 
+function accountKey(subject: string): string {
+  return createHash('sha256').update(subject).digest('hex').slice(0, 32)
+}
+
 function accountDirectory(stateDirectory: string, subject: string): string {
-  const key = createHash('sha256').update(subject).digest('hex').slice(0, 32)
-  return join(stateDirectory, 'accounts', key)
+  return join(stateDirectory, 'accounts', accountKey(subject))
 }
 
 /**
  * Local session state is per account, keyed by the token's subject. The auth
  * metadata and credential stay at the shared state root so login is unchanged.
- * A server without `/auth/me`, or an offline token, keeps the legacy shared
- * directory instead of failing local commands.
+ *
+ * Before the identity read worked, every hosted command failed it and fell
+ * back to the shared root, so real users' sessions live in
+ * `<state>/lifecycle/<projectId>.json`. The first account that resolves after
+ * the fix claims that shared state once; see `claimSharedLifecycleState` for
+ * every entry that moves and every entry that stays shared.
+ *
+ * Once an account is known, the resolved directory is the only one a command
+ * may read or write. A claim that cannot complete therefore fails closed with
+ * {@link AccountStateClaimError} instead of redirecting to the shared root: a
+ * run that wrote there would strand the new box list outside every account
+ * directory (the account's `lifecycle/` exists, so no later claim would move
+ * it), and a partial claim can leave the shared root without the sessions.
+ *
+ * When the subject is unknown (no cached subject and `/v1/me` unreachable):
+ *
+ *   - With no claim marker, the shared root is returned as before. This is the
+ *     pre-claim world only: the first account that resolves writes the marker
+ *     even when there is nothing to move, so there is never a later window in
+ *     which an unknown-subject run could put a box list in the shared root
+ *     that another account would then claim whole.
+ *   - With a claim marker, the shared root belongs to an account, so a read
+ *     would hide this caller's sessions and a write would strand them. The run
+ *     fails closed with {@link UnconfirmedAccountError} instead of touching
+ *     the shared root.
  */
+/**
+ * Whether this workspace routes through the hosted provider, so its local
+ * session state is account-scoped. A missing or unreadable project file is not
+ * hosted; the command that needs the config reports that itself.
+ */
+export async function isHostedProject(flags: RuntimeFlags): Promise<boolean> {
+  try {
+    return (await loadProjectConfig(flags)).provider.name === 'ocbox'
+  } catch {
+    return false
+  }
+}
+
 export async function resolveAccountStateDirectory(
   flags: RuntimeFlags,
   stateDirectory: string,
@@ -223,16 +268,40 @@ export async function resolveAccountStateDirectory(
   const started = trace.enabled ? performance.now() : undefined
   try {
     const metadataStore = new AuthMetadataStore(join(stateDirectory, 'auth.json'))
-    try {
-      const metadata = await metadataStore.load(signal)
-      if (metadata?.subject !== undefined) return accountDirectory(stateDirectory, metadata.subject)
-      const identity = await readHostedIdentity(flags, process.env, signal)
-      if (metadata !== null)
-        await metadataStore.save({ ...metadata, subject: identity.subject }, signal).catch(() => {})
-      return accountDirectory(stateDirectory, identity.subject)
-    } catch {
-      return stateDirectory
+    const metadata = await metadataStore.load(signal)
+    let subject = metadata?.subject
+    if (subject === undefined) {
+      try {
+        const identity = await readHostedIdentity(flags, process.env, signal)
+        subject = identity.subject
+        if (metadata !== null)
+          await metadataStore.save({ ...metadata, subject }, signal).catch(() => {})
+      } catch (error) {
+        // A failed identity read says nothing about which account is signed
+        // in. Only the legacy shared root is still safe to use, and only
+        // before any account has claimed it.
+        const reason = error instanceof OcboxError ? error.code : 'identity unavailable'
+        trace.phase('account-state', { claim: 'unconfirmed', reason })
+        if (await hasClaimMarker(stateDirectory)) throw new UnconfirmedAccountError()
+        return stateDirectory
+      }
     }
+    const directory = accountDirectory(stateDirectory, subject)
+    const outcome = await claimSharedLifecycleState({
+      stateDirectory,
+      accountDirectory: directory,
+      owner: accountKey(subject),
+    })
+    trace.phase('account-state', {
+      claim: outcome.kind,
+      ...(outcome.reason === undefined ? {} : { reason: outcome.reason }),
+    })
+    // A skip is the normal case (already claimed or the account has state).
+    // A failure means the account directory could not be made to hold this
+    // account's sessions; this run must not fall back to the shared root.
+    if (outcome.kind === 'failed')
+      throw new AccountStateClaimError(outcome.reason ?? 'claim failed')
+    return directory
   } finally {
     if (started !== undefined) {
       trace.phase('credentials', { durationMs: performance.now() - started })

@@ -81,7 +81,7 @@ function hasCredentialFile() {
 function startMockAuthApi() {
   const codes = new Map()
   const refreshTokens = new Set()
-  const calls = { exchange: 0, refresh: 0, revoke: 0, revoked: [] }
+  const calls = { exchange: 0, identity: 0, refresh: 0, revoke: 0, revoked: [] }
   let counter = 0
   let lastPair = null
   let revokeFails = false
@@ -89,6 +89,28 @@ function startMockAuthApi() {
 
   const server = createServer((request, response) => {
     const url = new URL(request.url ?? '/', 'http://127.0.0.1')
+    // `auth login` reads the new token's subject from `GET /v1/me` so the next
+    // command can pick the account directory offline (docs/auth.md).
+    if (request.method === 'GET' && url.pathname === '/v1/me') {
+      calls.identity += 1
+      if (!/^Bearer access_\d+/.test(request.headers.authorization ?? '')) {
+        response.writeHead(401, jsonHeaders).end(JSON.stringify({ error: 'invalid_token' }))
+        return
+      }
+      response.writeHead(200, jsonHeaders).end(
+        JSON.stringify({
+          actor: {
+            userId: 'user-e2e',
+            email: 'user-e2e@example.test',
+            role: 'user',
+            via: 'bearer',
+            clientId: 'ocb_cli',
+            scopes: requestedScopes,
+          },
+        }),
+      )
+      return
+    }
     if (request.method !== 'POST') {
       response.writeHead(405, jsonHeaders).end('{}')
       return
@@ -447,6 +469,10 @@ try {
   const metadataText = readFileSync(join(stateRoot, 'auth.json'), 'utf8')
   assert.equal(metadataText.includes('access_'), false)
   assert.equal(metadataText.includes('refresh_'), false)
+  // Login records the subject from one `/v1/me` read with the new token, so
+  // the very next command can pick the account directory without the network.
+  assert.equal(JSON.parse(metadataText).subject, 'user-e2e')
+  assert.equal(mock.calls.identity, 2)
 
   // 2. Status reports facts only.
   const status = await run(['auth', 'status', '--json', '--state-dir', stateRoot])

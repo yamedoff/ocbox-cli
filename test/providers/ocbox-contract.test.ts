@@ -25,6 +25,7 @@ describe('pinned hosted contract', () => {
       'createSession',
       'getSession',
       'startSession',
+      'stopSession',
       'getOperation',
       'cancelOperation',
       'createExecution',
@@ -33,7 +34,6 @@ describe('pinned hosted contract', () => {
       'createSourceManifest',
       'uploadSourceChunk',
       'verifySourceChecksum',
-      'createPreview',
     ]) {
       expect(source).toContain(operation)
     }
