@@ -489,7 +489,16 @@ describe('ocbox update', () => {
     expect((mapped as OcboxError).message).toContain('reinstall it with the install script')
     // The README's Install section has no curl-pipe one-liner for an
     // unpublished release, so the next step points at that section rather
-    // than promising a one-line command it does not contain.
+    // than promising a one-line command it does not contain. The next step is
+    // checked against the README itself, not just a list of forbidden words.
+    const readme = await readFile(new URL('../../README.md', import.meta.url), 'utf8')
+    const installHeading = readme.indexOf('## Install')
+    const updateHeading = readme.indexOf('## Update')
+    expect(installHeading).toBeGreaterThanOrEqual(0)
+    expect(updateHeading).toBeGreaterThan(installHeading)
+    const installSection = readme.slice(installHeading, updateHeading)
+    expect(installSection).toContain('install.sh')
+    expect(installSection).not.toMatch(/\b(?:curl|wget)\b[^\n]*\|\s*(?:ba)?sh\b/i)
     const nextStep = (mapped as OcboxError).details?.['nextStep']
     expect(nextStep).toContain('README')
     expect(nextStep).toContain('Install section')
@@ -547,7 +556,7 @@ describe('ocbox update', () => {
     expect(failed.targetPath).toBe(packageRoot)
     // The message says ocbox is no longer installed at the target and names
     // the backup and the exact rename that restores it.
-    expect(failed.message).toContain('no longer installed')
+    expect(failed.message).toContain(`ocbox is no longer installed at ${packageRoot}`)
     expect(failed.message).toContain(backup)
     expect(failed.message).toContain(restoreCommand(backup, packageRoot))
     // The backup is kept, and it still holds the old install.
