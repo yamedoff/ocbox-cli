@@ -6,7 +6,8 @@ import {
   isSchemeCharacter,
   isServerRouteToken,
   isWhitespaceCode,
-  replaceHostPathTokens,
+  redactUrlToken,
+  replaceHostPathTokensWith,
 } from './route-path.js'
 
 /** JSON values accepted by output, logging, and telemetry boundaries. */
@@ -312,8 +313,11 @@ export function redactForOutput(value: unknown, seen: ReadonlySet<object> = new 
   if (value === null) return null
   if (typeof value === 'string') {
     if (hasSecretValue(value)) return REDACTED_VALUE
-    return replaceHostPathTokens(value, (token) =>
-      isHostLocalToken(token) && !isServerRouteToken(token) ? REDACTED_LOCAL_PATH : token,
+    return replaceHostPathTokensWith(
+      value,
+      (token) =>
+        isHostLocalToken(token) && !isServerRouteToken(token) ? REDACTED_LOCAL_PATH : token,
+      (token) => redactUrlToken(token, REDACTED_LOCAL_PATH),
     )
   }
   if (typeof value === 'number') return Number.isFinite(value) ? value : String(value)

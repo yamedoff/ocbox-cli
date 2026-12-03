@@ -51,14 +51,23 @@ export function isClassifiableLength(value: string): boolean {
  *   is a place on this disk: `https://host/x?path=C:\Users\Ada` and
  *   `https://host/v1/sizes#aC:\Users\Ada` are host-local. A value is read by
  *   the same rule a bare token is, so a `scheme://` in it is never read as a
- *   drive letter.
+ *   drive letter. A hosted scheme with a *single* slash is the drive-path
+ *   spelling `s:/…` (`https:/home/ada`), so it is host-local in a value
+ *   exactly as it is in a token.
  * - Any other scheme (`file:`, `smb:`, `ftp:`, `vscode:`, `nfs:` and every
- *   unknown one) names a disk somewhere, so the URL is a token with or without
- *   a path: `smb://host` and `smb://host/` are both redacted. `file:` with a
- *   single slash (`file:/home/ada`) is the same location spelled without an
- *   authority, so it is a token too. A scheme run past 32 characters is not one
- *   any browser accepts; the token is then read by the drive/UNC forms, which
- *   find nothing, exactly as the old single rule did.
+ *   unknown one) names a disk somewhere when what follows the colon looks
+ *   like a path: `smb://host` and `smb://host/` are both redacted, and so is
+ *   `ftp:/x`. `word:rest` with a rest that is not a path (`foo:bar`) is a
+ *   label. A scheme run past 32 characters is not one any browser accepts;
+ *   the token is then read by the drive/UNC forms, which find nothing, exactly
+ *   as the old single rule did.
+ * - A scheme that names a non-path identifier — `urn:uuid:…`,
+ *   `mailto:ada@example.com`, `tel:`, `data:`, `about:`, `tag:`, `magnet:`,
+ *   `news:`, `javascript:`, `chrome:`, `view-source:`, `openid:profile` — is a
+ *   label, not a disk location, so it stays visible. The list is exact and
+ *   lowercased; see `NON_PATH_SCHEMES`. A single slash after such a scheme is
+ *   still the drive-path spelling and is host-local, so `chrome:/settings` is
+ *   hidden while `chrome://settings` is visible.
  *
  * A home-relative path (`~/x`, `~/.ssh/id_rsa`, `~root/x`) names a place on the
  * caller's disk too, so it is host-local as well.
@@ -163,6 +172,108 @@ const MAX_SCHEME_LENGTH = 32
 const NETWORK_SCHEMES = new Set(['http', 'https', 'ssh', 'git', 'ws', 'wss'])
 
 /**
+ * Schemes that name an identifier rather than a place: a URN, an e-mail
+ * address, a phone number, an inline payload, a browser page or a script URL.
+ * `urn:uuid:1234`, `mailto:ada@example.com`, `tel:+123` and `openid:profile`
+ * are labels a reader can read, not paths on the caller's disk, so a value
+ * under one of these stays visible unless its remainder names a path. The list
+ * is exact and lowercased; it is the list to grow when a new label scheme shows
+ * up. Every scheme *not* on it (`file:`, `smb:`, `ftp:`, `oauth:` and every
+ * unknown one) is treated as a disk location when its remainder looks like a
+ * path (see `schemeFormHidesLocalPath`).
+ */
+const NON_PATH_SCHEMES = new Set([
+  'about',
+  'chrome',
+  'data',
+  'javascript',
+  'magnet',
+  'mailto',
+  'news',
+  'openid',
+  'tag',
+  'tel',
+  'urn',
+  'view-source',
+])
+
+/** What a `scheme:…` form names, from the scheme alone. */
+type SchemeKind = 'disk' | 'hosted' | 'label'
+
+/**
+ * The kind of place a scheme names: a hosted place (`http`, `https`, `ssh`,
+ * `git`, `ws`, `wss`, and `+`-compounds of one), a label (`urn`, `mailto`, …;
+ * see `NON_PATH_SCHEMES`), or a disk (every other scheme).
+ */
+function schemeKind(scheme: string): SchemeKind {
+  if (NETWORK_SCHEMES.has(schemeFamily(scheme))) return 'hosted'
+  if (NON_PATH_SCHEMES.has(scheme)) return 'label'
+  return 'disk'
+}
+
+/**
+ * True when `rest` opens with a path form: `/`, `\`, `~`, or a drive letter
+ * followed by `:` and another path character (`C:/x`).
+ */
+function looksLikePathRest(rest: string): boolean {
+  const first = rest.charCodeAt(0)
+  if (first === 0x2f || first === 0x5c || first === 0x7e) return true
+  if (!isAsciiLetter(first) || rest.charCodeAt(1) !== 0x3a) return false
+  const after = rest.charCodeAt(2)
+  return after === 0x2f || after === 0x5c
+}
+
+/**
+ * Decides whether a `scheme:…` form names a place on the caller's disk, for
+ * both a whole token (`isHostLocalToken`) and a query or fragment value
+ * (`isLocalPathValue`), so the two cannot disagree. `text` holds the form,
+ * `colon` is the index of its `:`, and `scheme` is the lowercased run before
+ * it (two or more characters; a one-letter run is a drive letter and never
+ * reaches here).
+ *
+ * - `scheme://rest`: a hosted scheme is read by the URL rule; a disk scheme
+ *   names a disk; a label scheme (`urn://…`) is read as a label.
+ * - `scheme:/rest` (one slash): the run before the slash is the drive letter
+ *   `s:`, so the form is a drive path whatever the scheme is called — the same
+ *   answer main's drive form gave it (`https:/home/ada` is hidden).
+ * - `scheme:rest` (no slash): a label scheme is a label; any other scheme is
+ *   a disk location only when its rest looks like a path or holds a drive or
+ *   UNC path, so `foo:bar` and `urn:uuid:1234` stay visible while `foo:/x`,
+ *   `foo:\x` and `foo:C:/x` are hidden.
+ */
+function schemeFormHidesLocalPath(
+  scheme: string,
+  text: string,
+  colon: number,
+  depth: number,
+): boolean {
+  const kind = schemeKind(scheme)
+  if (text.charCodeAt(colon + 1) === 0x2f) {
+    if (text.charCodeAt(colon + 2) === 0x2f) {
+      const rest = text.slice(colon + 3)
+      if (kind === 'hosted') {
+        return depth < MAX_NESTED_URL_DEPTH && rest !== '' && isLocalPathInUrl(rest, depth + 1)
+      }
+      // A disk scheme names a disk. A label scheme with an authority
+      // (`urn://host/share`) is a label, but a drive or UNC path behind the
+      // `//` (`news://C:/Users/Ada`, which main hid) is still a disk location.
+      if (kind === 'label') return hasDriveOrUncPath(rest)
+      return true
+    }
+    // One slash: the run before it reads as the drive letter `s:` (`https:/x`,
+    // `urn:/x`), which main's drive form hid and this rule hides the same way.
+    return true
+  }
+  // No slash. A hosted scheme with no authority (`https:foo`) names no place
+  // on the caller's disk; a label scheme is a label unless its remainder names
+  // a path (`urn:C:/x`); any other scheme is a disk location exactly when its
+  // remainder looks like one, so `foo:bar` stays visible.
+  if (kind === 'hosted') return false
+  const rest = text.slice(colon + 1)
+  return looksLikePathRest(rest) || hasDriveOrUncPath(rest)
+}
+
+/**
  * Reads the scheme run that starts at `index`: a letter followed by up to
  * `MAX_SCHEME_LENGTH - 1` scheme characters, then `:`. Returns the colon's
  * index, or null when the run does not end in a colon.
@@ -250,6 +361,16 @@ const UNC_WINDOWS_ANYWHERE = /\\\\[^\\]+\\/
  */
 function hasDriveOrUncPath(path: string): boolean {
   if (UNC_WINDOWS_ANYWHERE.test(path)) return true
+  return driveOrUncIndex(path) !== -1
+}
+
+/**
+ * The index at which a drive path or a Windows UNC path starts in `path`, or
+ * -1. `hasDriveOrUncPath` is this test; the index is what lets a rewrite hide
+ * only the path (`https://host/[LOCAL_PATH]`) instead of the whole URL.
+ */
+function driveOrUncIndex(path: string): number {
+  const unc = UNC_WINDOWS_ANYWHERE.exec(path)
   for (let index = 0; index + 2 < path.length; index += 1) {
     if (!isAsciiLetter(path.charCodeAt(index))) continue
     if (path.charCodeAt(index + 1) !== 0x3a) continue
@@ -257,15 +378,15 @@ function hasDriveOrUncPath(path: string): boolean {
     if (next !== 0x2f && next !== 0x5c) continue
     const doubled = next === 0x2f && index + 3 < path.length && path.charCodeAt(index + 3) === 0x2f
     if (doubled && index > 0 && isAsciiAlphanumeric(path.charCodeAt(index - 1))) continue
-    return true
+    return unc !== null && unc.index < index ? unc.index : index
   }
-  return false
+  return unc === null ? -1 : unc.index
 }
 
 /**
  * The end of the URL's path: the first `?` (query) or `#` (fragment), if any,
  * or the whole string. What follows is the query or fragment, which is read
- * separately (see `hasLocalPathInValues`).
+ * separately (see `localPathSpanInValues`).
  */
 function urlPathEnd(rest: string): number {
   const query = rest.indexOf('?')
@@ -301,35 +422,69 @@ const MAX_NESTED_URL_DEPTH = 16
  * times, so the cost is linear in the string.
  */
 function isLocalPathInUrl(text: string, depth = 0): boolean {
-  if (text === '') return false
-  const pathEnd = urlPathEnd(text)
-  const path = text.slice(0, pathEnd)
-  if (path !== '') {
-    if (path.startsWith('/') || path.startsWith('~')) {
-      if (isLocalPathForm(path)) return true
-    } else if (hasDriveOrUncPath(path)) {
-      return true
-    } else if (hasLocalPathAfterEquals(path, depth)) {
-      // A drive path on the far side of an `=` in the path is a path too:
-      // `https+git://views.ws=/flowssh2` has one after the authority. The
-      // path is never read as a bare value: `localhost:8080` is an authority,
-      // and the `localhost:` in it is not a scheme.
-      return true
-    }
-  }
-  if (pathEnd === text.length) return false
-  // The query or fragment, without the `?` or `#` that opens it.
-  return hasLocalPathInValues(text.slice(pathEnd + 1), depth)
+  return localPathSpanInUrl(text, depth) !== null
+}
+
+/** A half-open span of text that names a place on the caller's disk. */
+interface Span {
+  readonly start: number
+  readonly end: number
 }
 
 /**
- * True when a URL path holds an `=` whose value names a place on the caller's
- * disk (`https+git://views.ws=/flowssh2`). Only the value side of an `=` is
- * read: the authority before it (`views.ws`, `host:443`) is a host name, and a
- * host name is never a scheme or a drive path. A path with no `=` costs one
- * pass.
+ * The span of a URL's path, or of one query or fragment *value*, that names a
+ * place on the caller's disk, or null. This is the classifying rule behind
+ * `isLocalPathInUrl`, and returning the span is what lets a rewrite hide only
+ * the local value (`https://host/x?path=[LOCAL_PATH]`) instead of the whole
+ * URL the value is part of.
+ *
+ * The path's authority rules still apply: a path that starts with `/` or `~`
+ * was written without an authority (`ssh:///home/ada`, `https://~/x`), so it
+ * is read as a bare token's path; otherwise the first segment is an authority
+ * (`host`, `user@host:port`) and a drive or UNC path anywhere in what follows
+ * names the caller's disk. The whole path is the span in that case — a URL's
+ * path is the URL, and a rewrite that kept the authority would keep the page.
+ *
+ * Every character belongs to one piece and is looked at a constant number of
+ * times, so the cost is linear in the string.
  */
-function hasLocalPathAfterEquals(path: string, depth: number): boolean {
+function localPathSpanInUrl(text: string, depth = 0): Span | null {
+  if (text === '') return null
+  const pathEnd = urlPathEnd(text)
+  if (pathEnd !== 0) {
+    const path = text.slice(0, pathEnd)
+    let pathSpan: Span | null = null
+    if (path.startsWith('/') || path.startsWith('~')) {
+      if (isLocalPathForm(path)) pathSpan = { start: 0, end: pathEnd }
+    } else {
+      const drive = driveOrUncIndex(path)
+      if (drive !== -1) {
+        pathSpan = { start: drive, end: pathEnd }
+      } else {
+        // A drive path on the far side of an `=` in the path is a path too:
+        // `https+git://views.ws=/flowssh2` has one after the authority. The
+        // path is never read as a bare value: `localhost:8080` is an authority,
+        // and the `localhost:` in it is not a scheme. Only the value is the
+        // span, so the authority stays readable.
+        pathSpan = localPathSpanAfterEquals(path, depth)
+      }
+    }
+    if (pathSpan !== null) return pathSpan
+  }
+  if (pathEnd === text.length) return null
+  // The query or fragment, without the `?` or `#` that opens it. A span found
+  // there starts after that character, which is where the search does.
+  return localPathSpanInValues(text, pathEnd + 1, depth)
+}
+
+/**
+ * The span of the first `=` value in a URL path that names a place on the
+ * caller's disk (`https+git://views.ws=/flowssh2`), or null. Only the value
+ * side of an `=` is read: the authority before it (`views.ws`, `host:443`) is
+ * a host name, and a host name is never a scheme or a drive path. A path with
+ * no `=` costs one pass.
+ */
+function localPathSpanAfterEquals(path: string, depth: number): Span | null {
   // One forward walk over the path; `indexOf` from each parameter's start
   // would rescan a long run of `&`s up to a distant `=`, which is quadratic.
   let cursor = 0
@@ -337,22 +492,25 @@ function hasLocalPathAfterEquals(path: string, depth: number): boolean {
   while (cursor <= path.length) {
     const code = cursor < path.length ? path.charCodeAt(cursor) : 0x26
     if (code === 0x26) {
-      if (equals !== -1 && isLocalPathValue(path, equals + 1, cursor, depth)) return true
+      if (equals !== -1 && isLocalPathValue(path, equals + 1, cursor, depth)) {
+        return { start: equals + 1, end: cursor }
+      }
       equals = -1
     } else if (equals === -1 && code === 0x3d) {
       equals = cursor
     }
     cursor += 1
   }
-  return false
+  return null
 }
 
 /**
- * True when a query, fragment, or URL path's text holds a parameter whose
- * value names a place on the caller's disk. The text is split at each `&` into
- * parameters, and each parameter at its first `=` into a name and a value;
- * names are not read, because a parameter's name is a label (`?path=…`) and
- * never a location.
+ * The span of the first query or fragment *value* that names a place on the
+ * caller's disk, or null. `text` holds only the query or fragment, the search
+ * starts at `from`, and each returned span is absolute within `text`. The text
+ * is split at each `&` into parameters, and each parameter at its first `=`
+ * into a name and a value; names are not read, because a parameter's name is a
+ * label (`?path=…`) and never a location.
  *
  * A value after `=` is read by the full value rule — every local-path form
  * counts there, `=` being main's separator (`?next=/home/ada` is a place on
@@ -364,13 +522,19 @@ function hasLocalPathAfterEquals(path: string, depth: number): boolean {
  * main's drive form needs no separator; a piece that is a whole URL is read as
  * a URL (`#https://other.example/x` is another page).
  *
+ * The span returned is the first value that names a place on this disk, or
+ * null. A parameter whose first `=` value is not a path is still read as a
+ * bare piece, because a nested `?` can move the first `=` past a drive path
+ * (`?C:\Users\Ada?x=1`): such a piece is hidden from its drive or UNC path
+ * on, and a piece with no such path is left alone.
+ *
  * Each parameter is found by one forward walk — `indexOf` from the current
  * position would rescan the whole string on every parameter, which is
  * quadratic in the number of parameters — and each character is looked at a
  * constant number of times.
  */
-function hasLocalPathInValues(text: string, depth: number): boolean {
-  let parameterStart = 0
+function localPathSpanInValues(text: string, from: number, depth: number): Span | null {
+  let parameterStart = from
   while (parameterStart <= text.length) {
     // Read the parameter up to its `&`, noting the first `=`.
     let parameterEnd = parameterStart
@@ -382,13 +546,29 @@ function hasLocalPathInValues(text: string, depth: number): boolean {
       parameterEnd += 1
     }
     if (equals !== -1) {
-      if (isLocalPathValue(text, equals + 1, parameterEnd, depth)) return true
-    } else if (parameterStart < parameterEnd) {
-      if (isLocalPathInBarePiece(text, parameterStart, parameterEnd, depth)) return true
+      if (isLocalPathValue(text, equals + 1, parameterEnd, depth)) {
+        return { start: equals + 1, end: parameterEnd }
+      }
+    }
+    if (
+      parameterStart < parameterEnd &&
+      isLocalPathInBarePiece(text, parameterStart, parameterEnd, depth)
+    ) {
+      // A piece that reads as a place on this disk as a whole, though its
+      // first `=` value does not: `?C:\Users\Ada?x=1` puts the drive path on
+      // the name side of the only `=`, and `?q=1&\\server\share\x?x=1`
+      // carries the UNC path into the next parameter. Main's drive and UNC
+      // forms needed no separator and redacted both. Only the drive or UNC
+      // path itself is hidden, so the rest of the query stays readable.
+      const localStart = driveOrUncIndex(text.slice(parameterStart, parameterEnd))
+      return {
+        start: localStart === -1 ? parameterStart : parameterStart + localStart,
+        end: parameterEnd,
+      }
     }
     parameterStart = parameterEnd + 1
   }
-  return false
+  return null
 }
 
 /**
@@ -401,14 +581,34 @@ function hasLocalPathInValues(text: string, depth: number): boolean {
  *   or `#` — neither `#` nor `&` is a separator main's rule accepts, and a
  *   `/` after another character has no separator before it (`#/home/ada`
  *   stays visible, as it did on main);
+ * - a `scheme:/…` after the opening slash (`#/smb://host/share`,
+ *   `#/file:///home/ada`) is the same form in a bare piece, and is read by the
+ *   scheme rule, so a disk scheme there is hidden exactly as it is elsewhere;
  * - a home path and a URL are read from the piece's start, a home path
  *   needing the separator main required.
  */
 function isLocalPathInBarePiece(text: string, start: number, end: number, depth: number): boolean {
   const first = text.charCodeAt(start)
   const rooted = first === 0x2f && text.charCodeAt(start + 1) !== 0x2f
-  if (!rooted && isLocalPathValue(text, start, end, depth)) return true
+  if (!rooted) {
+    if (isLocalPathValue(text, start, end, depth)) return true
+  } else if (hasSchemeFormAfterSlash(text, start + 1, end, depth)) {
+    return true
+  }
   return hasDriveOrUncPath(text.slice(start, end))
+}
+
+/**
+ * True when the bare piece's text after its opening `/` (`#/smb://host/share`)
+ * starts with a `scheme:` form that names a disk. A hosted scheme is read by
+ * its URL rule (`#/https://host/x` stays visible), a label scheme is a label,
+ * and a disk scheme is a place on this disk.
+ */
+function hasSchemeFormAfterSlash(text: string, start: number, end: number, depth: number): boolean {
+  if (start >= end) return false
+  const scheme = valueScheme(text, start, end)
+  if (scheme === null || scheme.length <= 1) return false
+  return schemeFormHidesLocalPath(scheme, text, start + scheme.length, depth)
 }
 
 /**
@@ -416,32 +616,37 @@ function isLocalPathInBarePiece(text: string, start: number, end: number, depth:
  * `start` is just after the `=` between a parameter's name and its value, or
  * the start of a bare query or fragment piece.
  *
- * A value that is a URL — hosted or not — is read by the URL rule: another
- * hosted page stays visible, while a disk scheme (`ftp://`) is host-local. The
- * scheme run is read from this value's start only, so a `host:port` in the
- * middle is never a scheme. A drive path (`C:\\Users\\Ada`, `aC:\\Users\\Ada`)
- * or a UNC path is host-local anywhere in the value; a rooted POSIX path or a
- * home path counts at the value's start, where main's separator rule would
- * have seen it.
+ * A value that is a URL — hosted or not — is read by the scheme rule the token
+ * rule uses, so the two cannot disagree: another hosted page stays visible, a
+ * disk scheme (`ftp://`) is host-local, and a label scheme (`urn:uuid:…`,
+ * `mailto:…`) is a label. A hosted scheme with a single slash (`https:/x`) is
+ * the drive path `s:/x` and is host-local in both places. The scheme run is
+ * read from this value's start only, so a `host:port` in the middle is never a
+ * scheme. A drive path (`C:\\Users\\Ada`, `aC:\\Users\\Ada`) or a UNC path is
+ * host-local anywhere in the value; a rooted POSIX path or a home path counts
+ * at the value's start, where main's separator rule would have seen it. A lone
+ * `/` is a value (`?q=/`), while a bare `/` after `#` or `&` is a piece and is
+ * read by `isLocalPathInBarePiece`.
  */
 function isLocalPathValue(text: string, start: number, end: number, depth: number): boolean {
   if (start >= end) return false
   const length = end - start
   const scheme = valueScheme(text, start, end)
-  // A one-letter "scheme" is a drive letter (`C:/…`), exactly as on the token
-  // rule: only a run of two or more characters names a scheme at all.
   if (scheme !== null && scheme.length > 1) {
-    const schemeEnd = start + scheme.length + 3
-    if (!NETWORK_SCHEMES.has(schemeFamily(scheme))) return true
-    return depth < MAX_NESTED_URL_DEPTH && isLocalPathInUrl(text.slice(schemeEnd, end), depth + 1)
+    const value = text.slice(start, end)
+    return schemeFormHidesLocalPath(scheme, value, scheme.length, depth)
   }
   const first = text.charCodeAt(start)
-  // A value that starts with `//` is the POSIX UNC spelling; one that starts
-  // with a single `/` is a rooted POSIX path. A bare `/` names nothing, as it
-  // does not at the end of text.
+  // A value that starts with `//` is the POSIX UNC spelling only when a
+  // second segment follows (`//server/share`); a bare `//` names nothing, as
+  // main's rule saw it. A value that starts with a single `/` is a rooted
+  // POSIX path. A bare `/` is a token main's rule saw at the end of a value
+  // (`?q=/` redacted on main), so a lone `/` counts here. `#/` stays visible,
+  // as it did on main: that is a bare piece, not a value (see
+  // `isLocalPathInBarePiece`).
   if (first === 0x2f) {
-    if (length > 1 && text.charCodeAt(start + 1) === 0x2f) return true
-    return length > 1 && isLocalPathForm(text.slice(start, end))
+    if (length > 2 && text.charCodeAt(start + 1) === 0x2f) return true
+    return isLocalPathForm(text.slice(start, end))
   }
   if (first === 0x7e && HOME_RELATIVE.test(text.slice(start, end))) return true
   return hasDriveOrUncPath(text.slice(start, end))
@@ -472,13 +677,12 @@ export function isHostLocalToken(token: string): boolean {
 
   const scheme = schemeOf(path)
   if (scheme !== null && scheme.length > 1) {
-    if (!NETWORK_SCHEMES.has(schemeFamily(scheme))) return true
-    // A hosted scheme may still carry a local path: `https://C:/Users/Ada`,
-    // `https://\\server\share` and `ssh:///home/ada` all name a place on the
-    // caller's disk. Only the URL's path is read — never its query or fragment
-    // — and an empty remainder names no path at all.
-    const rest = path.slice(scheme.length + 3)
-    return rest !== '' && isLocalPathInUrl(rest)
+    // The token and a query value go through one rule, so `https:/home/ada`
+    // is hidden in both places and `urn:uuid:1234` is a label in both. A
+    // hosted scheme may still carry a local path: `https://C:/Users/Ada`,
+    // `https://\\server\share` and `ssh:///home/ada` name a place on the
+    // caller's disk, and an empty remainder names no path at all.
+    return schemeFormHidesLocalPath(scheme, path, scheme.length, 0)
   }
 
   // Main's base rule, unchanged apart from the POSIX UNC spelling: a drive path
@@ -486,6 +690,31 @@ export function isHostLocalToken(token: string): boolean {
   // POSIX token, a bare `/` included. The scheme check above already returned
   // for any URL, so `s://` inside `https://` is never read as a drive path.
   return isLocalPathForm(path)
+}
+
+/**
+ * The token with only the local part hidden, for a token that is a whole
+ * hosted URL: `https://host/[LOCAL_PATH]` for
+ * `https://host/x?path=C:\Users\Ada`, and the token unchanged when it is not
+ * host-local or is a bare local path. `marker` is what the hidden part becomes
+ * (`[LOCAL_PATH]`), and the caller supplies it so this module does not depend
+ * on the redaction markers.
+ *
+ * The leading separator and any trailing backtick the match kept stay in place,
+ * exactly as they do for a token replaced whole.
+ */
+export function redactUrlToken(token: string, marker: string): string {
+  const leading = LEADING_SEPARATOR.exec(token)?.[0] ?? ''
+  const withoutLeading = token.slice(leading.length)
+  const trailing = TRAILING_BACKTICK.exec(withoutLeading)?.[0] ?? ''
+  const path = withoutLeading.slice(0, withoutLeading.length - trailing.length)
+  const scheme = schemeOf(path)
+  if (scheme === null || scheme.length <= 1) return token
+  if (schemeKind(scheme) !== 'hosted' || !path.startsWith('://', scheme.length)) return token
+  const rest = path.slice(scheme.length + 3)
+  const span = localPathSpanInUrl(rest)
+  if (span === null) return token
+  return `${leading}${path.slice(0, scheme.length + 3)}${rest.slice(0, span.start)}${marker}${rest.slice(span.end)}${trailing}`
 }
 
 /**
@@ -659,6 +888,23 @@ function matchAt(text: string, index: number): HostPathMatch | null {
  * a leading separator and any trailing backtick.
  */
 export function replaceHostPathTokens(text: string, replace: (token: string) => string): string {
+  return replaceHostPathTokensWith(text, replace, replace)
+}
+
+/**
+ * Replaces each host-path token with what `replace` returns, and, when the
+ * token is a whole hosted URL that is host-local only because of one path or
+ * query/fragment value, with what `replaceInUrl` returns instead: the token
+ * with just that value replaced. A whole value is never hidden because of one
+ * of its parts — `https://api.example.test?tenant=urn:uuid:1234` stays
+ * persistable, and a URL whose path holds a drive path becomes
+ * `https://host/[LOCAL_PATH]`, not `[LOCAL_PATH]`.
+ */
+export function replaceHostPathTokensWith(
+  text: string,
+  replace: (token: string) => string,
+  replaceInUrl: (token: string) => string,
+): string {
   if (!text.includes('/') && !text.includes('\\') && !text.includes(':')) return text
   const matches = findHostPathMatches(text)
   if (matches.length === 0) return text
@@ -668,11 +914,29 @@ export function replaceHostPathTokens(text: string, replace: (token: string) => 
   const pieces: string[] = []
   let cursor = 0
   for (const match of matches) {
-    pieces.push(text.slice(cursor, match.index), replace(match.token))
+    pieces.push(text.slice(cursor, match.index), replaceToken(match.token, replace, replaceInUrl))
     cursor = match.index + match.token.length
   }
   pieces.push(text.slice(cursor))
   return pieces.join('')
+}
+
+/**
+ * The replacement for one token: `replace` unless the token is a hosted URL
+ * that is host-local because of one of its parts, in which case
+ * `replaceInUrl` rewrites only that part.
+ */
+function replaceToken(
+  token: string,
+  replace: (token: string) => string,
+  replaceInUrl: (token: string) => string,
+): string {
+  const replacement = replace(token)
+  if (replacement === token) return token
+  // A token the URL rewriter leaves alone (a bare path, a disk scheme, a
+  // nested URL in a value) is replaced whole, as before.
+  const inUrl = replaceInUrl(token)
+  return inUrl === token ? replacement : inUrl
 }
 
 /**

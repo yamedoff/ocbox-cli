@@ -3,7 +3,11 @@ import { describe, expect, it } from 'vitest'
 import { mapApiFailureToOcboxError } from '../../src/api/client/errors.js'
 import { RedactedDetailsSchema } from '../../src/errors/index.js'
 import { findSensitiveMaterial, REDACTED_VALUE, redactForOutput } from '../../src/security/index.js'
-import { hasHostLocalPath } from '../../src/security/route-path.js'
+import {
+  hasHostLocalPath,
+  isHostLocalToken,
+  isServerRoutePath,
+} from '../../src/security/route-path.js'
 
 const REQUEST_ID = '11111111-1111-4111-8111-111111111111'
 
@@ -277,6 +281,463 @@ describe('the four classifiers agree on a shared corpus', () => {
         expect(RedactedDetailsSchema.safeParse({ nextStep: value }).success).toBe(false)
       }
     }
+  })
+})
+
+/**
+ * The permanent differential against `origin/main`: every string main hides,
+ * this branch hides too.
+ *
+ * The rule is pinned by freezing main's two expressions here, character for
+ * character (`MAIN_HOST_PATH_TOKEN`, `MAIN_LOCAL_PATH_BASE`, both from
+ * `src/security/route-path.ts` on main), so the property does not change when
+ * the branch's own rule does; a string this branch stops hiding fails the run.
+ *
+ * The generator places a local-path shape in *every position* a URL has — the
+ * path itself, a later path segment, a query name, a query value, a second
+ * query value, a bare query piece, a fragment, a fragment value, a bare
+ * fragment piece, a nested URL's query and fragment, and a value after an `=`
+ * in the path — under every hosted scheme and authority shape, plus the
+ * shapes the round-6 reviewer named (a single-slash hosted scheme inside a
+ * value, a lone `/` value, drive and UNC paths in bare query and fragment
+ * pieces, fragment-only URLs and nested URLs). It runs 50,000 cases on every
+ * CI run and accepts `PROPERTY_RUNS` to raise the count offline.
+ */
+describe('every string main hides, this branch hides too', () => {
+  // main's `HOST_PATH_TOKEN` and `LOCAL_PATH_BASE`, verbatim.
+  const MAIN_HOST_PATH_TOKEN =
+    /(?:[A-Za-z]:\\[^\s"']*|[A-Za-z]:\/(?!\/)[^\s"']*|\\\\[^\\]+\\[^\s"']*|(?:^|[\s"'`(=])\/(?!\/)(?:[^\s"']+|$))/g
+  const MAIN_LOCAL_PATH_BASE = /(?:[A-Za-z]:[\\/]|\\\\[^\\]+\\|(?:^|[\s"'`(=])\/(?!\/)(?:\S|$))/
+
+  /**
+   * main's `hasHostLocalPath`, frozen: the token rule, server routes set
+   * aside, then the base rule on each token.
+   */
+  function mainHidesLocalPath(value: string): boolean {
+    for (const match of value.matchAll(MAIN_HOST_PATH_TOKEN)) {
+      const token = match[0]
+      if (!MAIN_LOCAL_PATH_BASE.test(token)) continue
+      if (isServerRouteTokenForMain(token)) continue
+      return true
+    }
+    return false
+  }
+
+  /**
+   * main's `isServerRouteToken`. The template list is the same on both sides;
+   * the one route difference is the branch's trailing-slash relaxation (gap 3:
+   * `/v1/sizes/` is the sizes page), which main did not have. A path ending in
+   * `/` matched no template on main, so that is the only case to set aside.
+   */
+  function isServerRouteTokenForMain(token: string): boolean {
+    const path = token.replace(/^[\s"'`(=]+/, '').replace(/`$/, '')
+    if (path.endsWith('/')) return false
+    return isServerRoutePath(path)
+  }
+
+  const LOCAL_PATHS = [
+    '/home/ada',
+    '/Users/Ada/.ssh/id_rsa',
+    'C:\\Users\\Ada',
+    'C:/Users/Ada',
+    'C://Users/Ada',
+    '\\\\server\\share\\x',
+    '//server/share/x',
+    '~/x',
+    '~/.ssh/id_rsa',
+    '~root/x',
+  ] as const
+
+  const HOSTED = ['https', 'http', 'ssh', 'git', 'ws', 'wss', 'git+ssh'] as const
+  const NON_HOSTED = [
+    'file',
+    'smb',
+    'ftp',
+    'vscode',
+    'nfs',
+    's3',
+    'gs',
+    'oauth',
+    'ssh2',
+    'urn',
+    'mailto',
+    'tel',
+    'data',
+    'about',
+    'tag',
+    'magnet',
+    'news',
+    'javascript',
+    'chrome',
+    'view-source',
+    'openid',
+  ] as const
+  const QUERY_NAMES = [
+    'q',
+    'u',
+    'next',
+    'path',
+    'uri',
+    'redirect',
+    'target',
+    'x',
+    'tenant',
+  ] as const
+  const HOSTED_URLS = [
+    'https://host/x',
+    'https://host/v1/sizes',
+    'http://localhost:8080/docs',
+    'https://opencloudbox.dev/app/billing',
+    'wss://gateway.example/stream',
+  ] as const
+
+  /** A value that names a place on this disk, in one of the shapes main hid. */
+  const localValue = fc.constantFrom(
+    ...LOCAL_PATHS,
+    ...LOCAL_PATHS.map((path) => `${path}?x=1`),
+    ...LOCAL_PATHS.map((path) => `${path}#top`),
+  )
+
+  /** A whole URL: a hosted scheme, an authority shape, and a path. */
+  const hostedUrl = fc
+    .tuple(
+      fc.constantFrom(...HOSTED),
+      fc.constantFrom('', 'host', 'host:8080', 'user@host', 'api.example.test'),
+      fc.constantFrom('/x', '/v1/sizes', '/a/b', '', '/app/billing'),
+    )
+    .map(([scheme, authority, path]) => `${scheme}://${authority}${path}`)
+
+  /** A nested URL: a hosted URL whose query value is a local shape. */
+  const nestedUrl = fc
+    .tuple(hostedUrl, fc.constantFrom(...QUERY_NAMES), localValue)
+    .map(([url, name, value]) => `${url}?${name}=${value}`)
+
+  /**
+   * Everything a URL can carry: a value that is a local path, a nested URL, a
+   * fragment-only URL, a single-slash scheme, a non-hosted scheme, a lone `/`,
+   * a drive or UNC path in a bare piece, or a label scheme.
+   */
+  const urlPart = fc.oneof(
+    localValue,
+    nestedUrl.map((url) => `u=${url}`),
+    fc
+      .constantFrom(...HOSTED)
+      .chain((scheme) =>
+        fc.constantFrom(...LOCAL_PATHS.map((path) => `${scheme}:${path}`)).map((value) => value),
+      ),
+    fc
+      .constantFrom(...NON_HOSTED)
+      .chain((scheme) =>
+        fc
+          .constantFrom(
+            `${scheme}:rest`,
+            `${scheme}:/x`,
+            `${scheme}://host/x`,
+            `${scheme}://C:/Users/Ada`,
+            `${scheme}:C:/Users/Ada`,
+          )
+          .map((text) => `x=${text}`),
+      ),
+    fc.constantFrom('q=/'),
+    fc.constantFrom('q=//'),
+    fc.constantFrom('/C:\\Users\\Ada'),
+    fc.constantFrom('/C:/Users/Ada'),
+    fc.constantFrom('C:\\Users\\Ada'),
+    fc.constantFrom('C:/Users/Ada'),
+    fc.constantFrom('\\\\server\\share\\x'),
+    fc.constantFrom('//server/share/x'),
+    fc.constantFrom('/'),
+    fc.constantFrom('#/home/ada'),
+    fc.constantFrom(...LOCAL_PATHS.map((path) => `file://${path}`)).map((value) => `u=${value}`),
+    fc.constantFrom(...HOSTED_URLS),
+  )
+
+  /** A URL with the part in one of its positions. */
+  const urlWithPart = fc.tuple(hostedUrl, urlPart, fc.nat(9)).map(([url, part, position]) => {
+    switch (position) {
+      case 0:
+        return `${url}?${part}`
+      case 1:
+        return `${url}#${part}`
+      case 2:
+        return `${url}?q=1&${part}`
+      case 3:
+        return `${url}#${part}&x=1`
+      case 4:
+        return `${url}?${part}#top`
+      case 5:
+        return `${url}?u=${url}?${part}`
+      case 6:
+        return `${url}#u=${url}?${part}`
+      case 7:
+        return `${url}/${part}`
+      case 8:
+        return `${url}?=1&${part}&=2`
+      default:
+        return `${url}#${part}`
+    }
+  })
+
+  /** The review's shapes as a whole value, not only inside a URL. */
+  const standalone = fc.oneof(
+    localValue,
+    fc.constantFrom(
+      ...LOCAL_PATHS.map((path) => `See ${path} for the log.`),
+      ...LOCAL_PATHS.map((path) => `\u00a0${path}`),
+      'https://host/x?u=https:/home/ada',
+      'https://host/x#file:///home/ada',
+      '#~/x',
+      '#smb://host/share',
+      '#//server/share',
+      '#/home/ada',
+      'https://host/x#/',
+      'https://host/x?q=/',
+      'https://host/x?/C:\\Users\\Ada',
+      'https://host/x#/C:/Users/Ada',
+      'https://api.example.test?tenant=urn:uuid:1234',
+    ),
+    urlWithPart,
+  )
+
+  const value = fc.oneof(standalone, urlWithPart, fc.constant(''), fc.constant('/'))
+
+  // biome-ignore lint/complexity/useLiteralKeys: TS4111 needs the indexed form here
+  const RUNS = Number(process.env['PROPERTY_RUNS'] ?? '50000')
+
+  it(`hides every string main hides (${RUNS.toLocaleString('en-US')} cases)`, () => {
+    let misses = 0
+    let firstMiss = ''
+    fc.assert(
+      fc.property(value, (text) => {
+        if (mainHidesLocalPath(text) && !hasHostLocalPath(text)) {
+          misses += 1
+          if (firstMiss === '') firstMiss = text
+        }
+      }),
+      { numRuns: RUNS, seed: 0x9e3779b9 },
+    )
+    expect(misses, `first missed string: ${JSON.stringify(firstMiss)}`).toBe(0)
+  })
+
+  it('agrees with `redactForOutput` on every case, and hides no URL whole', () => {
+    fc.assert(
+      fc.property(value, (text) => {
+        const redacted = redactForOutput(text)
+        // Whatever main hid, output hid too: a string main caught is never
+        // printed unchanged.
+        if (mainHidesLocalPath(text)) expect(redacted).not.toBe(text)
+        // The two definition sites agree: a string the classifier calls
+        // host-local is redacted by output, and one it clears prints whole.
+        if (hasHostLocalPath(text)) expect(String(redacted)).toContain('[LOCAL_PATH]')
+        else expect(redacted).toBe(text)
+        // One query value is never a reason to replace a whole URL: a hosted
+        // URL with a local path leaves its scheme and authority readable. A
+        // URL with no authority (`https:///x`, a rooted path after the
+        // slashes) has no authority to keep, so it is not checked.
+        // A scheme is two or more characters; `C://x` is a drive path.
+        const hosted = /^[A-Za-z][A-Za-z0-9+.-]+:\/\/[^\s"'.?/]/.exec(text)
+        if (hosted !== null && redacted !== text) {
+          // The authority and scheme survive; only the local part is hidden.
+          if (!String(redacted).startsWith(hosted[0])) {
+            throw new Error(
+              `whole URL replaced: ${JSON.stringify(text)} -> ${JSON.stringify(redacted)}`,
+            )
+          }
+        }
+      }),
+      { numRuns: RUNS, seed: 0x9e3779b9 },
+    )
+  })
+})
+
+/**
+ * The reviewer's decision 4 restated as a unit rule: a `word:rest` value is a
+ * disk location only when its rest looks like a path, and a whole URL is never
+ * replaced because one of its query values is a label. `isLocalPathValue` is
+ * internal to the module, so the rule is pinned through the three public
+ * classifiers, which all read a query value the same way.
+ */
+describe('a query value decides by its own shape, never the URL’s', () => {
+  it.each([
+    'https://api.example.test?tenant=urn:uuid:1234',
+    'https://api.example.test/authorize?login_hint=mailto:ada@example.com',
+    'https://api.example.test/cb?next=urn:example:tenant&state=abc',
+    'https://api.example.test/x?z=tel:+15550100',
+  ])('keeps an issuer persistable when its query value is a label: %s', async (issuer) => {
+    // The persistence guard and the schema read the same classifier, so an
+    // issuer like this must be accepted and printed unchanged.
+    const { AuthMetadataSchema, isPersistableAuthMetadata } = await import(
+      '../../src/auth/metadata.js'
+    )
+    const candidate = AuthMetadataSchema.parse({
+      clientId: 'ocb_cli',
+      expiresAt: null,
+      identity: { accountId: 'default', kind: 'hosted-oauth', provider: 'ocbox' },
+      issuer,
+      schemaVersion: 1,
+      scopes: ['source:read'],
+      updatedAt: '2026-09-11T12:00:00.000Z',
+    })
+    expect(isPersistableAuthMetadata(candidate)).toBe(true)
+    expect(redactForOutput(issuer)).toBe(issuer)
+  })
+})
+
+/**
+ * Decision 4: `urn:uuid:…`, `mailto:…`, `tel:`, `data:`, `about:`, `tag:`,
+ * `magnet:`, `news:`, `javascript:`, `chrome:`, `view-source:` and
+ * `openid:profile` are labels, not disk locations, so they stay visible — and
+ * so does an issuer whose query value is one. Any other `word:rest` value is a
+ * disk location only when its rest looks like a path, so `foo:bar` and
+ * `foo:rest` stay visible while `foo:/x` and `foo://host/share` do not.
+ */
+describe('a label scheme is not a disk location', () => {
+  it.each([
+    'urn:uuid:1234',
+    'mailto:ada@example.com',
+    'tel:+15550100',
+    'data:text/plain;base64,SGVsbG8=',
+    'about:blank',
+    'tag:example.test,2026:item',
+    'magnet:?xt=urn:btih:abcd',
+    'news:comp.lang.ada',
+    'javascript:void(0)',
+    'chrome://settings',
+    'view-source:https://x/y',
+    'openid:profile',
+    'foo:bar',
+    'foo:rest',
+    'https://api.example.test?tenant=urn:uuid:1234',
+    'https://api.example.test/authorize?issuer=urn:example:tenant',
+    'https://host/x?q=mailto:ada@example.com',
+    'https://host/x#tag:example.test',
+  ])('keeps a label visible: %s', (text) => {
+    expect(hasHostLocalPath(text)).toBe(false)
+    // The URL stays as written: no part of it is hidden.
+    expect(redactForOutput(text)).toBe(text)
+    expect(RedactedDetailsSchema.safeParse({ nextStep: text }).success).toBe(true)
+  })
+
+  it.each([
+    'foo:/x',
+    'foo:/home/ada',
+    'foo:\\x',
+    'urn:/x',
+    'urn:C:/x',
+    'foo://host/share',
+    'file:///home/ada',
+    'chrome:/settings',
+    'tel:/x',
+  ])('hides a path behind any scheme: %s', (text) => {
+    expect(hasHostLocalPath(text)).toBe(true)
+    expect(redactForOutput(text)).toContain('[LOCAL_PATH]')
+    expect(findSensitiveMaterial(text)).toContainEqual({ kind: 'local-path', path: [] })
+  })
+
+  it('persists an issuer whose query value is a label', async () => {
+    const { AuthMetadataSchema, isPersistableAuthMetadata } = await import(
+      '../../src/auth/metadata.js'
+    )
+    const candidate = AuthMetadataSchema.parse({
+      clientId: 'ocb_cli',
+      expiresAt: null,
+      identity: { accountId: 'default', kind: 'hosted-oauth', provider: 'ocbox' },
+      issuer: 'https://api.example.test?tenant=urn:uuid:1234',
+      schemaVersion: 1,
+      scopes: ['source:read'],
+      updatedAt: '2026-09-11T12:00:00.000Z',
+    })
+    expect(isPersistableAuthMetadata(candidate)).toBe(true)
+  })
+})
+
+/**
+ * The two shapes the reviewer's mutations must break. Each mutation is one
+ * defect, and each test below pins the shape that defect lets through:
+ *
+ * - removing the drive/UNC fallback in `isLocalPathInBarePiece` drops a drive
+ *   path written in a query or fragment piece with no `=` (`?/C:\Users\Ada`,
+ *   `#/C:/Users/Ada`), which main caught;
+ * - making `urlPathEnd` ignore `#` reads the fragment as part of the path, so
+ *   a fragment-only disk URL (`https://host/x#file:///home/ada`) is never
+ *   read as a URL and leaks.
+ */
+describe('the two shapes the reviewer’s mutations break', () => {
+  it.each([
+    { value: 'https://host/x?/C:\\Users\\Ada', leaked: 'C:\\Users\\Ada' },
+    { value: 'https://host/x#/C:/Users/Ada', leaked: 'C:/Users/Ada' },
+    { value: '?/C:\\Users\\Ada', leaked: 'C:\\Users\\Ada' },
+    { value: '#/C:/Users/Ada', leaked: 'C:/Users/Ada' },
+    { value: 'https://host/x#\\\\server\\share\\x', leaked: 'server\\share' },
+  ])('hides a drive or UNC path in a bare query or fragment piece: $value', ({ value, leaked }) => {
+    expect(hasHostLocalPath(value)).toBe(true)
+    expect(redactForOutput(value)).not.toContain(leaked)
+    expect(findSensitiveMaterial(value)).toEqual([{ kind: 'local-path', path: [] }])
+    expect(RedactedDetailsSchema.safeParse({ nextStep: value }).success).toBe(false)
+  })
+
+  it.each([
+    { value: 'https://host/x#file:///home/ada', leaked: '/home/ada' },
+    { value: 'https://host/x#file:///C:/Users/Ada', leaked: 'C:/Users/Ada' },
+    { value: 'https://host/x#smb://host/share', leaked: 'host/share' },
+    { value: '#file:///home/ada', leaked: '/home/ada' },
+    { value: '#smb://host/share', leaked: 'host/share' },
+  ])('hides a disk-scheme URL in a fragment: $value', ({ value, leaked }) => {
+    expect(hasHostLocalPath(value)).toBe(true)
+    expect(redactForOutput(value)).not.toContain(leaked)
+    expect(redactForOutput(value)).toContain('[LOCAL_PATH]')
+    expect(findSensitiveMaterial(value)).toEqual([{ kind: 'local-path', path: [] }])
+    expect(RedactedDetailsSchema.safeParse({ nextStep: value }).success).toBe(false)
+  })
+
+  it.each([
+    { value: 'https://host/x#~/x', leaked: '~/x' },
+    { value: 'https://host/x#//server/share', leaked: 'server/share' },
+    { value: 'https://host/x#u=file:///home/ada', leaked: '/home/ada' },
+    { value: 'https://host/x#u=s3://bucket/key', leaked: 'bucket/key' },
+  ])(
+    'hides a home, POSIX UNC or disk-scheme URL in a fragment value: $value',
+    ({ value, leaked }) => {
+      expect(hasHostLocalPath(value)).toBe(true)
+      expect(redactForOutput(value)).not.toContain(leaked)
+      expect(findSensitiveMaterial(value)).toEqual([{ kind: 'local-path', path: [] }])
+    },
+  )
+
+  it('leaves a bare fragment that is only a rooted path or a label visible', () => {
+    // `#/home/ada` is a bare rooted fragment, typically a single-page-app
+    // route, and main kept it visible; `#/` names nothing. Neither is a place
+    // on this disk on its own.
+    expect(hasHostLocalPath('#/home/ada')).toBe(false)
+    expect(hasHostLocalPath('#/')).toBe(false)
+    expect(redactForOutput('#/home/ada')).toBe('#/home/ada')
+  })
+})
+
+/**
+ * Decision 3: `isLocalPathValue` and `isHostLocalToken` must agree on a hosted
+ * scheme with one slash. That spelling is the drive path `s:/…` to main's
+ * drive form, so it is hidden in a value exactly as it is in a token —
+ * `?u=https:/home/ada` is the leak the round-6 reviewer found.
+ */
+describe('a hosted scheme with one slash is a drive path in both places', () => {
+  it.each([
+    'https:/home/ada',
+    'ssh:/Users/Ada',
+    'ws:/home/ada',
+    'git:/x',
+    'http:/home/ada',
+    'wss:/~/x',
+    'https:/C:/Users/Ada',
+  ] as const)('hides the token and the value alike: %s', (path) => {
+    const query = `https://host/x?u=${path}`
+    const fragment = `https://host/x#u=${path}`
+    expect(isHostLocalToken(path)).toBe(true)
+    expect(hasHostLocalPath(query)).toBe(true)
+    expect(hasHostLocalPath(fragment)).toBe(true)
+    // Only the value is hidden; the URL around it stays readable.
+    expect(redactForOutput(query)).toBe('https://host/x?u=[LOCAL_PATH]')
+    expect(redactForOutput(fragment)).toBe('https://host/x#u=[LOCAL_PATH]')
   })
 })
 
