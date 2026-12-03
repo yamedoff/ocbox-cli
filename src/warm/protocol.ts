@@ -24,6 +24,13 @@ export const WarmRequestSchema = z.discriminatedUnion('op', [
     secret: z.string().min(1).optional(),
     v: z.literal(WARM_PROTOCOL_VERSION),
   }),
+  // A client whose background work was turned off asks an earlier daemon to
+  // stop; the daemon answers `ok` and exits.
+  z.strictObject({
+    op: z.literal('shutdown'),
+    secret: z.string().min(1).optional(),
+    v: z.literal(WARM_PROTOCOL_VERSION),
+  }),
 ])
 
 export type WarmRequest = z.infer<typeof WarmRequestSchema>
