@@ -76,6 +76,7 @@ function harness(
     refresh?: (refreshToken: string) => Promise<ReturnType<typeof tokenPair>>
     revoke?: () => Promise<void>
     openResult?: boolean
+    readIdentity?: (accessToken: string, signal?: AbortSignal) => Promise<string | null>
   } = {},
 ): Harness {
   const credentials = new MemoryCredentialStore()
@@ -111,6 +112,7 @@ function harness(
     loginTimeoutMilliseconds: 5_000,
     metadataStore: metadata,
     oauth: () => oauthPort,
+    ...(options.readIdentity === undefined ? {} : { readIdentity: options.readIdentity }),
   })
   return {
     credentials,
@@ -173,6 +175,65 @@ describe('auth session service', () => {
     })
     expect(result.browserOpened).toBe(true)
     expect(h.open).toHaveBeenCalledTimes(1)
+  })
+
+  it('records the new token’s subject in the committed metadata', async () => {
+    // Without this read the first hosted command after login had to learn the
+    // account over the network; an offline first command then could not name
+    // it. The subject is not a secret, so it may sit beside the issuer.
+    const seen: string[] = []
+    const signals: Array<AbortSignal | undefined> = []
+    const controller = new AbortController()
+    const h = harness({
+      readIdentity: async (accessToken, signal) => {
+        seen.push(accessToken)
+        signals.push(signal)
+        return 'user-a'
+      },
+    })
+    await h.service.login({
+      signal: controller.signal,
+      onAuthorizationUrl: (url) => {
+        const redirectUri = new URL(url).searchParams.get('redirect_uri') ?? ''
+        const state = new URL(url).searchParams.get('state') ?? ''
+        setTimeout(() => void sendCallback(redirectUri, CODE, state), 10)
+      },
+    })
+    expect(seen).toEqual(['a'.repeat(48)])
+    // The read carries the login's own cancellation signal, so Ctrl+C stops it.
+    expect(signals).toEqual([controller.signal])
+    expect(h.metadata.value?.subject).toBe('user-a')
+    // The subject read happens before the commit, so a listener-visible login
+    // never returns with metadata a later command would have to re-resolve.
+    expect(JSON.stringify(h.metadata.value)).not.toContain('a'.repeat(48))
+  })
+
+  it('still completes the login when the subject read fails or is unavailable', async () => {
+    for (const readIdentity of [
+      () =>
+        Promise.reject(
+          new OcboxError({
+            code: 'PROVIDER_UNAVAILABLE',
+            message: 'down',
+            requestId: newRequestId(),
+          }),
+        ),
+      () => Promise.resolve(null),
+    ]) {
+      const h = harness({ readIdentity })
+      const result = await h.service.login({
+        openBrowser: false,
+        onAuthorizationUrl: (url) => {
+          const redirectUri = new URL(url).searchParams.get('redirect_uri') ?? ''
+          const state = new URL(url).searchParams.get('state') ?? ''
+          setTimeout(() => void sendCallback(redirectUri, CODE, state), 10)
+        },
+      })
+      expect(result.loggedIn).toBe(true)
+      expect(h.metadata.value?.subject).toBeUndefined()
+      // The credential is committed exactly as before.
+      expect(h.credentials.sets).toHaveLength(1)
+    }
   })
 
   it('does not persist anything when the token exchange fails', async () => {

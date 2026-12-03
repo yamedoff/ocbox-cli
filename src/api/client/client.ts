@@ -457,6 +457,9 @@ export class OcboxApiClient {
       nextStep: envelope.nextStep,
       limitName: envelope.limitName,
       limitValue: envelope.limitValue,
+      // `envelopeOf` reads the Worker's flat `AUTH_REFUSED` body as just a
+      // code and reason; the mapper then supplies the closed catalogue's text.
+      flatAuthRefusal: envelope.code === 'AUTH_REFUSED',
       status: result.status,
     })
   }

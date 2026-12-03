@@ -66,6 +66,14 @@ OAuth query `response_type`, `client_id`, `redirect_uri`, `scope`, `state`,
 consent refusal.
 
 `login` prints/opens the authorization URL and waits for the loopback callback.
+After the token exchange it makes one `GET /v1/me` call with the new token
+(through the same authenticated transport, deadline and response-size ceiling
+as every other call, and never through the credential store) to record
+`actor.userId` in the metadata. That read is best effort: a timeout or any
+other failure leaves the metadata without a subject and does not fail the
+login. Ctrl+C during the read cancels the login, and nothing is saved. A subject the
+metadata guards would refuse (for example a path-shaped user id) is dropped,
+so the login still commits.
 `--no-browser` forces the manual-open path, which prints the same safe
 authorization URL and keeps the listener active. `status` reports only
 logged-in/expiry/scope facts; when the access token has expired it

@@ -65,7 +65,13 @@ function discardBody(response: Response): void {
 }
 
 export interface AuthenticatedHttpClientOptions {
-  readonly tokens: HostedTokenManager
+  /**
+   * The stored credential this client attaches. Optional only for a client
+   * that exclusively sends explicit tokens through {@link
+   * AuthenticatedHttpClient.requestWithToken} (the login identity read, whose
+   * token is not in the store yet); `request` refuses to run without one.
+   */
+  readonly tokens?: HostedTokenManager | undefined
   readonly fetch: FetchPort
   readonly timeoutMilliseconds: number
   /**
@@ -114,6 +120,17 @@ function pause(milliseconds: number, signal: AbortSignal | undefined): Promise<v
 function assertContractIdempotencyKey(value: string): void {
   if (!IDEMPOTENCY_KEY_PATTERN.test(value)) {
     throw new TypeError('The idempotency key must be 1-128 characters from [A-Za-z0-9._:-]')
+  }
+}
+
+/**
+ * The contract's opaque-token shape (`OPAQUE_TOKEN` in `oauth-client.ts`): a
+ * just-issued access token always meets it, and a value outside it can never
+ * be a usable bearer, so it is refused before it could reach the wire.
+ */
+function assertContractAccessToken(value: string): void {
+  if (value.length < 16 || value.length > 16_384 || !/^[\x21-\x7e]+$/.test(value)) {
+    throw new TypeError('The access token must be an opaque printable token')
   }
 }
 
@@ -227,6 +244,27 @@ export class AuthenticatedHttpClient {
     this.#apiBase = certifiedApiBase(options.apiOrigin)
   }
 
+  /**
+   * Sends one request with an explicit bearer instead of the stored
+   * credential, through the same origin binding, redirect refusal, timeout,
+   * retry, and cancellation handling as {@link request}. It never reads,
+   * refreshes, or clears the credential store, so it cannot trigger a rotation
+   * or disturb a login that is still committing. `ocbox auth login` uses it to
+   * read the new token's `/v1/me` before the credential is written.
+   */
+  async requestWithToken(
+    request: AuthenticatedRequest,
+    accessToken: string,
+  ): Promise<AuthenticatedFetchResult> {
+    assertContractAccessToken(accessToken)
+    if (request.idempotencyKey !== undefined) {
+      assertContractIdempotencyKey(request.idempotencyKey)
+    }
+    // Destination binding still happens before the token can reach a URL.
+    const target = requestTargetOf(request, this.#apiBase)
+    return this.#send(request, target, accessToken)
+  }
+
   async request(request: AuthenticatedRequest): Promise<AuthenticatedFetchResult> {
     // Reject a non-contract idempotency key before it can authorize a retry.
     if (request.idempotencyKey !== undefined) {
@@ -234,7 +272,11 @@ export class AuthenticatedHttpClient {
     }
     // Destination binding happens before any credential is read from the store.
     const target = requestTargetOf(request, this.#apiBase)
-    const credential = await this.#options.tokens.getValidCredential(request.signal)
+    const tokens = this.#options.tokens
+    if (tokens === undefined) {
+      throw new TypeError('This authenticated client has no stored credential to attach')
+    }
+    const credential = await tokens.getValidCredential(request.signal)
     const usedToken = credential.accessToken
     let result = await this.#send(request, target, usedToken)
     // Rotation plus the retry is only justified when the request is safe to
@@ -248,7 +290,7 @@ export class AuthenticatedHttpClient {
       if (result.response.status === 401) {
         let cleared: boolean
         try {
-          cleared = await this.#options.tokens.clearIfToken(token, request.signal)
+          cleared = await tokens.clearIfToken(token, request.signal)
         } catch (error) {
           discardBody(result.response)
           throw error
@@ -269,7 +311,11 @@ export class AuthenticatedHttpClient {
     // the shared auth-state gate. A direct store read here could otherwise
     // adopt a token written by a concurrent login without validating its
     // issuer/client/scope metadata.
-    const refreshed = await this.#options.tokens.refresh({
+    const tokens = this.#options.tokens
+    if (tokens === undefined) {
+      throw new TypeError('This authenticated client has no stored credential to refresh')
+    }
+    const refreshed = await tokens.refresh({
       rejectedAccessToken: usedToken,
       ...(signal === undefined ? {} : { signal }),
     })

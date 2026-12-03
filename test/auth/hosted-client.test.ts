@@ -3,6 +3,7 @@ import { AuthBindingError } from '../../src/auth/errors.js'
 import {
   createAuthenticatedTransport,
   createHostedApiClient,
+  createLoginSubjectReader,
 } from '../../src/auth/hosted-client.js'
 import type { FetchPort } from '../../src/auth/ports.js'
 import { credentialFromTokenPair, HostedTokenManager } from '../../src/auth/token-manager.js'
@@ -306,5 +307,98 @@ describe('hosted API client adapter', () => {
       tokens: hangingHarness.tokens,
     })
     await expect(hanging.listProjects()).rejects.toMatchObject({ code: 'PROVIDER_TIMEOUT' })
+  })
+
+  it('reads the login subject through the authenticated transport, with a deadline and no store access', async () => {
+    // The login token is not in the store yet. The read must not touch it, and
+    // it must carry the same origin binding, user agent, and deadline as every
+    // other authenticated call.
+    const requests: Array<{ headers: Headers; signal: AbortSignal | null; url: string }> = []
+    const reader = createLoginSubjectReader({
+      apiOrigin: 'https://api.test',
+      fetch: (input, init) => {
+        requests.push({
+          headers: new Headers(init?.headers),
+          signal: init?.signal ?? null,
+          url: String(input),
+        })
+        return Promise.resolve(
+          jsonResponse({
+            actor: {
+              clientId: 'ocb_cli',
+              scopes: ['product:read'],
+              userId: 'user-from-login',
+              via: 'bearer',
+            },
+          }),
+        )
+      },
+      timeoutMilliseconds: 1_000,
+    })
+    const subject = await reader.readSubject('t'.repeat(48))
+    expect(subject).toBe('user-from-login')
+    expect(requests).toHaveLength(1)
+    expect(requests[0]?.url).toBe('https://api.test/v1/me')
+    expect(requests[0]?.headers.get('authorization')).toBe(`Bearer ${'t'.repeat(48)}`)
+    expect(requests[0]?.headers.get('user-agent')).toMatch(/^ocbox-cli\//)
+    // Its own deadline signal travels to fetch, so a hung server cannot outlive it.
+    expect(requests[0]?.signal).not.toBeNull()
+  })
+
+  it('ends a hung login read at its deadline and reports no subject', async () => {
+    const started = Date.now()
+    const reader = createLoginSubjectReader({
+      apiOrigin: 'https://api.test',
+      fetch: (_input, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            'abort',
+            () => reject(new DOMException('The operation was aborted', 'AbortError')),
+            { once: true },
+          )
+        }),
+      timeoutMilliseconds: 50,
+    })
+    await expect(reader.readSubject('t'.repeat(48))).rejects.toMatchObject({
+      code: 'PROVIDER_TIMEOUT',
+    })
+    expect(Date.now() - started).toBeLessThan(5_000)
+  })
+
+  it('bounds the login identity body and yields no subject for an unreadable answer', async () => {
+    const oversized = createLoginSubjectReader({
+      apiOrigin: 'https://api.test',
+      fetch: () =>
+        Promise.resolve(
+          jsonResponse(
+            {
+              actor: {
+                clientId: 'ocb_cli',
+                scopes: ['product:read'],
+                userId: 'user-'.padEnd(2_000, 'x'),
+                via: 'bearer',
+              },
+            },
+            200,
+          ),
+        ),
+      maxResponseBytes: 64,
+      timeoutMilliseconds: 1_000,
+    })
+    await expect(oversized.readSubject('t'.repeat(48))).resolves.toBeNull()
+
+    const unreadable = createLoginSubjectReader({
+      apiOrigin: 'https://api.test',
+      fetch: () => Promise.resolve(new Response('not json', { status: 200 })),
+      timeoutMilliseconds: 1_000,
+    })
+    await expect(unreadable.readSubject('t'.repeat(48))).resolves.toBeNull()
+
+    const refused = createLoginSubjectReader({
+      apiOrigin: 'https://api.test',
+      fetch: () => Promise.resolve(jsonResponse({ error: 'nope' }, 401)),
+      timeoutMilliseconds: 1_000,
+    })
+    await expect(refused.readSubject('t'.repeat(48))).resolves.toBeNull()
   })
 })
