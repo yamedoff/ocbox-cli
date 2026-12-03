@@ -124,6 +124,13 @@ up to date) and exits without touching the install. `--json` and `--jsonl`
 emit the shared result envelope. A checksum mismatch refuses to install and
 leaves the running copy in place.
 
+The checksum covers the release tarball only. `ocbox update` always installs
+that tarball, so the checked bytes are the bytes it installs — but npm then
+resolves the package's dependencies (`@oclif/core`, `smol-toml`, `zod`) from
+the npm registry and does not check them against `SHA256SUMS`. Pinning the
+release does not pin its dependency tree: what those packages contain is what
+the registry serves at update time.
+
 Only a global install can be replaced in place: one the install script made
 into `~/.ocbox` (`%LOCALAPPDATA%\ocbox` on Windows), or one `npm install -g`
 made into npm's global prefix. A source checkout, a pnpm store, and a project's

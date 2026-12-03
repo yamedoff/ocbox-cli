@@ -43,10 +43,31 @@ interface OutdatedState {
 }
 
 let outdated: OutdatedState | undefined
+let installed: string | undefined
+
+/**
+ * Records the version `ocbox update` just installed. The startup gate starts
+ * beside the command, so its answer describes the copy that was running when
+ * the process started; the notice is recomputed from this version afterwards.
+ * The stale verdict is dropped with it: it was about a copy that is gone.
+ */
+export function noteInstalledVersion(version: string): void {
+  installed = version
+  outdated = undefined
+}
+
+/**
+ * The version this process is effectively running: the one `ocbox update`
+ * installed, when it did, otherwise the version it started with.
+ */
+export function installedVersion(): string {
+  return installed ?? cliVersion()
+}
 
 /** Test-only reset for the process-scoped gate state. */
 export function resetVersionGate(): void {
   outdated = undefined
+  installed = undefined
 }
 
 /**
@@ -292,6 +313,22 @@ export async function checkCliVersionGateCached(
     }
   }
   return result
+}
+
+/**
+ * The one notice the gate prints, built from the version this process is
+ * running now. `ocbox update` replaces the package under the running process,
+ * so the answer computed at startup (and its message) can name a version that
+ * no longer exists; the caller re-derives the sentence from the result here,
+ * and the freshly installed version decides whether it is still true.
+ */
+export function gateNotice(
+  result: { readonly status: string; readonly minimumVersion?: string | undefined },
+  currentVersion: string = installedVersion(),
+): string | undefined {
+  if (result.status !== 'outdated' || result.minimumVersion === undefined) return undefined
+  if (!isVersionOlder(currentVersion, result.minimumVersion)) return undefined
+  return outdatedVersionMessage(currentVersion, result.minimumVersion)
 }
 
 /**

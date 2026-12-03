@@ -297,21 +297,75 @@ async function findInstalledPackage(stagingPrefix: string): Promise<string> {
   throw installError('npm install did not create the ocbox package.')
 }
 
+/**
+ * Characters that would let a resolved npm shim path break out of `cmd.exe`.
+ * The temporary prefix is `mkdtemp`'s random suffix under the install prefix,
+ * so a normal install never contains one; a hand-made prefix could.
+ */
+const UNSAFE_WINDOWS_NPM_PATH = /["&|<>^%\r\n\0]/
+
+/**
+ * The bytes of one safe argument, as `cmd.exe` reads them. Every npm argument
+ * here is chosen from a fixed vocabulary plus two paths; a path that holds a
+ * space is quoted, and every other character must be shell-neutral, so nothing
+ * a caller supplies can become a command. The callers filter unsafe paths out
+ * before this runs; the throw is the last line, not the first.
+ */
+function windowsNpmArgument(argument: string): { readonly text: string; readonly quoted: boolean } {
+  if (UNSAFE_WINDOWS_NPM_PATH.test(argument)) {
+    throw new Error('an npm argument contains shell metacharacters')
+  }
+  if (argument === '' || /[\s]/.test(argument)) return { text: `"${argument}"`, quoted: true }
+  return { text: argument, quoted: false }
+}
+
+/**
+ * The npm command as `{ file, args }` for `execFile`. POSIX runs npm directly.
+ *
+ * On Windows npm is `npm.cmd`, a batch shim that `execFile` cannot launch
+ * without a shell (no PATHEXT lookup, and Node refuses a `.cmd` outright). The
+ * old call passed the whole argument list through `shell: true`, which handed
+ * the temporary prefix and tarball paths to `cmd.exe` unquoted: a path with a
+ * space (a user name, `C:\Users\Ada Lovelace`, `C:\Program Files`) split
+ * into several arguments. Instead this starts `cmd.exe` itself with
+ * `windowsVerbatimArguments`, the way `cmd.exe /s /c` expects a single quoted
+ * command line, and quotes each argument on the way in. No caller-supplied
+ * value reaches the command unquoted, and there is no `shell: true` anywhere.
+ */
+export function npmInstallCommand(
+  tarball: string,
+  installPrefix: string,
+  platform: NodeJS.Platform = process.platform,
+): { file: string; args: string[]; windowsVerbatimArguments?: boolean } {
+  const npmArguments = ['install', '-g', '--prefix', installPrefix, tarball]
+  if (platform !== 'win32') return { file: 'npm', args: npmArguments }
+  const rendered = npmArguments.map(windowsNpmArgument)
+  // `/s` strips only the outermost quote pair, so the line must be
+  // `""npm.cmd" "arg" ..."` — Node would otherwise escape the inner quotes.
+  const commandLine = `""npm.cmd" ${rendered.map((part) => part.text).join(' ')}"`
+  return { file: 'cmd.exe', args: ['/d', '/s', '/c', commandLine], windowsVerbatimArguments: true }
+}
+
 async function npmInstall(
   tarball: string,
-  stagingPrefix: string,
+  installPrefix: string,
   environment: NodeJS.ProcessEnv,
 ): Promise<void> {
-  const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm'
+  if (process.platform === 'win32' && UNSAFE_WINDOWS_NPM_PATH.test(installPrefix + tarball)) {
+    throw installError('npm install failed: an install path contains shell metacharacters.')
+  }
+  const command = npmInstallCommand(tarball, installPrefix)
   try {
-    await execFileAsync(npm, ['install', '-g', '--prefix', stagingPrefix, tarball], {
+    await execFileAsync(command.file, command.args, {
       env: {
         ...environment,
         npm_config_audit: 'false',
         npm_config_fund: 'false',
         npm_config_update_notifier: 'false',
       },
-      shell: process.platform === 'win32',
+      ...(command.windowsVerbatimArguments === undefined
+        ? {}
+        : { windowsVerbatimArguments: command.windowsVerbatimArguments }),
       timeout: INSTALL_TIMEOUT_MILLISECONDS,
       windowsHide: true,
     })

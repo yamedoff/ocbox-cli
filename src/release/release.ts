@@ -112,6 +112,82 @@ async function responseText(response: Response): Promise<string> {
   return (await response.text()).trim()
 }
 
+/** A small hop limit: the release host's own chain is one or two redirects. */
+export const MAX_RELEASE_REDIRECTS = 3
+
+function isRedirect(response: Response): boolean {
+  return response.status >= 300 && response.status < 400
+}
+
+/** Releases the response body a redirect leaves behind; the next hop replaces it. */
+async function discardBody(response: Response): Promise<void> {
+  try {
+    await response.body?.cancel()
+  } catch {
+    /* The body is discarded either way. */
+  }
+}
+
+/**
+ * A redirect is a way to move within the release source, never to a different
+ * server: it may only land on the same host, and may not weaken the scheme.
+ * https is always accepted; plain http only when the source itself was asked
+ * over http (a loopback or private mirror), so a redirect can upgrade but
+ * never downgrade a connection.
+ */
+export function allowedLatestRedirect(start: URL, target: URL): boolean {
+  if (target.hostname !== start.hostname) return false
+  if (target.protocol === 'https:') return true
+  return start.protocol === 'http:' && target.protocol === 'http:' && target.origin === start.origin
+}
+
+/**
+ * Fetches a release metadata URL with every redirect checked instead of
+ * followed blindly. `redirect: 'manual'` returns the 3xx itself; each
+ * `location` is resolved against the hop that issued it and must pass
+ * `allows`, with at most `MAX_RELEASE_REDIRECTS` hops. Error messages name the
+ * host only: a URL in an error message would be read as a local drive path.
+ */
+async function fetchCheckedUrl(
+  fetchImpl: typeof globalThis.fetch,
+  start: URL,
+  init: RequestInit,
+  allows: (target: URL) => boolean,
+  refusal: string,
+): Promise<Response> {
+  let current = start
+  for (let hop = 0; hop <= MAX_RELEASE_REDIRECTS; hop += 1) {
+    const response = await fetchImpl(current, { ...init, redirect: 'manual' })
+    if (!isRedirect(response)) return response
+    await discardBody(response)
+    const location = response.headers.get('location')
+    if (location === null || location.trim() === '') {
+      throw releaseError('PROVIDER_UNAVAILABLE', `${refusal} no redirect location.`)
+    }
+    let next: URL
+    try {
+      next = new URL(location, current)
+    } catch {
+      throw releaseError(
+        'PROVIDER_UNAVAILABLE',
+        `${refusal} a redirect target that could not be read.`,
+      )
+    }
+    if (!allows(next)) {
+      throw releaseError(
+        'PROVIDER_UNAVAILABLE',
+        `${refusal} a redirect to the host ${next.hostname}, which is not the configured ` +
+          'release host over https.',
+      )
+    }
+    current = next
+  }
+  throw releaseError(
+    'PROVIDER_UNAVAILABLE',
+    `${refusal} more than ${MAX_RELEASE_REDIRECTS} redirects.`,
+  )
+}
+
 export async function latestReleaseVersion(
   source: ReleaseSource,
   options: ReleaseFetchOptions & { readonly requestedVersion?: string | undefined } = {},
@@ -146,10 +222,17 @@ export async function latestReleaseVersion(
   }
   const fetchImpl = options.fetch ?? globalThis.fetch
   if (source.kind === 'mirror') {
-    const response = await fetchImpl(`${source.base}/LATEST`, {
-      headers: { accept: 'text/plain' },
-      signal: AbortSignal.timeout(options.timeoutMilliseconds ?? ASSET_TIMEOUT_MILLISECONDS),
-    })
+    const start = new URL(`${source.base}/LATEST`)
+    const response = await fetchCheckedUrl(
+      fetchImpl,
+      start,
+      {
+        headers: { accept: 'text/plain' },
+        signal: AbortSignal.timeout(options.timeoutMilliseconds ?? ASSET_TIMEOUT_MILLISECONDS),
+      },
+      (target) => allowedLatestRedirect(start, target),
+      'Refusing to read the latest release version: the release source answered with',
+    )
     const tag = await responseText(response)
     const version = normalizeVersion(tag)
     if (version === '') {
@@ -167,11 +250,17 @@ export async function latestReleaseVersion(
     }
     return version
   }
-  const apiUrl = apiForReleaseBase(source.base)
-  const response = await fetchImpl(apiUrl, {
-    headers: { accept: 'application/vnd.github+json' },
-    signal: AbortSignal.timeout(options.timeoutMilliseconds ?? ASSET_TIMEOUT_MILLISECONDS),
-  })
+  const apiUrl = new URL(apiForReleaseBase(source.base))
+  const response = await fetchCheckedUrl(
+    fetchImpl,
+    apiUrl,
+    {
+      headers: { accept: 'application/vnd.github+json' },
+      signal: AbortSignal.timeout(options.timeoutMilliseconds ?? ASSET_TIMEOUT_MILLISECONDS),
+    },
+    (target) => allowedLatestRedirect(apiUrl, target),
+    'Refusing to read the latest release version: the release API answered with',
+  )
   if (response.status === 404) {
     throw new ReleaseNotPublishedError()
   }
@@ -217,9 +306,23 @@ const GITHUB_RELEASE_ASSET_HOSTS: ReadonlySet<string> = new Set([
   'objects.githubusercontent.com',
 ])
 
-function isAllowedRedirect(start: URL, final: URL, source: ReleaseSource): boolean {
-  if (final.origin === start.origin) return true
-  return source.kind === 'github' && GITHUB_RELEASE_ASSET_HOSTS.has(final.hostname)
+/**
+ * Whether a redirected download may be read. Two cases pass: the same origin
+ * as the configured source (which already pins the scheme, since `origin`
+ * includes it), or a known GitHub release-asset host for a GitHub source.
+ *
+ * The scheme is checked explicitly as well, not inferred from the host set: a
+ * known host is still refused over plain http. The asset bytes are about to be
+ * checksummed and run, so a redirect may not downgrade the connection, and an
+ * https source never accepts an http answer even from its own host.
+ */
+export function isAllowedAssetRedirect(start: URL, final: URL, source: ReleaseSource): boolean {
+  if (final.origin === start.origin && final.protocol === start.protocol) return true
+  return (
+    source.kind === 'github' &&
+    GITHUB_RELEASE_ASSET_HOSTS.has(final.hostname) &&
+    final.protocol === 'https:'
+  )
 }
 
 export async function fetchReleaseAsset(
@@ -264,14 +367,14 @@ export async function fetchReleaseAsset(
       `Refusing to download ${name}: the release source's final URL could not be read.`,
     )
   }
-  if (!isAllowedRedirect(start, finalUrl, source)) {
+  if (!isAllowedAssetRedirect(start, finalUrl, source)) {
     // The host only: an error message may not carry a URL (the schema's drive
     // path rule reads the `s:/` in `https://` as a local path).
     throw releaseError(
       'PROVIDER_UNAVAILABLE',
       `Refusing to download ${name}: the release source redirected to the host ` +
-        `${finalUrl.hostname}, which is neither the configured release host nor a known ` +
-        'GitHub release-asset host.',
+        `${finalUrl.hostname}, which is neither the configured release host over its own ` +
+        'scheme nor a known GitHub release-asset host over https.',
     )
   }
   await writeFile(destination, Buffer.from(await response.arrayBuffer()))

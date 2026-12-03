@@ -27,12 +27,15 @@ import {
   loneBackups,
   installReleaseTarball,
   NotInstalledError,
+  npmInstallCommand,
   ReplaceFailedError,
   replaceInstalledPackage,
   restoreCommand,
   sweepStaleBackups,
 } from '../../src/release/install.js'
 import { runUpdate as runUpdateFromRelease } from '../../src/release/update.js'
+import { noteInstalledVersion, resetVersionGate } from '../../src/version/gate.js'
+import { printOutdatedNotice, startStartupVersionGate } from '../../src/version/startup.js'
 
 /**
  * `runUpdate` behind the global-prefix gate these fixtures use: every
@@ -435,6 +438,76 @@ describe('ocbox update', () => {
         fetch: globalThis.fetch,
       })
       await expect(stat(stale)).rejects.toThrow()
+    } finally {
+      await mirror.close()
+    }
+  })
+
+  it('launches npm on Windows without a shell, quoting a path that holds a space', () => {
+    // The old call passed the temporary prefix and tarball through `shell: true`,
+    // which handed both to cmd.exe unquoted: a path with a space split into
+    // several arguments. The command is now built by hand, with every path
+    // quoted, and Node starts cmd.exe directly with a verbatim argument list.
+    const tarball = 'C:\\Users\\Ada Lovelace\\AppData\\Local\\Temp\\ocbox update\\ocbox-0.2.0.tgz'
+    const prefix = 'C:\\Users\\Ada Lovelace\\AppData\\Local\\ocbox'
+    const command = npmInstallCommand(tarball, prefix, 'win32')
+
+    expect(command.file).toBe('cmd.exe')
+    expect(command.windowsVerbatimArguments).toBe(true)
+    expect(command.args).toEqual([
+      '/d',
+      '/s',
+      '/c',
+      '""npm.cmd" install -g --prefix "C:\\Users\\Ada Lovelace\\AppData\\Local\\ocbox" ' +
+        '"C:\\Users\\Ada Lovelace\\AppData\\Local\\Temp\\ocbox update\\ocbox-0.2.0.tgz""',
+    ])
+    // Both paths stay one quoted element of the cmd.exe line, so a space in
+    // either cannot split an argument.
+    const line = command.args[3] as string
+    expect(line.match(/"[^"]*Ada Lovelace[^"]*"/g)).toHaveLength(2)
+    // The launch never asks for a shell of its own.
+    expect(Object.keys(command)).not.toContain('shell')
+  })
+
+  it('runs npm directly on POSIX, with no shell and the paths as plain argv', () => {
+    const command = npmInstallCommand('/tmp/a b/ocbox-0.2.0.tgz', '/tmp/a b/prefix', 'linux')
+    expect(command).toEqual({
+      file: 'npm',
+      args: ['install', '-g', '--prefix', '/tmp/a b/prefix', '/tmp/a b/ocbox-0.2.0.tgz'],
+    })
+  })
+
+  it('installs a release into a prefix whose path holds a space', async () => {
+    // The Windows command above is asserted, not run; this test runs the same
+    // path shape for real on the host executing the suite: the package lives
+    // under a directory with a space, so both the temporary prefix npm is given
+    // and the tarball path contain one, and npm must receive each as a single
+    // argument.
+    installCounter += 1
+    const prefix = join(root, `prefix with space ${installCounter}`)
+    const packageRoot = join(prefix, 'lib', 'node_modules', 'opencloudbox')
+    await mkdir(join(packageRoot, 'dist'), { recursive: true })
+    await writeFile(
+      join(packageRoot, 'package.json'),
+      JSON.stringify({ name: 'opencloudbox', version: '0.1.0', bin: { ocbox: 'dist/index.js' } }),
+    )
+    await writeFile(
+      join(packageRoot, 'dist', 'index.js'),
+      "#!/usr/bin/env node\nconsole.log('0.1.0')\n",
+    )
+    const mirror = await makeMirror(release)
+    try {
+      const result = await runUpdate({
+        currentVersion: '0.1.0',
+        packageRoot,
+        environment: unixEnvironment({ OCBOX_RELEASE_BASE: mirror.origin }),
+        fetch: globalThis.fetch,
+        globalPrefixes: [prefix],
+      })
+      expect(result.updated).toBe(true)
+      expect(JSON.parse(await readFile(join(packageRoot, 'package.json'), 'utf8')).version).toBe(
+        '0.2.0',
+      )
     } finally {
       await mirror.close()
     }
@@ -1172,6 +1245,31 @@ describe('ocbox update command', () => {
     return stdoutSpy.mock.calls.map((call: unknown[]) => String(call[0])).join('')
   }
 
+  /**
+   * The structured envelopes written to stdout, in order. `--json` writes
+   * indented objects and `--jsonl` writes one object per line, so the whole
+   * stream is split on top-level object boundaries rather than line breaks.
+   */
+  function parseEnvelopes(text: string): Record<string, unknown>[] {
+    const envelopes: Record<string, unknown>[] = []
+    let depth = 0
+    let start = -1
+    for (let index = 0; index < text.length; index += 1) {
+      const character = text[index]
+      if (character === '{') {
+        if (depth === 0) start = index
+        depth += 1
+      } else if (character === '}' && depth > 0) {
+        depth -= 1
+        if (depth === 0 && start >= 0) {
+          envelopes.push(JSON.parse(text.slice(start, index + 1)) as Record<string, unknown>)
+          start = -1
+        }
+      }
+    }
+    return envelopes
+  }
+
   beforeEach(() => {
     for (const name of [
       'OCBOX_RELEASE_BASE',
@@ -1271,6 +1369,79 @@ describe('ocbox update command', () => {
     expect(JSON.parse(await readFile(join(backup, 'package.json'), 'utf8')).version).toBe('0.1.0')
   })
 
+  it('carries the same restore information in --json that the human output prints', async () => {
+    const { packageRoot, prefix } = await makeInstalled('0.1.0')
+    fakeRunningPackage.root = packageRoot
+    saved['npm_config_prefix'] = process.env['npm_config_prefix']
+    process.env['npm_config_prefix'] = prefix
+    const newer = join(root, `release-command-json-${++installCounter}`)
+    await mkdir(newer, { recursive: true })
+    await makeTarball('99.0.2', newer)
+    process.env['OCBOX_RELEASE_BASE'] = newer
+    const backup = `${packageRoot}.ocbox-old-${process.pid}`
+    fakeRunningPackage.install = async (_tarball, layout) => {
+      await replaceInstalledPackage(layout.packageRoot, join(newer, 'unused'), async (from, to) => {
+        if (to === layout.packageRoot) throw new Error('EPERM: denied')
+        await rename(from, to)
+      })
+    }
+    try {
+      await Update.run(['--json'], { root: process.cwd() })
+    } finally {
+      fakeRunningPackage.install = undefined
+    }
+
+    // The structured stream carries the backup path and the exact restore
+    // command, in a typed envelope, not only the human stderr line.
+    const envelopes = parseEnvelopes(stdoutText())
+    const restore = envelopes.find((envelope) => envelope['name'] === 'update.backup')
+    expect(restore).toBeDefined()
+    const data = restore?.['data'] as Record<string, unknown>
+    expect(data['backupPath']).toBe(backup)
+    expect(data['targetPath']).toBe(packageRoot)
+    expect(data['restoreCommand']).toBe(restoreCommand(backup, packageRoot))
+    expect(data['reason']).toBe('failed')
+    // The error travels as the shared envelope on stderr (the writer's
+    // structured channel), and the human restore line is not printed there.
+    expect(stderrText()).toContain('"kind": "error"')
+    expect(stderrText()).not.toContain('Next: restore the previous copy with:')
+    expect(JSON.parse(await readFile(join(backup, 'package.json'), 'utf8')).version).toBe('0.1.0')
+  })
+
+  it('reports a backup an interrupted run left in --json too, with the restore command', async () => {
+    const { packageRoot } = await makeInstalled('0.1.0')
+    // A killed swap: the backup holds the old install and the target is gone.
+    const backup = `${packageRoot}.ocbox-old-${process.pid}`
+    await rename(packageRoot, backup)
+    fakeRunningPackage.root = packageRoot
+    const savedHome = process.env['HOME']
+    const savedLocalAppData = process.env['LOCALAPPDATA']
+    process.env['HOME'] = join(root, `json-home-${++installCounter}`)
+    delete process.env['LOCALAPPDATA']
+    try {
+      // `--check` reaches the startup notice and the release check, which is
+      // all this case needs; the lone backup is reported before either.
+      await Update.run(['--check', '--json'], { root: process.cwd() })
+    } finally {
+      fakeRunningPackage.root = ''
+      await rename(backup, packageRoot)
+      if (savedHome === undefined) delete process.env['HOME']
+      else process.env['HOME'] = savedHome
+      if (savedLocalAppData === undefined) delete process.env['LOCALAPPDATA']
+      else process.env['LOCALAPPDATA'] = savedLocalAppData
+    }
+
+    const envelopes = parseEnvelopes(stdoutText())
+    const restore = envelopes.find((envelope) => envelope['name'] === 'update.backup')
+    expect(restore).toBeDefined()
+    const data = restore?.['data'] as Record<string, unknown>
+    expect(data['backupPath']).toBe(backup)
+    expect(data['targetPath']).toBe(packageRoot)
+    expect(data['restoreCommand']).toBe(restoreCommand(backup, packageRoot))
+    expect(data['reason']).toBe('interrupted')
+    expect(stderrText()).not.toContain('An interrupted update left the previous copy')
+  })
+
   it('exits non-zero on a checksum mismatch and names the refusal', async () => {
     const { packageRoot, prefix } = await makeInstalled('0.1.0')
     fakeRunningPackage.root = packageRoot
@@ -1291,5 +1462,107 @@ describe('ocbox update command', () => {
     expect(JSON.parse(await readFile(join(packageRoot, 'package.json'), 'utf8')).version).toBe(
       '0.1.0',
     )
+  })
+})
+
+/**
+ * The startup gate starts beside the command and its answer describes the
+ * copy that was running when the process started. `ocbox update` is the one
+ * command that replaces that copy, so the notice printed after it must name
+ * the new version, and an answer the new version already clears must print
+ * nothing.
+ */
+describe('the startup gate notice after a finished update', () => {
+  let stderrSpy: ReturnType<typeof vi.spyOn>
+  let stdoutSpy: ReturnType<typeof vi.spyOn>
+  const savedEnvironment: Record<string, string | undefined> = {}
+
+  function stderrText(): string {
+    return stderrSpy.mock.calls.map((call: unknown[]) => String(call[0])).join('')
+  }
+
+  beforeEach(async () => {
+    resetVersionGate()
+    process.exitCode = 0
+    for (const name of [
+      'OCBOX_DISABLE_VERSION_GATE',
+      'OCBOX_API_URL',
+      'XDG_CACHE_HOME',
+      'npm_config_prefix',
+    ]) {
+      savedEnvironment[name] = process.env[name]
+    }
+    delete process.env['OCBOX_DISABLE_VERSION_GATE']
+    // The gate cache and the gate request both stay inside this test.
+    process.env['XDG_CACHE_HOME'] = join(root, `gate-cache-${++installCounter}`)
+    process.env['OCBOX_API_URL'] = 'https://api.example.test'
+    stderrSpy = vi.spyOn(process.stderr, 'write').mockReturnValue(true)
+    stdoutSpy = vi.spyOn(process.stdout, 'write').mockReturnValue(true)
+  })
+
+  afterEach(() => {
+    stderrSpy.mockRestore()
+    stdoutSpy.mockRestore()
+    vi.unstubAllGlobals()
+    resetVersionGate()
+    process.exitCode = 0
+    for (const [name, value] of Object.entries(savedEnvironment)) {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
+  })
+
+  it('prints the newly installed version in the notice, not the pre-update one', async () => {
+    // The startup check runs against the running copy (the checkout, 0.1.0)
+    // and answers "outdated" for a minimum above both versions. The command
+    // then installs 99.0.2 over it. The notice printed afterwards must name
+    // 99.0.2 — the copy on disk — and never the 0.1.0 that started the process.
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response(JSON.stringify({ minCliVersion: '99.1.0' }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          }),
+      ),
+    )
+    const { packageRoot, prefix } = await makeInstalled('0.1.0')
+    fakeRunningPackage.root = packageRoot
+    process.env['npm_config_prefix'] = prefix
+    const savedBase = process.env['OCBOX_RELEASE_BASE']
+    const newer = join(root, `release-gate-notice-${++installCounter}`)
+    await mkdir(newer, { recursive: true })
+    await makeTarball('99.0.2', newer)
+    process.env['OCBOX_RELEASE_BASE'] = newer
+    let gate: ReturnType<typeof startStartupVersionGate>
+    try {
+      gate = startStartupVersionGate(['update'])
+      await Update.run([], { root: process.cwd() })
+    } finally {
+      fakeRunningPackage.root = ''
+      if (savedBase === undefined) delete process.env['OCBOX_RELEASE_BASE']
+      else process.env['OCBOX_RELEASE_BASE'] = savedBase
+    }
+
+    expect(process.exitCode ?? 0).toBe(0)
+    await printOutdatedNotice(gate?.check ?? Promise.resolve({ status: 'unknown' }))
+
+    expect(stderrText()).toContain(
+      'ocbox 99.0.2 is older than the minimum supported version 99.1.0; run: ocbox update',
+    )
+    expect(stderrText()).not.toContain('ocbox 0.1.0 is older')
+  })
+
+  it('prints nothing when the installed version clears the minimum the answer named', async () => {
+    // The check answered "outdated 0.1.0" before the command replaced it; the
+    // recorded version is above the minimum, so the notice is simply gone.
+    await printOutdatedNotice(Promise.resolve({ status: 'outdated', minimumVersion: '0.4.0' }))
+    expect(stderrText()).toContain('ocbox 0.1.0 is older than the minimum supported version 0.4.0')
+
+    stderrSpy.mockClear()
+    noteInstalledVersion('0.5.0')
+    await printOutdatedNotice(Promise.resolve({ status: 'outdated', minimumVersion: '0.4.0' }))
+    expect(stderrText()).toBe('')
   })
 })

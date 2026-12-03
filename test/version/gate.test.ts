@@ -20,7 +20,10 @@ import {
   assertCliVersionSupported,
   checkCliVersionGate,
   checkCliVersionGateCached,
+  gateNotice,
+  installedVersion,
   isCliOutdatedError,
+  noteInstalledVersion,
   outdatedVersionMessage,
   parseApiMeta,
   resetVersionGate,
@@ -680,5 +683,69 @@ describe('API minimum version gate cache', () => {
     expect(process.exitCode ?? 0).toBe(0)
     expect(output(stderrSpy)).toBe('')
     expect(output(stdoutSpy)).toContain('fake available=true')
+  })
+})
+
+/**
+ * After `ocbox update` replaced the package, the startup gate's answer (and
+ * its sentence) describe a version that no longer exists. The notice is
+ * rebuilt from the installed one, and an answer the new copy already clears
+ * prints nothing at all.
+ */
+describe('the gate notice after a successful update', () => {
+  it('names the installed version, not the one the process started with', async () => {
+    // The startup check ran against the old copy: 0.1.0 is below the minimum.
+    const answer = await checkCliVersionGate({
+      apiUrl: 'https://api.example.test',
+      currentVersion: '0.1.0',
+      fetch: vi.fn(async () => jsonResponse({ minCliVersion: '0.4.0' })),
+    })
+    expect(gateNotice(answer, '0.1.0')).toBe(
+      'ocbox 0.1.0 is older than the minimum supported version 0.4.0; run: ocbox update',
+    )
+
+    // `ocbox update` installs 0.5.0 and records it. The notice built from the
+    // same answer now names the new version (and, past the minimum, is gone).
+    noteInstalledVersion('0.5.0')
+    expect(installedVersion()).toBe('0.5.0')
+    expect(gateNotice(answer)).toBeUndefined()
+    expect(gateNotice({ ...answer, status: 'outdated' }, '0.3.0')).toBe(
+      'ocbox 0.3.0 is older than the minimum supported version 0.4.0; run: ocbox update',
+    )
+  })
+
+  it('keeps the notice when the installed version still needs the update', () => {
+    noteInstalledVersion('0.3.0')
+    expect(gateNotice({ status: 'outdated', minimumVersion: '0.4.0' })).toBe(
+      'ocbox 0.3.0 is older than the minimum supported version 0.4.0; run: ocbox update',
+    )
+  })
+
+  it('suppresses a stale answer once a command replaced the package', async () => {
+    // The startup check answers "outdated 0.1.0" and the printer would have
+    // printed it; the command then installs 0.5.0 before the notice is due.
+    const check = checkCliVersionGate({
+      apiUrl: 'https://api.example.test',
+      currentVersion: '0.1.0',
+      fetch: vi.fn(async () => jsonResponse({ minCliVersion: '0.4.0' })),
+    })
+    noteInstalledVersion('0.5.0')
+    const answer = await check
+    // The answer landing after the replacement carries status "outdated", but
+    // its sentence is rebuilt from the installed version, so nothing stale can
+    // print: the new copy clears the minimum.
+    expect(answer.status).toBe('outdated')
+    expect(gateNotice(answer)).toBeUndefined()
+  })
+
+  it('clears the API refusal for the new version', async () => {
+    await checkCliVersionGate({
+      apiUrl: 'https://api.example.test',
+      currentVersion: '0.1.0',
+      fetch: vi.fn(async () => jsonResponse({ minCliVersion: '0.4.0' })),
+    })
+    expect(() => assertCliVersionSupported()).toThrow(/run: ocbox update/)
+    noteInstalledVersion('0.5.0')
+    expect(() => assertCliVersionSupported()).not.toThrow()
   })
 })
