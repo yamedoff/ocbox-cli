@@ -68,8 +68,12 @@ Timeout and cancellation are typed terminal outcomes. If cancellation fails but 
 remote terminal result arrives, that result remains authoritative. When the
 provider accepts the command, human mode writes one stderr line,
 `execution <id> accepted`, before any command output, and never adds it to the
-program's stdout. `--json` carries the same `executionId` as a result field
-instead of a line. On the hosted provider, the printed ID is the hosted execution ID
+program's stdout. "Accepts" is the start reply, not the launch: the hosted API
+answers at acceptance, the `started` event follows only once the box adopts the
+command, and a launch that fails or is interrupted before it starts writes no
+`started` event. The line is still written, so the ID in the run's own error
+(`run \`ocbox cancel\` …`) is one the user has already seen. `--json` carries the
+same `executionId` as a result field instead of a line. On the hosted provider, the printed ID is the hosted execution ID
 that `execution get` and `cancel` accept for the same run; `exec` resolves it from
 the provider's recorded mapping before writing the line. The fake provider prints
 its local execution ID. A cancellation observed through the event

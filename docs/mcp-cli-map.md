@@ -93,7 +93,10 @@ Every mutating MCP tool requires `idempotencyKey` in the arguments (or an
   minutes. On the hosted provider, `ocbox exec` prints `execution <id> accepted`
   on stderr, so the ID works with `ocbox execution get` and `ocbox cancel`. The
   fake provider prints its local execution ID. The CLI always waits for
-  the command to finish and streams its output, so it has no `wait` flag.
+  the command to finish and streams its output, so it has no `wait` flag: it
+  polls `execution_get`, `execution_events` and the result route exactly as an
+  MCP client does after an acceptance reply, and the line is written at the
+  acceptance (the start reply), not when the launch's `started` event arrives.
 - `session_create`: the MCP `requestedSpec.memory` is in MiB, while
   `ocbox start --memory` is in bytes, matching the existing CLI resource flags.
   `ocbox start` has no `--gpu-type`, `--gpu-count` or `--disk-gib` flags; choose a

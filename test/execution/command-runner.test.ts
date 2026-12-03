@@ -701,4 +701,85 @@ describe('execution command runner', () => {
     expect(result.exitCode).toBe(125)
     expect(result.outcome.kind).toBe('infrastructure_error')
   })
+
+  /**
+   * A launch that never reaches the command writes no `started` event: the
+   * hosted start answers at acceptance and the box then refuses the dispatch.
+   * The human line is what names the execution ID the run's own error tells the
+   * user to pass to `ocbox cancel`, so it must be written at acceptance, not
+   * gated on an event that will never come (OCB-A51).
+   */
+  it('announces the accepted execution ID even when the launch never starts and the cancel fails', async () => {
+    const output = io()
+    const interrupts = new TestInterrupts()
+    let rejectEvents!: (error: unknown) => void
+    const eventsEnd = new Promise<never>((_, reject) => {
+      rejectEvents = reject
+    })
+    let started = false
+    const provider = {
+      exec: {
+        execute: async (context: OperationContext): Promise<ExecHandle> => {
+          started = true
+          async function* events() {
+            await eventsEnd
+            yield* []
+          }
+          return {
+            execution: {
+              id: ids.execution,
+              operationId: context.operationId,
+              sandboxId: ids.sandbox,
+              command: { mode: 'argv', argv: ['tool'] },
+              status: 'running',
+              result: null,
+              createdAt: session.createdAt,
+              startedAt: session.createdAt,
+              completedAt: null,
+            },
+            events: events(),
+            result: new Promise(() => {}),
+          }
+        },
+        cancel: async () => {
+          rejectEvents(new Error('aborted locally'))
+          throw new OcboxError({
+            code: 'PROVIDER_UNAVAILABLE',
+            message: 'The hosted service is unavailable',
+            requestId: ids.request,
+          })
+        },
+      },
+    } as unknown as SandboxProvider
+    const running = runExecutionCommand(['--', 'tool'], () => ({ ...target(), provider }), output, {
+      interrupts,
+      resolveExecutionId: async () => 'exec_hosted_123',
+    })
+    while (!started) {
+      await new Promise<void>((resolve) => setImmediate(resolve))
+    }
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    interrupts.fire()
+    expect(await running).toBe(125)
+    // The documented line, with the hosted ID cancel accepts, then the safe
+    // message that tells the user to run `ocbox cancel`.
+    expect(output.stderr.text()).toBe(
+      'execution exec_hosted_123 accepted\n' +
+        'Stopped waiting, but the command could not be cancelled on the box and may still be running; run `ocbox cancel` to try again.\n',
+    )
+    expect(output.stdout.text()).toBe('')
+  })
+
+  it('writes the human accepted line exactly once when the started event arrives first', async () => {
+    const output = io()
+    const exitCode = await runExecutionCommand(
+      ['--', process.execPath, '-e', 'process.stdout.write("program bytes")'],
+      () => target(),
+      output,
+      { resolveExecutionId: async () => 'exec_hosted_123' },
+    )
+    expect(exitCode).toBe(0)
+    expect(output.stdout.text()).toBe('program bytes')
+    expect(output.stderr.text()).toBe('execution exec_hosted_123 accepted\n')
+  })
 })

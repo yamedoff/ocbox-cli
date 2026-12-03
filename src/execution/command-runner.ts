@@ -13,6 +13,7 @@ import {
   exitCodeForExecution,
 } from './exit-policy.js'
 import {
+  AcceptedExecutionAnnouncement,
   createExecutionEventSink,
   type ExecutionWritable,
   writeExecutionCompletion,
@@ -169,13 +170,16 @@ export async function runExecutionCommandResult(
   /**
    * The provider clears its local-to-hosted execution mapping as soon as the
    * event collection finishes, so the hosted ID is read once immediately after
-   * `start` returns. The started event waits for that read before it is printed.
+   * `start` returns. Human mode announces it then, at acceptance: the `started`
+   * event can arrive a whole launch later, and a launch that fails or is
+   * interrupted before it starts never produces the event at all.
    */
   let acceptedExecutionId: string | undefined
   let releaseAcceptedId!: () => void
   const acceptedIdReady = new Promise<void>((resolve) => {
     releaseAcceptedId = resolve
   })
+  const announcement = new AcceptedExecutionAnnouncement()
   /**
    * Once a terminal envelope has been handed to the caller, streaming is closed:
    * later event emissions must stop. The gate is what keeps a stuck or
@@ -244,6 +248,7 @@ export async function runExecutionCommandResult(
         arguments_,
         gatedSink(
           createExecutionEventSink(mode, io.stdout, io.stderr, {
+            accepted: announcement,
             onExecutionId: (id) => {
               executionId = id
             },
@@ -269,6 +274,15 @@ export async function runExecutionCommandResult(
         acceptedExecutionId = undefined
       }
       releaseAcceptedId()
+      // Acceptance, not the launch: human mode writes its one
+      // `execution <id> accepted` line now. The sink carries the same guard,
+      // so an event that already announced it is not repeated. A throw above is
+      // caught by the enclosing block and reported as the run's own failure.
+      const acceptedId = acceptedExecutionId ?? executionId
+      if (acceptedId !== undefined) {
+        executionId = acceptedId
+        if (mode === 'human') await announcement.announce(io.stderr, acceptedId)
+      }
     } catch (error) {
       releaseAcceptedId()
       const completion = beforeStartFailure(error)
