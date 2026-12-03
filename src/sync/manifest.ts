@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { lstat, open, opendir, realpath } from 'node:fs/promises'
 import { isAbsolute, relative, resolve, sep } from 'node:path'
 import { z } from 'zod'
+import { CAS_OWNED_MANIFEST_NAME } from './cas-contract.js'
 import type { ExclusionReason } from './exclusions.js'
 import { type LoadedIgnoreRules, sourceExclusionForPath } from './ignore-rules.js'
 import {
@@ -33,10 +34,12 @@ export const OCB_STATE_DIRECTORY_PATH = '.ocb'
  * The CAS owned-tree manifest the client writes at the workspace root. It
  * records which paths the last push owns, so it is never source content: the
  * wire contract refuses it (`cas-contract.ts`), the workspace push excludes it
- * at the root and at any depth (`CAS_OWNED_MANIFEST_NAME`), and the one-call
- * push refuses it as a segment anywhere in a listed path.
+ * at the root and at any depth, and the one-call push refuses it as a segment
+ * anywhere in a listed path. One constant spells the name; the other lanes
+ * take it from `cas-contract.ts`, which owns it because the wire schema is
+ * what refuses it first.
  */
-export const OCB_OWNED_MANIFEST_PATH = '.ocb-cas-owned.json'
+export const OCB_OWNED_MANIFEST_PATH = CAS_OWNED_MANIFEST_NAME
 /**
  * The hosts whose default filesystems fold name case: a path written as
  * `.OCB` and one written as `.ocb` name the same entry there. Excluded names
