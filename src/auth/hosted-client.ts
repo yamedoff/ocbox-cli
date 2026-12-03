@@ -5,9 +5,17 @@ import {
 } from '../api/generated/client.js'
 import { OcboxError } from '../errors/index.js'
 import { assertCliVersionSupported } from '../version/gate.js'
+import { cliVersion } from '../version/current.js'
 import { AuthenticatedHttpClient } from './authenticated-client.js'
-import { type HostedProtocolEndpoints, DEFAULT_HTTP_TIMEOUT_MILLISECONDS } from './config.js'
+import {
+  DEFAULT_API_RESPONSE_BODY_TIMEOUT_MILLISECONDS,
+  DEFAULT_API_TIMEOUT_MILLISECONDS,
+  HOSTED_IDENTITY_PATH,
+  type HostedProtocolEndpoints,
+  hostedApiUrl,
+} from './config.js'
 import { AuthBindingError, newRequestId } from './errors.js'
+import { identityFromMe } from './identity.js'
 import type { FetchPort } from './ports.js'
 import type { HostedTokenManager } from './token-manager.js'
 
@@ -18,11 +26,42 @@ const DEFAULT_HOSTED_RESPONSE_LIMIT_BYTES = 16 * 1024 * 1024
 
 export interface AuthenticatedTransportOptions {
   readonly fetch?: FetchPort | undefined
+  /**
+   * Deadline for one request until its response headers arrive.
+   * Body reads have their own `bodyTimeoutMilliseconds` budget.
+   */
   readonly timeoutMilliseconds?: number | undefined
+  /** Total deadline for reading one response body; defaults to 30 s. */
+  readonly bodyTimeoutMilliseconds?: number | undefined
   /** Certified API base the bearer was minted for; defaults to the bound issuer. */
   readonly apiOrigin?: string | undefined
   /** Maximum generated-client response body size; defaults to 16 MiB. */
   readonly maxResponseBytes?: number | undefined
+}
+
+/**
+ * The login identity read needs the same transport guarantees without a
+ * token manager: its access token is not in the store yet, and the read must
+ * never trigger a refresh or touch the credential store.
+ */
+export interface LoginSubjectReaderOptions {
+  readonly fetch?: FetchPort | undefined
+  /**
+   * Deadline for the identity request until its response headers arrive.
+   * Defaults to the hosted API deadline; body reads have their own budget.
+   */
+  readonly timeoutMilliseconds?: number | undefined
+  /** Certified API base the just-issued bearer was minted for. */
+  readonly apiOrigin: string
+  /** Maximum identity response body size; defaults to 16 MiB. */
+  readonly maxResponseBytes?: number | undefined
+  /** Total deadline for reading the identity body; defaults to the API body budget. */
+  readonly bodyTimeoutMilliseconds?: number | undefined
+}
+
+/** The login identity read; see `createLoginSubjectReader`. */
+export interface LoginSubjectReader {
+  readSubject(accessToken: string, signal?: AbortSignal | undefined): Promise<string | null>
 }
 
 type HeaderInput = NonNullable<RequestInit['headers']>
@@ -101,8 +140,10 @@ function responseReadError(
 
 /**
  * Wraps a provider body so generated `response.text()` calls have a byte
- * ceiling, cancellation, and a deadline. The response is not eagerly read,
- * preserving the transport contract while preventing unbounded buffering.
+ * ceiling, cancellation, and a read deadline. The response is not eagerly
+ * read, preserving the transport contract while preventing unbounded
+ * buffering. The deadline is a total body budget, starting when the headers
+ * have arrived: the request deadline never covers the read.
  */
 function boundedResponse(
   response: Response,
@@ -129,7 +170,9 @@ function boundedResponse(
     fail(
       responseReadError(
         'PROVIDER_TIMEOUT',
-        'The hosted service response body did not complete in time',
+        `The hosted service response body did not complete within ${
+          options.timeoutMilliseconds / 1_000
+        } s`,
       ),
     )
   }, options.timeoutMilliseconds)
@@ -234,7 +277,12 @@ export function createAuthenticatedTransport(
       'An authenticated transport requires an explicit API base or an issuer-bound token manager',
     )
   }
-  const timeoutMilliseconds = options.timeoutMilliseconds ?? DEFAULT_HTTP_TIMEOUT_MILLISECONDS
+  const timeoutMilliseconds = options.timeoutMilliseconds ?? DEFAULT_API_TIMEOUT_MILLISECONDS
+  const bodyTimeoutMilliseconds =
+    options.bodyTimeoutMilliseconds ?? DEFAULT_API_RESPONSE_BODY_TIMEOUT_MILLISECONDS
+  if (!Number.isFinite(bodyTimeoutMilliseconds) || bodyTimeoutMilliseconds <= 0) {
+    throw new TypeError('The hosted response body timeout must be a positive number')
+  }
   const maxResponseBytes = options.maxResponseBytes ?? DEFAULT_HOSTED_RESPONSE_LIMIT_BYTES
   if (!Number.isSafeInteger(maxResponseBytes) || maxResponseBytes <= 0) {
     throw new TypeError('The hosted response limit must be a positive integer')
@@ -245,44 +293,123 @@ export function createAuthenticatedTransport(
     timeoutMilliseconds,
     tokens,
   })
-  return {
-    async fetch(input: string | URL | Request, init: RequestInit = {}): Promise<Response> {
-      // The startup gate already told the user to update; do not send a request
-      // the hosted API will reject, and do not let a local command fail here.
-      assertCliVersionSupported()
-      const request = input instanceof Request ? input : null
-      const url = request === null ? input : request.url
-      const method = init.method ?? request?.method ?? 'GET'
-      // RequestInit headers replace a Request object's headers under Fetch
-      // semantics. Resolve one effective set before extracting the replay key
-      // so a hidden second source can never influence retry eligibility.
-      const effectiveHeaders = init.headers ?? request?.headers
-      const idempotencyKey = singleHeaderValue(effectiveHeaders, 'idempotency-key')
-      // An explicit null body/signal in RequestInit clears the corresponding
-      // Request value. Nullish coalescing would accidentally resurrect a
-      // Request body or signal that Fetch semantics say the init replaces.
-      const hasInitBody = Object.hasOwn(init, 'body')
-      const rawBody = hasInitBody ? init.body : (request?.body ?? undefined)
-      const body = rawBody === null ? undefined : rawBody
-      if (body !== undefined && typeof body !== 'string') {
-        throw new TypeError('The hosted API transport carries JSON string bodies only')
-      }
-      const hasInitSignal = Object.hasOwn(init, 'signal')
-      const rawSignal = hasInitSignal ? init.signal : (request?.signal ?? undefined)
-      const signal = rawSignal === null ? undefined : rawSignal
-      const result = await client.request({
+  /** Normalizes Fetch input/init into one authenticated request. */
+  const requestOf = (input: string | URL | Request, init: RequestInit) => {
+    const request = input instanceof Request ? input : null
+    const url = request === null ? input : request.url
+    const method = init.method ?? request?.method ?? 'GET'
+    // RequestInit headers replace a Request object's headers under Fetch
+    // semantics. Resolve one effective set before extracting the replay key
+    // so a hidden second source can never influence retry eligibility.
+    const effectiveHeaders = init.headers ?? request?.headers
+    const idempotencyKey = singleHeaderValue(effectiveHeaders, 'idempotency-key')
+    // An explicit null body/signal in RequestInit clears the corresponding
+    // Request value. Nullish coalescing would accidentally resurrect a
+    // Request body or signal that Fetch semantics say the init replaces.
+    const hasInitBody = Object.hasOwn(init, 'body')
+    const rawBody = hasInitBody ? init.body : (request?.body ?? undefined)
+    const body = rawBody === null ? undefined : rawBody
+    if (body !== undefined && typeof body !== 'string') {
+      throw new TypeError('The hosted API transport carries JSON string bodies only')
+    }
+    const hasInitSignal = Object.hasOwn(init, 'signal')
+    const rawSignal = hasInitSignal ? init.signal : (request?.signal ?? undefined)
+    const signal = rawSignal === null ? undefined : rawSignal
+    return {
+      request: {
         ...(body === undefined ? {} : { body }),
         headers: plainHeaders(effectiveHeaders),
         ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
         method,
         ...(signal === undefined ? {} : { signal }),
         url: typeof url === 'string' || url instanceof URL ? url : String(url),
-      })
+      },
+      signal,
+    }
+  }
+  return {
+    async fetch(input: string | URL | Request, init: RequestInit = {}): Promise<Response> {
+      // The startup gate already told the user to update; do not send a request
+      // the hosted API will reject, and do not let a local command fail here.
+      assertCliVersionSupported()
+      const { request: outbound, signal } = requestOf(input, init)
+      const result = await client.request(outbound)
       return boundedResponse(result.response, {
         maxBytes: maxResponseBytes,
         ...(signal === undefined ? {} : { signal }),
-        timeoutMilliseconds,
+        timeoutMilliseconds: bodyTimeoutMilliseconds,
       })
+    },
+  }
+}
+
+/**
+ * The login identity read. `ocbox auth login` has just received an access
+ * token that is not in the credential store yet, so this reader sends it
+ * explicitly through the same `AuthenticatedHttpClient` every other call uses:
+ * origin and base-path binding, redirect refusal, the standard deadline, and
+ * the response-size ceiling. It never reads, refreshes, or clears the
+ * credential store, so the read cannot trigger a rotation or disturb the
+ * commit that follows. A server user id from `/v1/me` is the only thing kept;
+ * an unexpected or unreadable body yields no subject rather than an error.
+ *
+ * `GET /v1/me` is a hosted API data call, not an OAuth protocol exchange, so
+ * it takes the API deadline (10 s until the headers arrive) and the API body
+ * budget (30 s from the headers onward) — not the longer OAuth budget, which
+ * covers only token exchange, refresh and revoke.
+ */
+export function createLoginSubjectReader(options: LoginSubjectReaderOptions): LoginSubjectReader {
+  const maxResponseBytes = options.maxResponseBytes ?? DEFAULT_HOSTED_RESPONSE_LIMIT_BYTES
+  if (!Number.isSafeInteger(maxResponseBytes) || maxResponseBytes <= 0) {
+    throw new TypeError('The hosted response limit must be a positive integer')
+  }
+  const timeoutMilliseconds = options.timeoutMilliseconds ?? DEFAULT_API_TIMEOUT_MILLISECONDS
+  const bodyTimeoutMilliseconds =
+    options.bodyTimeoutMilliseconds ?? DEFAULT_API_RESPONSE_BODY_TIMEOUT_MILLISECONDS
+  if (!Number.isFinite(bodyTimeoutMilliseconds) || bodyTimeoutMilliseconds <= 0) {
+    throw new TypeError('The hosted response body timeout must be a positive number')
+  }
+  const client = new AuthenticatedHttpClient({
+    apiOrigin: options.apiOrigin,
+    fetch: options.fetch ?? defaultFetch,
+    // One attempt: the read is best effort and must never add the transport's
+    // retry delays to a login, so a deadline or a refused connection ends it.
+    retryDelaysMilliseconds: [],
+    timeoutMilliseconds,
+  })
+  return {
+    async readSubject(accessToken: string, signal?: AbortSignal): Promise<string | null> {
+      // The startup gate already told the user to update; do not send a
+      // request the hosted API will reject.
+      assertCliVersionSupported()
+      const result = await client.requestWithToken(
+        {
+          headers: {
+            accept: 'application/json',
+            'user-agent': `ocbox-cli/${cliVersion()}`,
+          },
+          method: 'GET',
+          ...(signal === undefined ? {} : { signal }),
+          url: hostedApiUrl(options.apiOrigin, HOSTED_IDENTITY_PATH),
+        },
+        accessToken,
+      )
+      if (result.response.status !== 200) {
+        void result.response.body?.cancel().catch(() => undefined)
+        return null
+      }
+      const response = boundedResponse(result.response, {
+        maxBytes: maxResponseBytes,
+        ...(signal === undefined ? {} : { signal }),
+        timeoutMilliseconds: bodyTimeoutMilliseconds,
+      })
+      try {
+        return identityFromMe((await response.json()) as unknown).subject
+      } catch {
+        // An unreadable body is not a login failure; the first hosted command
+        // retries the identity read and reports its own typed error.
+        return null
+      }
     },
   }
 }
@@ -293,6 +420,7 @@ export interface HostedApiClientOptions {
   readonly tokens: HostedTokenManager
   readonly fetch?: FetchPort | undefined
   readonly timeoutMilliseconds?: number | undefined
+  readonly bodyTimeoutMilliseconds?: number | undefined
   readonly maxResponseBytes?: number | undefined
   readonly headers?: Readonly<Record<string, string>> | undefined
 }
@@ -316,9 +444,10 @@ export function createHostedApiClient(options: HostedApiClientOptions): OpenClou
   }
   const transport = createAuthenticatedTransport(options.tokens, {
     apiOrigin: options.protocol.issuer,
+    bodyTimeoutMilliseconds: options.bodyTimeoutMilliseconds,
     fetch: options.fetch,
-    timeoutMilliseconds: options.timeoutMilliseconds,
     maxResponseBytes: options.maxResponseBytes,
+    timeoutMilliseconds: options.timeoutMilliseconds,
   })
   const headers = withoutManagedHeaders(options.headers)
   return createClient(options.protocol.issuer, {

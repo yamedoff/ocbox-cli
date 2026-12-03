@@ -1,8 +1,24 @@
+import { OcboxError } from '../../errors/index.js'
 import { readHostedIdentity } from '../../auth/identity.js'
 import { createAuthSessionService } from '../../auth/runtime.js'
 import { authStatusLine } from '../../auth/views.js'
 import { OcboxCommand, runtimeFlags } from '../../cli/base-command.js'
 import { Flags } from '@oclif/core'
+
+/**
+ * The transport codes that mean "the check never reached an answer": offline,
+ * timed out, or cancelled. They prove nothing about the token, so `--verify`
+ * keeps the locally stored facts. Every other failure — a 401 refusal, an
+ * unreadable body — is a fact about the session and is reported as an error.
+ */
+export function isIdentityCheckUnavailable(error: unknown): boolean {
+  return (
+    error instanceof OcboxError &&
+    (error.code === 'PROVIDER_UNAVAILABLE' ||
+      error.code === 'PROVIDER_TIMEOUT' ||
+      error.code === 'OPERATION_CANCELLED')
+  )
+}
 
 export default class AuthStatus extends OcboxCommand {
   static override description =
@@ -26,16 +42,20 @@ export default class AuthStatus extends OcboxCommand {
       }
       // Local facts are the default: no request, so `auth status` costs one
       // state read. `--verify` makes the token's own identity the authority for
-      // expiry when the server names one (`actor.expiresAt`); otherwise the
-      // expiry derived locally from `expires_in` stands.
+      // expiry when the server names one (`actor.expiresAt`, an ISO-8601
+      // instant); otherwise the expiry derived locally from `expires_in` stands.
       if (flags.verify !== true) return status
       try {
         const identity = await readHostedIdentity(flags)
         if (identity.expiresAt !== null) status = { ...status, expiresAt: identity.expiresAt }
-      } catch {
-        /* Keep the stored facts when the identity endpoint is unavailable. */
+        return status
+      } catch (error) {
+        // A refusal or an unreadable body contradicts the stored facts, so the
+        // command reports it instead of printing an expiry the server has just
+        // rejected. Only a check that never reached an answer keeps them.
+        if (!isIdentityCheckUnavailable(error)) throw error
+        return status
       }
-      return status
     })
   }
 }

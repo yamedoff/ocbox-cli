@@ -7,21 +7,23 @@ import type { AuthCommandFlags } from './runtime.js'
 
 /**
  * The public `GET /v1/me` shape: `{actor: {userId, email, role, via, clientId,
- * scopes, expiresAt?}}`. `expiresAt` is optional because it is being added to
- * the server; a caller that needs the live expiry falls back to the stored one.
- * The body carries no token or secret.
+ * scopes, expiresAt?}}`. `expiresAt` is an ISO-8601 instant (the server writes
+ * `new Date(exp * 1000).toISOString()`) and is present only for a bearer call;
+ * a browser session has no bearer to expire. The body carries no token or
+ * secret.
  */
 export const ServerActorSchema = z.object({
   userId: z.string().min(1).max(128),
-  email: z.string().max(320).optional(),
-  role: z.string().max(64).optional(),
-  via: z.string().max(16).optional(),
-  /** Present for a bearer call; a browser session has no OAuth client. */
-  clientId: z.string().max(128).nullable().optional(),
-  /** `all` for a browser session; an array of scopes for a bearer call. */
-  scopes: z.union([z.literal('all'), z.array(z.string().min(1).max(128)).max(256)]).optional(),
-  /** Unix seconds; absent until the server's identity route publishes it. */
-  expiresAt: z.number().int().nonnegative().optional(),
+  /** Required and 1–254 characters by the server's `Actor` contract. */
+  email: z.string().min(1).max(254).optional(),
+  role: z.string().min(1).max(64).optional(),
+  via: z.enum(['session', 'bearer']).optional(),
+  /** Present for a bearer call; a browser session omits it. */
+  clientId: z.string().min(1).max(128).optional(),
+  /** Required by the server's `Actor` contract: `all` for a browser session. */
+  scopes: z.union([z.literal('all'), z.array(z.string().min(1).max(128)).max(256)]),
+  /** ISO-8601; present only for a bearer call. */
+  expiresAt: z.iso.datetime({ offset: true }).optional(),
 })
 export const ServerMeSchema = z.object({ actor: ServerActorSchema })
 export type ServerMe = z.infer<typeof ServerMeSchema>
@@ -35,24 +37,33 @@ export interface AuthIdentity {
   readonly expiresAt: string | null
 }
 
-function invalidIdentity(): OcboxError {
-  return new OcboxError({
-    code: 'PROVIDER_AUTH',
-    message: 'The hosted service returned an invalid identity response',
-    requestId: newRequestId(),
-  })
+/**
+ * The identity endpoint answered something this CLI does not understand. It is
+ * a distinct type so `auth status --verify` can name the refusal instead of
+ * silently printing a stored expiry that may be wrong.
+ */
+export class UnreadableIdentityError extends OcboxError {
+  constructor() {
+    super({
+      code: 'PROVIDER_AUTH',
+      message:
+        'The hosted service answered the identity check with an unreadable body (expected {actor} with an optional ISO-8601 expiresAt)',
+      requestId: newRequestId(),
+    })
+    this.name = 'UnreadableIdentityError'
+  }
 }
 
 /** Maps the server's `{actor}` body onto the CLI's identity view. */
 export function identityFromMe(body: unknown): AuthIdentity {
   const parsed = ServerMeSchema.safeParse(body)
-  if (!parsed.success) throw invalidIdentity()
+  if (!parsed.success) throw new UnreadableIdentityError()
   const { actor } = parsed.data
-  const expiresAt = actor.expiresAt === undefined ? null : new Date(actor.expiresAt * 1_000)
-  if (expiresAt !== null && Number.isNaN(expiresAt.getTime())) throw invalidIdentity()
+  const expiresAt = actor.expiresAt === undefined ? null : new Date(actor.expiresAt)
+  if (expiresAt !== null && Number.isNaN(expiresAt.getTime())) throw new UnreadableIdentityError()
   return {
     expiresAt: expiresAt === null ? null : expiresAt.toISOString(),
-    scopes: actor.scopes === undefined || actor.scopes === 'all' ? [] : actor.scopes,
+    scopes: actor.scopes === 'all' ? [] : actor.scopes,
     subject: actor.userId,
   }
 }

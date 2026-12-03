@@ -66,6 +66,16 @@ OAuth query `response_type`, `client_id`, `redirect_uri`, `scope`, `state`,
 consent refusal.
 
 `login` prints/opens the authorization URL and waits for the loopback callback.
+After the token exchange it makes one `GET /v1/me` call with the new token
+(through the same authenticated transport, deadline and response-size ceiling
+as every other call, and never through the credential store) to record
+`actor.userId` in the metadata. That read is best effort: a timeout or any
+other failure leaves the metadata without a subject and does not fail the
+login. Ctrl+C during the read cancels the login, and nothing is saved. A subject the
+metadata guards would refuse (for example a path-shaped user id) is dropped,
+so the login still commits. In both those cases the login succeeded but the
+account is unconfirmed: the human output prints one line on stderr saying the
+next command needs the network (structured output stays one clean envelope).
 `--no-browser` forces the manual-open path, which prints the same safe
 authorization URL and keeps the listener active. `status` reports only
 logged-in/expiry/scope facts; when the access token has expired it
@@ -202,6 +212,27 @@ the generated client can never disagree:
   (logged-in/expiry/scopes) through the shared JSON/JSONL/human envelopes;
   secret values never reach stdout, stderr, diagnostics, fixtures, or project
   state.
+
+## Request deadline
+
+One hosted API request waits for its response headers for up to 10 s
+(`DEFAULT_API_TIMEOUT_MILLISECONDS` in `src/auth/config.ts`); a response body
+read has its own 30 s total budget from the headers onward. The server's
+documented waits are shorter than the request deadline: `createSession`
+answers within an 8 second provisioning budget (`openapi/openapi.yaml:378`) and
+`createExecution` with `wait: true` answers within its 8000 ms completion
+window (`openapi/openapi.yaml:4086`). There is no environment variable or CLI
+flag that raises the 10 s header deadline: the value is a compile-time constant,
+and every production caller (`src/api/client/client.ts:130`,
+`src/auth/hosted-client.ts:280`, `src/auth/hosted-client.ts:366`,
+`src/auth/runtime.ts:339`) falls back to it without an override, so a caller
+that needs a longer wait must change the code and rebuild.
+
+The login's one `GET /v1/me` read is a hosted API data call, so it takes the
+same 10 s deadline and the same 30 s body budget
+(`src/auth/hosted-client.ts:366`). The longer 30 s OAuth budget
+(`DEFAULT_HTTP_TIMEOUT_MILLISECONDS`) covers the protocol exchanges only: token
+exchange, refresh and revoke.
 
 ## Integration gate
 

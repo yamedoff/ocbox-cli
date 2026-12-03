@@ -45,8 +45,8 @@ export type RefreshGate = <Result>(
  * Issuance binding facts. A stored credential is only usable when the
  * machine-level metadata attests that it was minted by the same configured
  * issuer for the same client, for exactly this credential
- * identity, and that it covers the required scopes — staging or foreign-host
- * credentials cannot be replayed against another configured API.
+ * identity, and that it covers the required scopes — a credential minted by one
+ * deployment cannot be replayed against another configured API.
  */
 export interface CredentialBinding {
   readonly expectedIssuer: string

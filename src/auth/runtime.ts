@@ -14,12 +14,14 @@ import { resolveCurrentPlatformPaths } from '../platform/index.js'
 import { DEFAULT_API_URL } from '../providers/ocbox/defaults.js'
 import { AuthenticatedHttpClient } from './authenticated-client.js'
 import { PlatformBrowserOpener } from './browser.js'
+import { createLoginSubjectReader } from './hosted-client.js'
 import { type ClockPort, systemClock } from './clock.js'
 import {
   type AuthEndpoints,
   authEndpointsFromIssuer,
   CLI_CREDENTIAL_ACCOUNT_ID,
   CLI_CREDENTIAL_PROVIDER,
+  DEFAULT_API_TIMEOUT_MILLISECONDS,
   DEFAULT_EXPIRY_SKEW_MILLISECONDS,
   DEFAULT_HTTP_TIMEOUT_MILLISECONDS,
   DEFAULT_LOGIN_TIMEOUT_MILLISECONDS,
@@ -167,6 +169,14 @@ export interface CreateAuthSessionServiceOptions {
   readonly entropy?: EntropyPort
   readonly credentialStore?: CredentialStore
   readonly listenerFactory?: LoopbackListenerFactory
+  /**
+   * Deadline for the login's one `/v1/me` read until its response headers
+   * arrive, defaulting to the hosted API deadline. Tests pass a small value
+   * instead of waiting for the production 10 s.
+   */
+  readonly identityTimeoutMilliseconds?: number
+  /** Response-size ceiling for that read, defaulting to the hosted ceiling. */
+  readonly maxResponseBytes?: number
 }
 
 export function createAuthSessionService(
@@ -176,16 +186,38 @@ export function createAuthSessionService(
   const stateDirectory = resolveStateDirectory(options.flags, environment)
   const fetchPort = options.fetch ?? defaultFetch
   const clock = options.clock ?? systemClock
+  const endpoints = options.endpoints ?? null
   return new AuthSessionService({
     browser: options.browser ?? new PlatformBrowserOpener(),
     clock,
     credentialKey: defaultCredentialKey(),
     credentialStore: options.credentialStore ?? createCredentialStore(environment),
-    endpoints: options.endpoints ?? null,
+    endpoints,
     entropy: options.entropy ?? new SystemEntropy(),
     listenerFactory: options.listenerFactory ?? startLoopbackListener,
     loginTimeoutMilliseconds: DEFAULT_LOGIN_TIMEOUT_MILLISECONDS,
     metadataStore: new AuthMetadataStore(join(stateDirectory, 'auth.json')),
+    // One `/v1/me` read with the fresh token records the subject in `auth.json`
+    // at login, so the very next command can pick the account directory
+    // offline. The read travels through the same authenticated transport every
+    // other call uses (origin binding, no redirects, user agent, the API
+    // deadline, the response-size ceiling), carries the login's cancellation
+    // signal, and never refreshes or touches the credential store. Any failure
+    // or timeout leaves the metadata subjectless rather than failing the login.
+    readIdentity:
+      endpoints === null
+        ? undefined
+        : (accessToken, signal) =>
+            createLoginSubjectReader({
+              fetch: fetchPort,
+              ...(options.identityTimeoutMilliseconds === undefined
+                ? {}
+                : { timeoutMilliseconds: options.identityTimeoutMilliseconds }),
+              apiOrigin: endpoints.issuer,
+              ...(options.maxResponseBytes === undefined
+                ? {}
+                : { maxResponseBytes: options.maxResponseBytes }),
+            }).readSubject(accessToken, signal),
     // Login/status/logout snapshot-and-commit sections run under a bounded
     // cross-process lock so two CLI processes never interleave their reads
     // with another actor's credential/metadata writes.
@@ -304,7 +336,7 @@ export function createAuthenticatedHttpClient(
   return new AuthenticatedHttpClient({
     apiOrigin,
     fetch: options.fetch ?? defaultFetch,
-    timeoutMilliseconds: options.timeoutMilliseconds ?? DEFAULT_HTTP_TIMEOUT_MILLISECONDS,
+    timeoutMilliseconds: options.timeoutMilliseconds ?? DEFAULT_API_TIMEOUT_MILLISECONDS,
     tokens: options.tokens,
   })
 }

@@ -39,8 +39,19 @@ export class UnsafeAuthMetadataError extends Error {
 }
 
 function assertSafe(metadata: AuthMetadata): AuthMetadata {
-  if (findSensitiveMaterial(metadata).length > 0) throw new UnsafeAuthMetadataError()
+  if (!isPersistableAuthMetadata(metadata)) throw new UnsafeAuthMetadataError()
   return metadata
+}
+
+/**
+ * True when the metadata passes the guards `save` applies. Login uses it to
+ * decide whether an optional `/v1/me` subject may be kept: a subject the
+ * guards refuse (for example a path-shaped server user id) must never fail the
+ * login, so the login commits without it and the account resolver reads
+ * `/v1/me` again later, exactly as it did before the subject was cached.
+ */
+export function isPersistableAuthMetadata(metadata: AuthMetadata): boolean {
+  return findSensitiveMaterial(metadata).length === 0
 }
 
 /** Atomic, lock-protected store for the machine-level hosted-auth metadata. */
