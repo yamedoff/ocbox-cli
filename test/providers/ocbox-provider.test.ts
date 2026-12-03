@@ -1412,6 +1412,110 @@ describe('hosted create request and admission', () => {
   )
 })
 
+describe('hosted ocbox provider route surface', () => {
+  const seededProvider = async (): Promise<{
+    provider: OcboxSandboxProvider
+    requests: string[]
+  }> => {
+    const requests: string[] = []
+    let hostedOperationId = 'op_hosted_1'
+    const { api } = await seededApi((input, init) => {
+      const url = new URL(String(input))
+      requests.push(`${(init?.method ?? 'GET').toUpperCase()} ${url.pathname}`)
+      if (url.pathname === `/v1/projects/${HOSTED_PROJECT}`)
+        return Promise.resolve(jsonResponse(projectFixture()))
+      const verb = /\/sessions\/[^/]+\/(start|stop)$/.exec(url.pathname)?.[1]
+      if (verb !== undefined) {
+        hostedOperationId = `op_${verb}_1`
+        return Promise.resolve(
+          jsonResponse(
+            hostedOperationFixture({ id: hostedOperationId, kind: `session_${verb}` }),
+            202,
+          ),
+        )
+      }
+      if (url.pathname.includes('/operations/'))
+        return Promise.resolve(jsonResponse(hostedOperationFixture({ id: hostedOperationId })))
+      if (url.pathname.endsWith(`/sessions/${HOSTED_SESSION}`))
+        return Promise.resolve(jsonResponse(hostedSessionFixture()))
+      return Promise.resolve(jsonResponse({}))
+    })
+    const provider = new OcboxSandboxProvider({ api, hostedProjectId: HOSTED_PROJECT })
+    provider.seedForTests({
+      hostedSandboxId: HOSTED_SANDBOX,
+      hostedSessionId: HOSTED_SESSION,
+      localId: LOCAL_IDS.sandbox,
+      localProjectId: LOCAL_IDS.project,
+      localSessionId: LOCAL_IDS.session,
+      spec: testSpec() as never,
+    })
+    return { provider, requests }
+  }
+
+  it('never sends pauseSession, createPreview or deletePreview', async () => {
+    // Guard the whole reachable surface: the pause port, both preview ports,
+    // and every lifecycle verb. A route the hosted service stopped publishing
+    // must not reappear because a call site was added.
+    const { provider, requests } = await seededProvider()
+    const context = operationContext()
+    const request = { sandboxId: LOCAL_IDS.sandbox }
+
+    for (const verb of ['start', 'pause', 'resume', 'stop'] as const) {
+      await provider[verb](context as never, request as never)
+    }
+    const previewRequest = {
+      expiresInMilliseconds: 60_000,
+      port: 3_000,
+      protocol: 'http',
+      sandboxId: LOCAL_IDS.sandbox,
+    }
+    await expect(
+      provider.previews.create(context as never, previewRequest as never),
+    ).rejects.toMatchObject({ code: 'CAPABILITY_UNSUPPORTED' })
+    await expect(
+      provider.previews.revoke(
+        context as never,
+        {
+          sandboxId: LOCAL_IDS.sandbox,
+          url: 'https://preview.example.test/',
+        } as never,
+      ),
+    ).rejects.toMatchObject({ code: 'CAPABILITY_UNSUPPORTED' })
+
+    expect(requests.filter((route) => /pause|preview/i.test(route))).toEqual([])
+    for (const verb of ['start', 'stop']) {
+      expect(requests).toContain(`POST /v1/sessions/${HOSTED_SESSION}/${verb}`)
+    }
+  })
+
+  it('maps pause onto the stop operation', async () => {
+    const { provider, requests } = await seededProvider()
+    const result = await provider.pause(
+      operationContext() as never,
+      {
+        sandboxId: LOCAL_IDS.sandbox,
+      } as never,
+    )
+    expect(result.sandbox.lifecycle.normalizedState).toBe('stopped')
+    expect(requests).toContain(`POST /v1/sessions/${HOSTED_SESSION}/stop`)
+    expect(requests.filter((route) => route.includes('/pause'))).toEqual([])
+  })
+
+  it('advertises no preview capability', async () => {
+    const { provider } = await seededProvider()
+    const capabilities = await provider.capabilities({
+      issuedAt: operationContext().issuedAt,
+      requestId: operationContext().requestId,
+    } as never)
+    expect(capabilities.previews).toEqual({
+      authenticated: false,
+      http: false,
+      supported: false,
+      websocket: false,
+    })
+  })
+})
+
 describe('OcboxSandboxProvider source sync', () => {
   it('uses source sync v2 for a box whatever its Session ID looks like', async () => {
     const hostedSessionId = 'ses_2a08186210f9c89b7879e6d6d1c90d'
