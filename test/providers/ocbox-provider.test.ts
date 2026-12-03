@@ -1255,6 +1255,203 @@ describe('hosted create request and admission', () => {
   )
 })
 
+describe('hosted create evidence', () => {
+  /**
+   * The Session the server stores after a create, in the public shape the
+   * product repo's `objectSessionViews.ts` projects: `requestedSpec` keeps the
+   * size and lifetime the create named, and `effectiveSpec` derives `cpu` in
+   * cores, `memory` in MiB, `region`, `runtime`, `lifetimeSeconds` and `sizeId`
+   * from the accepted birth. The image is never public. The box a lost create
+   * response left behind is the one Session this login does not map.
+   */
+  const SYNTHETIC_SESSION = 'ses_a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6'
+
+  function evidenceApi(
+    sessions: readonly Record<string, unknown>[],
+  ): (input: unknown, init?: RequestInit) => Promise<Response> {
+    return (input, init) => {
+      const url = String(input)
+      const method = (init?.method ?? 'GET').toUpperCase()
+      if (url.endsWith(`/projects/${HOSTED_PROJECT}`) && method === 'GET')
+        return Promise.resolve(jsonResponse(projectFixture()))
+      if (url.endsWith(`/projects/${HOSTED_PROJECT}/sessions`) && method === 'GET')
+        return Promise.resolve(jsonResponse({ data: sessions, nextCursor: null }))
+      return Promise.resolve(jsonResponse({}))
+    }
+  }
+
+  interface StoredBox {
+    readonly requestedSpec?: Record<string, unknown>
+    readonly effectiveSpec?: Record<string, unknown>
+  }
+
+  /** The server-made box a lost create left, as the public view answers it. */
+  function serverBox(stored: StoredBox): Record<string, unknown> {
+    return hostedSessionFixture({
+      id: SYNTHETIC_SESSION,
+      projectId: HOSTED_PROJECT,
+      primarySandboxId: 'sbx_server_made',
+      requestedSpec: stored.requestedSpec ?? {},
+      effectiveSpec: stored.effectiveSpec ?? {},
+      sandboxes: [
+        {
+          active: true,
+          boundAt: '2026-09-12T10:00:00.000Z',
+          ordinal: 0,
+          releasedAt: null,
+          role: 'primary',
+          sandboxId: 'sbx_server_made',
+          state: 'running',
+        },
+      ],
+    })
+  }
+
+  async function evidenceFor(
+    stored: StoredBox,
+    requested: Record<string, unknown>,
+  ): Promise<'session-exists' | 'none' | 'unknown'> {
+    const { api } = await seededApi(evidenceApi([serverBox(stored)]))
+    const provider = new OcboxSandboxProvider({
+      api,
+      hostedProjectId: HOSTED_PROJECT,
+      requestedSpec: requested,
+    })
+    return provider.hostedCreateEvidence()
+  }
+
+  it.each([
+    ['cpu only', { cpu: 2 }, { cpu: 2, memory: 2048 }],
+    ['memory only', { memory: 4096 }, { cpu: 1, memory: 4096 }],
+    ['image only', { image: 'opencloudbox/node:24' }, { cpu: 1, memory: 2048 }],
+    [
+      'cpu, memory and image',
+      { cpu: 2, memory: 4096, image: 'opencloudbox/node:24' },
+      { cpu: 2, memory: 4096 },
+    ],
+  ] as const)('recognises a lost create that set %s', async (_label, requested, effectiveSpec) => {
+    await expect(evidenceFor({ effectiveSpec }, requested)).resolves.toBe('session-exists')
+  })
+
+  it('compares memory in MiB even past the legacy byte threshold', async () => {
+    // A 192 GiB GPU box answers 196608 MiB, above the old "this must be bytes"
+    // cutoff; the create asked for the same number of MiB.
+    await expect(
+      evidenceFor({ effectiveSpec: { cpu: 16, memory: 196_608 } }, { cpu: 16, memory: 196_608 }),
+    ).resolves.toBe('session-exists')
+  })
+
+  it('recognises a create whose request carried bytes and whose Session answers MiB', async () => {
+    // The K12 report: main builds the request in bytes and the server echoes the
+    // request it stored in MiB. A string comparison of the two never matched.
+    await expect(
+      evidenceFor(
+        { requestedSpec: { memory: '4096' }, effectiveSpec: { memory: 4096 } },
+        { memory: 4 * 1024 ** 3 },
+      ),
+    ).resolves.toBe('session-exists')
+  })
+
+  it('recognises a create that named a size as the stored requested spec', async () => {
+    await expect(
+      evidenceFor(
+        {
+          requestedSpec: { sizeId: 'cpu-2c4g', lifetimeSeconds: 3600 },
+          effectiveSpec: { cpu: 2, memory: 4096, sizeId: 'cpu-2c4g', lifetimeSeconds: 3600 },
+        },
+        { cpu: 2, memory: 4096, sizeId: 'cpu-2c4g', lifetimeSeconds: 3600 },
+      ),
+    ).resolves.toBe('session-exists')
+  })
+
+  it('does not claim a box whose stored cpu differs from the one asked for', async () => {
+    await expect(
+      evidenceFor({ effectiveSpec: { cpu: 4, memory: 4096 } }, { cpu: 2, memory: 4096 }),
+    ).resolves.toBe('none')
+  })
+
+  it('does not claim a box whose stored memory differs from the one asked for', async () => {
+    await expect(
+      evidenceFor({ effectiveSpec: { cpu: 2, memory: 8192 } }, { cpu: 2, memory: 4096 }),
+    ).resolves.toBe('none')
+  })
+
+  it('does not claim a box whose stored size or lifetime differs from the one asked for', async () => {
+    await expect(
+      evidenceFor(
+        {
+          requestedSpec: { sizeId: 'cpu-2c4g', lifetimeSeconds: 3600 },
+          effectiveSpec: { cpu: 2, memory: 4096 },
+        },
+        { cpu: 2, sizeId: 'cpu-1c2g' },
+      ),
+    ).resolves.toBe('none')
+    await expect(
+      evidenceFor(
+        {
+          requestedSpec: { sizeId: 'cpu-2c4g', lifetimeSeconds: 7200 },
+          effectiveSpec: { cpu: 2, memory: 4096 },
+        },
+        { cpu: 2, sizeId: 'cpu-2c4g', lifetimeSeconds: 3600 },
+      ),
+    ).resolves.toBe('none')
+  })
+
+  it('still recognises a box the server placed in its own region or default runtime', async () => {
+    // A v2 box is born in the v2 region and the legacy lane fills the runtime
+    // from the deployment default; neither echoes the request, so neither is
+    // evidence against the box being ours.
+    await expect(
+      evidenceFor(
+        {
+          effectiveSpec: {
+            cpu: 2,
+            memory: 4096,
+            region: 'us-east-ash-1',
+            runtime: 'node-python',
+          },
+        },
+        { cpu: 2, memory: 4096, region: 'eu', runtime: 'container' },
+      ),
+    ).resolves.toBe('session-exists')
+  })
+
+  it('never claims a Session this login already maps', async () => {
+    const { api } = await seededApi(
+      evidenceApi([serverBox({ effectiveSpec: { cpu: 2, memory: 4096 } })]),
+    )
+    const provider = new OcboxSandboxProvider({
+      api,
+      hostedProjectId: HOSTED_PROJECT,
+      requestedSpec: { cpu: 2, memory: 4096 },
+    })
+    provider.seedForTests({
+      hostedSandboxId: 'sbx_server_made',
+      hostedSessionId: SYNTHETIC_SESSION,
+      localId: LOCAL_IDS.sandbox,
+      localProjectId: LOCAL_IDS.project,
+      localSessionId: LOCAL_IDS.session,
+      spec: testSpec() as never,
+    })
+    await expect(provider.hostedCreateEvidence()).resolves.toBe('none')
+  })
+
+  it('never claims a Session of another project', async () => {
+    const foreign = hostedSessionFixture({
+      id: SYNTHETIC_SESSION,
+      projectId: 'proj_other',
+      effectiveSpec: { cpu: 2, memory: 4096 },
+    })
+    const { api } = await seededApi(evidenceApi([foreign]))
+    const provider = new OcboxSandboxProvider({
+      api,
+      hostedProjectId: HOSTED_PROJECT,
+      requestedSpec: { cpu: 2, memory: 4096 },
+    })
+    await expect(provider.hostedCreateEvidence()).resolves.toBe('none')
+  })
+})
+
 describe('OcboxSandboxProvider source sync', () => {
   it('uses source sync v2 for a box whatever its Session ID looks like', async () => {
     const hostedSessionId = 'ses_2a08186210f9c89b7879e6d6d1c90d'
