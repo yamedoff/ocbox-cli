@@ -208,6 +208,18 @@ export async function runExecutionHelper(
   terminal = true
   if (timeout !== undefined) clearTimeout(timeout)
   if (forceTimer !== undefined) clearTimeout(forceTimer)
+  // The graceful signal went to the whole process group at cancellation time.
+  // If the direct child has exited, anything still running in that group is a
+  // descendant that missed or ignored it. The escalation timer cannot cover
+  // this case: clearing it here is what used to let such descendants outlive
+  // a cancelled or timed-out run.
+  //
+  // POSIX only: the Windows branch always sends /t /f, so there is nothing to
+  // escalate, and the child's pid may already be recycled once it has exited
+  // (taskkill addresses a pid, not a process group).
+  if (cancellationReason !== undefined && platform !== 'win32') {
+    terminateTree(child, platform, true)
+  }
   options.signal?.removeEventListener('abort', cancel)
   await Promise.all([stdoutPump, stderrPump])
 

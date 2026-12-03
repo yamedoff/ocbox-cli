@@ -180,23 +180,36 @@ describe('fast auth status rendering', () => {
     expect(stdout.text()).toBe('')
   })
 
-  // Only Linux puts the credential directory under XDG_STATE_HOME; on macOS and Windows it is
-  // derived from the real home directory, which the test cannot isolate on a shared runner.
-  it.skipIf(process.platform !== 'linux')(
-    'prints Not logged in when no state exists at all',
-    async () => {
-      const stateDirectory = join(root, 'empty-state')
-      await mkdir(stateDirectory, { recursive: true })
-      const stdout = memoryStream()
-      const code = runFastAuthStatus(['auth', 'status', '--state-dir', stateDirectory], {
-        environment: { ...process.env, XDG_STATE_HOME: join(root, 'xdg') },
-        stderr: memoryStream() as unknown as NodeJS.WriteStream,
-        stdout: stdout as unknown as NodeJS.WriteStream,
-      })
-      // Metadata absent with no credential is the command's own "Not logged in",
-      // and it exits 1 so scripts can branch on it.
-      expect(code).toBe(1)
-      expect(stdout.text()).toBe('Not logged in\n')
-    },
-  )
+  // The credential directory is XDG on Linux and under the user's home on macOS
+  // and Windows. The resolver reads the home from the environment it is given,
+  // so isolating HOME and USERPROFILE here points every platform at the test's
+  // own temp home instead of the runner's real one.
+  it('prints Not logged in when no state exists at all', async () => {
+    const stateDirectory = join(root, 'empty-state')
+    const home = join(root, 'home')
+    await mkdir(stateDirectory, { recursive: true })
+    await mkdir(home, { recursive: true })
+    const stdout = memoryStream()
+    const environment: NodeJS.ProcessEnv = {
+      ...process.env,
+      HOME: home,
+      USERPROFILE: home,
+      // Unset so a runner-set APPDATA/LOCALAPPDATA cannot point Windows back
+      // at the real profile; the fallback then uses the isolated home.
+      APPDATA: undefined,
+      LOCALAPPDATA: undefined,
+      XDG_CONFIG_HOME: join(home, '.config'),
+      XDG_STATE_HOME: join(home, '.local', 'state'),
+      XDG_CACHE_HOME: join(home, '.cache'),
+    }
+    const code = runFastAuthStatus(['auth', 'status', '--state-dir', stateDirectory], {
+      environment,
+      stderr: memoryStream() as unknown as NodeJS.WriteStream,
+      stdout: stdout as unknown as NodeJS.WriteStream,
+    })
+    // Metadata absent with no credential is the command's own "Not logged in",
+    // and it exits 1 so scripts can branch on it.
+    expect(code).toBe(1)
+    expect(stdout.text()).toBe('Not logged in\n')
+  })
 })

@@ -1,5 +1,6 @@
+import { homedir } from 'node:os'
 import { describe, expect, it } from 'vitest'
-import { resolvePlatformPaths } from '../../src/platform/index.js'
+import { resolveCurrentPlatformPaths, resolvePlatformPaths } from '../../src/platform/index.js'
 
 describe('platform path resolution', () => {
   it('uses native Windows roaming and local roots', () => {
@@ -96,5 +97,29 @@ describe('platform path resolution', () => {
       cacheDirectory: '/Users/ada/Library/Caches/OpenCloudBox',
       hostKind: 'macos',
     })
+  })
+})
+
+describe('current-platform path resolution', () => {
+  const win32 = process.platform === 'win32'
+  const homeName = win32 ? 'USERPROFILE' : 'HOME'
+  // The resolver joins with the host path module, so an isolated home has to be
+  // absolute in that platform's own syntax.
+  const isolatedHome = win32 ? 'C:\\isolated\\home' : '/isolated/home'
+
+  it('derives the home directory from the supplied environment', () => {
+    // Production passes process.env, where these names are exactly what
+    // homedir() reads, so an isolated environment must move every path root.
+    const isolated = { ...process.env, [homeName]: isolatedHome }
+    const paths = resolveCurrentPlatformPaths(isolated)
+    expect(paths.configDirectory.startsWith(isolatedHome)).toBe(true)
+    expect(paths.stateDirectory.startsWith(isolatedHome)).toBe(true)
+    expect(paths.cacheDirectory.startsWith(isolatedHome)).toBe(true)
+    expect(paths.credentialDirectory?.startsWith(isolatedHome)).toBe(true)
+  })
+
+  it('matches homedir() when no override is supplied', () => {
+    const paths = resolveCurrentPlatformPaths({})
+    expect(paths.stateDirectory.startsWith(homedir())).toBe(true)
   })
 })

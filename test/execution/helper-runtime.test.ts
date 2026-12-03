@@ -1,4 +1,5 @@
-import { access, mkdtemp, rm } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { access, mkdtemp, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -133,35 +134,121 @@ describe('execution helper runtime', () => {
   it('cancellation terminates descendant processes', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'ocbox-exec-cancel-tree-'))
     temporaryDirectories.push(directory)
+    const ready = join(directory, 'ready')
     const marker = join(directory, 'orphan-marker')
-    const childScript =
-      "setTimeout(() => require('node:fs').writeFileSync(process.argv[1], 'orphan'), 500)"
+    // The grandchild heartbeats into the marker and reports ready only once it
+    // has started. Aborting after ready exists removes the race between a fixed
+    // abort timer and a slow runner starting the child processes.
+    const childScript = [
+      'setInterval(() => {',
+      "  try { require('node:fs').writeFileSync(process.argv[1], String(Date.now())) } catch {}",
+      '}, 20)',
+      "require('node:fs').writeFileSync(process.argv[2], 'ready')",
+    ].join('\n')
     const parentScript =
-      "require('node:child_process').spawn(process.execPath, ['-e', process.argv[1], process.argv[2]], {stdio:'ignore'}); setInterval(() => {}, 1000)"
+      "require('node:child_process').spawn(process.execPath, ['-e', process.argv[1], process.argv[2], process.argv[3]], {stdio:'ignore'}); setInterval(() => {}, 1000)"
     const controller = new AbortController()
-    setTimeout(() => controller.abort(), 50).unref()
-    const { result } = await execute([process.execPath, '-e', parentScript, childScript, marker], {
+    const running = execute([process.execPath, '-e', parentScript, childScript, marker, ready], {
       signal: controller.signal,
     })
+    for (let attempt = 0; attempt < 300 && !existsSync(ready); attempt += 1) await delay(10)
+    expect(existsSync(ready)).toBe(true)
+    // Let the heartbeat produce the marker at least once, so its absence after
+    // the killed run proves the process is gone rather than never having run.
+    for (let attempt = 0; attempt < 300 && !existsSync(marker); attempt += 1) await delay(10)
+    expect(existsSync(marker)).toBe(true)
+    controller.abort()
+    const { result } = await running
     expect(result).toMatchObject({ exitCode: 130, timedOut: false, cancelled: true })
-    await delay(650)
-    await expect(access(marker)).rejects.toMatchObject({ code: 'ENOENT' })
+    await rm(marker, { force: true })
+    await delay(400)
+    await expect(stat(marker)).rejects.toMatchObject({ code: 'ENOENT' })
   })
+
+  // POSIX only: this case depends on signal handlers in a process group. The
+  // Windows tree kill (`taskkill /t /f`) has no graceful phase to ignore.
+  it.runIf(process.platform !== 'win32')(
+    'cancellation kills a descendant that ignores SIGTERM after the direct child exits',
+    async () => {
+      const directory = await mkdtemp(join(tmpdir(), 'ocbox-exec-cancel-stubborn-'))
+      temporaryDirectories.push(directory)
+      const ready = join(directory, 'ready')
+      const marker = join(directory, 'orphan-marker')
+      // The grandchild ignores the graceful signal and only then reports ready,
+      // so the cancellation below cannot race its handler registration. Its
+      // heartbeat proves survival; deleting the marker after the killed run and
+      // finding it absent proves the process is gone, without waiting on one
+      // scheduled write that a starved runner might not have reached yet.
+      const childScript = [
+        "process.on('SIGTERM', () => {})",
+        'setInterval(() => {',
+        "  try { require('node:fs').writeFileSync(process.argv[1], String(Date.now())) } catch {}",
+        '}, 20)',
+        "require('node:fs').writeFileSync(process.argv[2], 'ready')",
+      ].join('\n')
+      const parentScript =
+        "require('node:child_process').spawn(process.execPath, ['-e', process.argv[1], process.argv[2], process.argv[3]], {stdio:'ignore'}); setInterval(() => {}, 1000)"
+      const controller = new AbortController()
+      const running = execute([process.execPath, '-e', parentScript, childScript, marker, ready], {
+        signal: controller.signal,
+      })
+      for (let attempt = 0; attempt < 300 && !existsSync(ready); attempt += 1) await delay(10)
+      expect(existsSync(ready)).toBe(true)
+      for (let attempt = 0; attempt < 300 && !existsSync(marker); attempt += 1) await delay(10)
+      expect(existsSync(marker)).toBe(true)
+      controller.abort()
+      const { result } = await running
+      expect(result).toMatchObject({ exitCode: 130, cancelled: true })
+      await rm(marker, { force: true })
+      await delay(400)
+      await expect(stat(marker)).rejects.toMatchObject({ code: 'ENOENT' })
+    },
+    30_000,
+  )
+
+  // A run that completes on its own must leave descendants alone: a command
+  // may intentionally start a background process.
+  it.runIf(process.platform !== 'win32')(
+    'a normal completion does not kill a descendant that outlives the direct child',
+    async () => {
+      const directory = await mkdtemp(join(tmpdir(), 'ocbox-exec-detach-'))
+      temporaryDirectories.push(directory)
+      const marker = join(directory, 'survivor-marker')
+      const childScript =
+        "setTimeout(() => require('node:fs').writeFileSync(process.argv[1], 'survivor'), 300)"
+      const parentScript =
+        "require('node:child_process').spawn(process.execPath, ['-e', process.argv[1], process.argv[2]], {stdio:'ignore'})"
+      const { result } = await execute([process.execPath, '-e', parentScript, childScript, marker])
+      expect(result).toMatchObject({ exitCode: 0, cancelled: false, timedOut: false })
+      await delay(650)
+      await expect(access(marker)).resolves.toBeUndefined()
+    },
+    30_000,
+  )
 
   it('times out and terminates the descendant process tree without destroying session state', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'ocbox-exec-tree-'))
     temporaryDirectories.push(directory)
     const marker = join(directory, 'orphan-marker')
-    const childScript =
-      "setTimeout(() => require('node:fs').writeFileSync(process.argv[1], 'orphan'), 500)"
+    // A heartbeat rather than a one-shot write: if the grandchild survives the
+    // timeout it keeps re-creating the marker, so the check below cannot pass
+    // merely because a single write happened to land after the timeout.
+    const childScript = [
+      'setInterval(() => {',
+      "  try { require('node:fs').writeFileSync(process.argv[1], String(Date.now())) } catch {}",
+      '}, 20)',
+    ].join('\n')
     const parentScript =
       "require('node:child_process').spawn(process.execPath, ['-e', process.argv[1], process.argv[2]], {stdio:'ignore'}); setInterval(() => {}, 1000)"
     const { result } = await execute([process.execPath, '-e', parentScript, childScript, marker], {
-      timeoutMilliseconds: 50,
+      timeoutMilliseconds: 150,
     })
     expect(result).toMatchObject({ exitCode: 124, timedOut: true, cancelled: false })
-    await delay(650)
-    await expect(access(marker)).rejects.toMatchObject({ code: 'ENOENT' })
+    // Any write from before the kill is irrelevant; ask whether the heartbeat
+    // is still alive after the run returned.
+    await rm(marker, { force: true })
+    await delay(400)
+    await expect(stat(marker)).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
   it.runIf(process.platform !== 'win32')('maps a remote signal to a terminal result', async () => {
