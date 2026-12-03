@@ -306,7 +306,8 @@ describe('fast auth status rendering', () => {
         })
         expect(fetches).toBe(0)
         expect(code).toBe(1)
-        expect(stdout.text()).toBe('Not logged in\n')
+        // The fast path renders the same lines as the command, sign-in step included.
+        expect(stdout.text()).toBe('Not logged in\nNext: Run `ocbox auth login` to sign in.\n')
       } finally {
         globalThis.fetch = originalFetch
       }
@@ -322,7 +323,7 @@ describe('fast auth status rendering', () => {
   // Only Linux puts the credential directory under XDG_STATE_HOME; on macOS and Windows it is
   // derived from the real home directory, which the test cannot isolate on a shared runner.
   it.skipIf(process.platform !== 'linux')(
-    'prints Not logged in when no state exists at all',
+    'prints Not logged in with the sign-in step when no state exists at all',
     async () => {
       const stateDirectory = join(root, 'empty-state')
       await mkdir(stateDirectory, { recursive: true })
@@ -335,7 +336,7 @@ describe('fast auth status rendering', () => {
       // Metadata absent with no credential is the command's own "Not logged in",
       // and it exits 1 so scripts can branch on it.
       expect(code).toBe(1)
-      expect(stdout.text()).toBe('Not logged in\n')
+      expect(stdout.text()).toBe('Not logged in\nNext: Run `ocbox auth login` to sign in.\n')
     },
   )
 })
