@@ -102,6 +102,15 @@ const LEADING_SEPARATOR = /^[\s"'`(=]+/
 const TRAILING_BACKTICK = /`$/
 
 /**
+ * True when the code unit is whitespace as JavaScript defines it — exactly the
+ * characters `/^\s$/` matches. Shared with the credential-URL scan, whose
+ * userinfo stops at whitespace, `/` and `@`.
+ */
+export function isWhitespaceCode(code: number): boolean {
+  return WHITESPACE_CODES.has(code)
+}
+
+/**
  * True when the code point ends a token body: whitespace or a quote. The code
  * point is read directly, so a scan over a long body does not allocate a
  * string per character.
@@ -110,7 +119,8 @@ function isDelimiterCode(code: number): boolean {
   return code === 0x22 || code === 0x27 || WHITESPACE_CODES.has(code)
 }
 
-function isAsciiLetter(code: number): boolean {
+/** True for `[A-Za-z]`, the first character a URL scheme may start with. */
+export function isAsciiLetter(code: number): boolean {
   return (code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a)
 }
 
@@ -118,8 +128,11 @@ function isAsciiAlphanumeric(code: number): boolean {
   return isAsciiLetter(code) || (code >= 0x30 && code <= 0x39)
 }
 
-/** `[A-Za-z0-9+.-]`, the continuation of a URL scheme. */
-function isSchemeCharacter(code: number): boolean {
+/**
+ * `[A-Za-z0-9+.-]`, a URL scheme character. Shared with the credential-URL
+ * scan, which reads an unbounded scheme run.
+ */
+export function isSchemeCharacter(code: number): boolean {
   return isAsciiAlphanumeric(code) || code === 0x2b || code === 0x2e || code === 0x2d
 }
 

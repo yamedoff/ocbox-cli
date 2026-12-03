@@ -2,7 +2,7 @@ import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { mapApiFailureToOcboxError } from '../../src/api/client/errors.js'
 import { RedactedDetailsSchema } from '../../src/errors/index.js'
-import { findSensitiveMaterial, redactForOutput } from '../../src/security/index.js'
+import { findSensitiveMaterial, REDACTED_VALUE, redactForOutput } from '../../src/security/index.js'
 import { hasHostLocalPath } from '../../src/security/route-path.js'
 
 const REQUEST_ID = '11111111-1111-4111-8111-111111111111'
@@ -296,6 +296,9 @@ describe('the scanner stays linear on the adversarial shapes', () => {
     ['C://', (size) => 'C://'.repeat(Math.ceil(size / 4)).slice(0, size)],
     ['mixed', (size) => `${'a:/\\. '.repeat(Math.ceil(size / 6))}`.slice(0, size)],
     ['tilde', (size) => '~/.ssh/'.repeat(Math.ceil(size / 7)).slice(0, size)],
+    // One scheme run of the body's length ending in a credential URL: the
+    // shape an unbounded scheme run in a regular expression backtracks over.
+    ['credential URL', (size) => `${'a'.repeat(Math.max(0, size - 19))}://user:pass@host/x`],
   ]
 
   const SMALL = 65_536
@@ -429,10 +432,10 @@ describe('classifying a large server body stays fast', () => {
 })
 
 /**
- * A scheme run past the scanner's bound is not a scheme any browser accepts.
- * The scanner and the classification rule share the bound, so the token is read
- * by the drive/UNC forms exactly as the old single rule read it: no `x://`
- * drive path follows a long scheme, so it is not host-local.
+ * The host-path scanner bounds a scheme run at 32 characters, so an over-long
+ * run is read by the drive/UNC forms and is not a URL for classification. The
+ * credential rule must not inherit that bound: a username and password in a
+ * URL are secret whatever the scheme, so they are redacted at any length.
  */
 describe('a scheme run past the bound is not a URL', () => {
   it('does not invent a drive path after an over-long scheme run', () => {
@@ -442,5 +445,63 @@ describe('a scheme run past the bound is not a URL', () => {
   it('keeps a 32-character scheme name working', () => {
     expect(hasHostLocalPath(`${'a'.repeat(32)}://host/share`)).toBe(true)
     expect(hasHostLocalPath('git+ssh://git@host/repo')).toBe(false)
+  })
+})
+
+/**
+ * The re-check's regression: the credential URL rule used to share the host
+ * scanner's 32-character scheme bound, so
+ * `'a'.repeat(33) + '://user:pass@host/x'` printed the username and password
+ * where main redacted it. The bound stays for the host-path scanner (it is
+ * what keeps the scan linear); the credential scan reads the scheme run
+ * unbounded and in linear time instead.
+ */
+describe('a credential URL is redacted whatever the scheme length', () => {
+  it.each([
+    { label: 'a 33-character scheme', length: 33 },
+    { label: 'a 200-character scheme', length: 200 },
+  ])('redacts the userinfo of $label', ({ length }) => {
+    const value = `${'a'.repeat(length)}://user:pass@host/x`
+    expect(redactForOutput(value)).toBe(REDACTED_VALUE)
+    expect(findSensitiveMaterial(value)).toContainEqual({ kind: 'credential-value', path: [] })
+  })
+
+  it('redacts a value holding a long-scheme credential URL, prose and all', () => {
+    // `redactForOutput` replaces a string that holds credential material whole,
+    // as it did on main for a 20-character scheme; the scheme's length must
+    // not change that.
+    const value = `See ${'a'.repeat(33)}://user:pass@host/x for the build.`
+    expect(redactForOutput(value)).toBe(REDACTED_VALUE)
+    expect(findSensitiveMaterial(value)).toContainEqual({ kind: 'credential-value', path: [] })
+  })
+
+  it('keeps the host-path scanner bounded at 32 characters', () => {
+    // The bound is deliberate for classification: a longer run names no place
+    // any client accepts and no drive path follows it. Only the credential
+    // rule is unbounded.
+    expect(hasHostLocalPath(`${'a'.repeat(32)}://host/share`)).toBe(true)
+    expect(hasHostLocalPath(`${'a'.repeat(33)}://host/share`)).toBe(false)
+  })
+
+  it('redacts the userinfo inside an encoded stream, whatever the scheme length', () => {
+    // The encoded-stream path replaces credentials in place (the decoded text
+    // keeps its prose), unlike `redactForOutput` on a plain string, which
+    // replaces the whole value. Both go through the same scanner.
+    const decodedText = `see ${'a'.repeat(200)}://user:pass@host/x now`
+    const redacted = redactForOutput({
+      stdout: { encoding: 'base64', data: Buffer.from(decodedText, 'utf8').toString('base64') },
+    }) as { stdout: { data: string } }
+    const decoded = Buffer.from(redacted.stdout.data, 'base64').toString('utf8')
+    expect(decoded).toBe(`see ${REDACTED_VALUE}host/x now`)
+  })
+
+  it('redacts a 1 MiB hostile credential body', () => {
+    // The same shape the linearity guard above times at 64 KiB and 1 MiB: one
+    // scheme run of the body's length ending in a credential URL. The userinfo
+    // is redacted whole whatever the length of the run before it.
+    const value = `${'a'.repeat(1_048_576 - 19)}://user:pass@host/x`
+    expect(value).toHaveLength(1_048_576)
+    expect(redactForOutput(value)).toBe(REDACTED_VALUE)
+    expect(findSensitiveMaterial(value)).toContainEqual({ kind: 'credential-value', path: [] })
   })
 })
