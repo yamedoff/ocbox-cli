@@ -2277,7 +2277,7 @@ components:
           schema:
             $ref: "#/components/schemas/OAuthTokenError"
     OAuthClientRegistrationFailed:
-      description: "A registration the provider refused as `invalid_client_metadata` answers `500 auth_unexpected`: the Worker's translateJson (`workers/api/src/routes/auth.ts:336-379`) maps Better Auth's 400 to its own 500, yet keeps RFC 6749's `error` and `error_description` beside its flat `code`, `reasonCode`, `message`, `nextStep`, `retryable` and `requestId`. An unsupported grant or response type, `backchannel_logout_uri` (this deployment runs with the JWT plugin off), `private_key_jwt` without a `jwks`, `subject_type: pairwise` (no `pairwiseSecret` is configured), an unreadable field and a non-object JSON body all answer this way. The body carries `error` and `error_description` when the provider rejected the metadata, and the flat fields alone when the JSON itself could not be read; this schema allows both. A body in another media type never reaches this answer: it is refused `415 auth_content_type_invalid`."
+      description: "A registration the provider refused as `invalid_client_metadata` answers `500 auth_unexpected` today (the routing gap tracked as an internal issue): the Worker's translateJson (`workers/api/src/routes/auth.ts:345-388`) maps Better Auth's 400 to its own 500, yet keeps RFC 6749's `error` and `error_description` beside its flat `code`, `reasonCode`, `message`, `nextStep`, `retryable` and `requestId`. An unsupported grant or response type, `backchannel_logout_uri` (this deployment runs with the JWT plugin off), `private_key_jwt` without a `jwks`, `subject_type: pairwise` (no `pairwiseSecret` is configured), an unreadable field, a wrong or missing content type and a non-object body all answer this way. The body carries `error` and `error_description` when the provider rejected the metadata, and the flat fields alone when the content type or the JSON itself could not be read; this schema allows both."
       headers:
         Cache-Control:
           description: "`no-store`."
@@ -4091,6 +4091,11 @@ components:
         sizeBytes:
           type: integer
           minimum: 0
+          description: The snapshot's disk or stored size in bytes, when the provider reported one. The v2 provider returns no disk size today, so a v2 snapshot carries none; absent when unreported, never zero for an unreported one.
+        memoryBytes:
+          type: integer
+          minimum: 0
+          description: The memory captured by a full snapshot, in bytes; not the snapshot's disk or stored size. Absent when the snapshot holds no memory state.
     SessionSnapshotList:
       type: object
       additionalProperties: false

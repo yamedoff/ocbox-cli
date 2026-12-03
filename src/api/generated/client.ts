@@ -1,16 +1,16 @@
 /**
  * Generated from openapi/openapi.yaml. DO NOT EDIT BY HAND.
  *
- * Pinned source commit: 9580ef99ca6c93890386a042077ba3b8cda9cbc6
- * Pinned source SHA-256: a27ea4afed11c16c8dea48124a559609ca30ebc152327474a06e635854215486
+ * Pinned source commit: 9e08c89fb13956ecc3c6a0090f7ce4582c1c25eb
+ * Pinned source SHA-256: 79dc75eb38cee69a313d11f40005aa5c32c8090509294cfbd2c8a59d310e5e2e
  * Regenerate with: pnpm run api:generate
  *
  * This file depends only on the standard Web Fetch surface provided by the
  * Node runtime. It never imports private implementation or domain code.
  */
 
-export const OPENAPI_SOURCE_COMMIT = "9580ef99ca6c93890386a042077ba3b8cda9cbc6" as const
-export const OPENAPI_CHECKSUM = "sha256:a27ea4afed11c16c8dea48124a559609ca30ebc152327474a06e635854215486" as const
+export const OPENAPI_SOURCE_COMMIT = "9e08c89fb13956ecc3c6a0090f7ce4582c1c25eb" as const
+export const OPENAPI_CHECKSUM = "sha256:79dc75eb38cee69a313d11f40005aa5c32c8090509294cfbd2c8a59d310e5e2e" as const
 
 export interface ApiTransport {
   fetch(input: string | URL | Request, init?: RequestInit): Promise<Response>
@@ -460,6 +460,7 @@ export interface SessionSnapshot {
   readonly id: string
   readonly createdAt: string
   readonly sizeBytes?: number
+  readonly memoryBytes?: number
 }
 
 export interface SessionSnapshotList {
