@@ -278,6 +278,9 @@ describe('the privacy switch stops the warm-session daemon', () => {
     const server = new WarmSessionServer({
       provider: () => new FakeProvider(),
       socketPath,
+      // Windows publishes the daemon's pipe and secret in the state directory,
+      // so the server needs the same one the client will use.
+      stateDirectory: scope.stateDirectory,
       sessionTtlMilliseconds: 60_000,
     })
     await server.listen()
