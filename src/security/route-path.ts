@@ -42,10 +42,12 @@ export function isClassifiableLength(value: string): boolean {
  *   nothing: `ssh://git@host` and `ssh://git@host/` are the same origin. But a
  *   hosted scheme may still carry a path on the caller's own disk — a drive
  *   path (`https://C:/Users/Ada`, `https://host/C:/Users/Ada`), a UNC path
- *   (`https://\\server\share`) or a rooted POSIX path (`ssh:///home/ada`) — so
- *   the part after the `://` is read by the same local-path forms as a bare
- *   token. What follows an authority (`https://host/home/ada`) is a path on
- *   that host, not on the caller's disk, and stays visible.
+ *   (`https://\\server\share`) or a home path (`https://~/x`) — so the part
+ *   after the `://` is read for a local path form. Only the URL's *path* is
+ *   read: what follows an authority (`https://host/home/ada`) is a path on that
+ *   host, and the query and fragment are never read at all, so a nested URL
+ *   (`https://example.com/view?u=https://other.example/x`) keeps its target
+ *   visible and a `scheme://` inside the rest is never read as a drive letter.
  * - Any other scheme (`file:`, `smb:`, `ftp:`, `vscode:`, `nfs:` and every
  *   unknown one) names a disk somewhere, so the URL is a token with or without
  *   a path: `smb://host` and `smb://host/` are both redacted. `file:` with a
@@ -71,11 +73,6 @@ export interface HostPathMatch {
   readonly index: number
 }
 
-/** The separators a token may begin after, kept in the match. */
-const HOST_PATH_SEPARATORS = new Set([' ', '\t', '\n', '\r', '\f', '\v', '"', "'", '`', '(', '='])
-const LEADING_SEPARATOR = /^[\s"'`(=]+/
-const TRAILING_BACKTICK = /`$/
-
 /**
  * The whitespace characters `\s` covers, by code point. The set holds exactly
  * the characters `/^\s$/` matches over the whole Unicode range.
@@ -84,6 +81,25 @@ const WHITESPACE_CODES = new Set([
   0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x20, 0xa0, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005,
   0x2006, 0x2007, 0x2008, 0x2009, 0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff,
 ])
+
+/**
+ * The separators a token may begin after, kept in the match: every character
+ * `/^\s$/` matches — an ASCII space and tab, but also U+00A0, U+1680, U+2028,
+ * U+3000, U+FEFF and the rest — plus the quotes and punctuation the old
+ * lookbehind accepted. A path preceded by a non-breaking space is a token
+ * exactly as one preceded by an ASCII space is. Every whitespace character is
+ * one UTF-16 code unit, so `text[index - 1]` names it whole.
+ */
+const HOST_PATH_SEPARATORS = new Set([
+  ...Array.from(WHITESPACE_CODES, (code) => String.fromCharCode(code)),
+  '"',
+  "'",
+  '`',
+  '(',
+  '=',
+])
+const LEADING_SEPARATOR = /^[\s"'`(=]+/
+const TRAILING_BACKTICK = /`$/
 
 /**
  * True when the code point ends a token body: whitespace or a quote. The code
@@ -178,9 +194,11 @@ const ROOTED_POSIX = /^\/(?!\/)/
 /**
  * A home-relative path: `~/x`, `~/.ssh/id_rsa` and the `~user/x` spelling. The
  * `~` starts the path, so it may only follow a separator the rule consumes, and
- * a bare `~` (an approximation sign in prose) is not one.
+ * a bare `~` (an approximation sign in prose) is not one. A user name starts
+ * with a letter or `_`, as POSIX user names do, so a ratio written with a tilde
+ * (`~5/6 of the total`) stays visible.
  */
-const HOME_RELATIVE = /^~(?:[A-Za-z0-9._-]+[\\/]|[\\/])/
+const HOME_RELATIVE = /^~(?:[A-Za-z_][A-Za-z0-9._-]*[\\/]|[\\/])/
 
 /**
  * True when a path names a place on a disk: a drive path (anywhere, so
@@ -197,6 +215,71 @@ function isLocalPathForm(path: string): boolean {
   )
 }
 
+/** A UNC path's leading form anywhere in a string (`\\host\share`). */
+const UNC_WINDOWS_ANYWHERE = /\\\\[^\\]+\\/
+
+/**
+ * True when a string written after a hosted scheme's `://` names a drive path
+ * or a UNC path. A drive path counts anywhere in the URL's path — as the whole
+ * remainder (`https://C:/Users/Ada`) or as a later segment
+ * (`https://host/C:/Users/Ada`) — as it did under main's rule. The one shape
+ * that is not a drive path is a `scheme://` tail: `letter://` preceded by a
+ * word character (`https://host/a/https://b`), where the `s` is the last letter
+ * of the inner scheme and not a drive letter. A single-slash `letter:/` is
+ * never a scheme tail (a drive path with one separator is main's `C:/`).
+ */
+function hasDriveOrUncPath(path: string): boolean {
+  if (UNC_WINDOWS_ANYWHERE.test(path)) return true
+  for (let index = 0; index + 2 < path.length; index += 1) {
+    if (!isAsciiLetter(path.charCodeAt(index))) continue
+    if (path.charCodeAt(index + 1) !== 0x3a) continue
+    const next = path.charCodeAt(index + 2)
+    if (next !== 0x2f && next !== 0x5c) continue
+    const doubled = next === 0x2f && path.charCodeAt(index + 3) === 0x2f
+    if (doubled && index > 0 && isAsciiAlphanumeric(path.charCodeAt(index - 1))) continue
+    return true
+  }
+  return false
+}
+
+/**
+ * The end of the path part of a URL written after `scheme://`: the first `?`
+ * (query) or `#` (fragment), if any, before the token's end. A URL's query and
+ * fragment name parameters and anchors, not places on a disk — `?u=https://…`
+ * is a nested URL, not the drive path `s://…` — so the rule reads neither.
+ */
+function urlPathEnd(rest: string): number {
+  const query = rest.indexOf('?')
+  const fragment = rest.indexOf('#')
+  if (query === -1 && fragment === -1) return rest.length
+  if (query === -1) return fragment
+  if (fragment === -1) return query
+  return Math.min(query, fragment)
+}
+
+/**
+ * True when the part of a URL after its `://` names a place on the caller's
+ * disk. Only the URL's path is read, never its query or fragment; and when the
+ * URL has an authority (`//host/…`), the path starts after that host, so
+ * `https://host/C:/Users/Ada` (a drive path as a first path segment) is caught
+ * while `https://host/home/ada` (a path on the host) is not. A URL with an
+ * empty authority (`ssh:///home/ada`, `https://~/x`) has its path right after
+ * the `//`, as a POSIX root or a home path.
+ */
+function isLocalPathInUrl(rest: string): boolean {
+  const end = urlPathEnd(rest)
+  if (end === 0) return false
+  const head = rest.slice(0, end)
+  // An empty authority: the path starts right after the `//`, so it is read
+  // as a bare token's path — a rooted POSIX path (`ssh:///home/ada`), a UNC
+  // path (`ssh:////server/share`) or a home path (`https://~/x`).
+  if (head.startsWith('/') || head.startsWith('~')) return isLocalPathForm(head)
+  // An authority (`host`, `user@host:port`) or a drive path written in its
+  // place (`https://C:/Users/Ada`). A drive or UNC path anywhere in what
+  // follows names the caller's disk, a drive path as a path segment included.
+  return hasDriveOrUncPath(head)
+}
+
 /**
  * True when a token names a place on a disk. Every token the scanner emits is a
  * candidate; this is the base rule, and it is shared by both definition sites so
@@ -211,10 +294,10 @@ export function isHostLocalToken(token: string): boolean {
     if (!NETWORK_SCHEMES.has(schemeFamily(scheme))) return true
     // A hosted scheme may still carry a local path: `https://C:/Users/Ada`,
     // `https://\\server\share` and `ssh:///home/ada` all name a place on the
-    // caller's disk. The part after the `://` is read by the same forms as a
-    // bare token, and an empty remainder names no path at all.
+    // caller's disk. Only the URL's path is read — never its query or fragment
+    // — and an empty remainder names no path at all.
     const rest = path.slice(scheme.length + 3)
-    return rest !== '' && isLocalPathForm(rest)
+    return rest !== '' && isLocalPathInUrl(rest)
   }
 
   // Main's base rule, unchanged apart from the POSIX UNC spelling: a drive path
@@ -268,9 +351,11 @@ function matchAt(text: string, index: number): HostPathMatch | null {
         // A scheme with a single slash: `file:/home/ada` is the same location
         // spelled without an authority, and `ssh2:/home/ada` is the same path
         // under a scheme no client accepts. Both name a place on a disk, so
-        // both are tokens. A hosted scheme keeps its single-slash spelling
-        // visible, as it did before. The scheme run is bounded, so this reads
-        // at most 33 characters before it decides.
+        // both are tokens. A hosted scheme takes no token here — the scan moves
+        // on and the forward-slash drive form reads the `s:/home/ada` inside
+        // it, so `http:/home/ada` is still host-local, the same answer main's
+        // rule gave it. The scheme run is bounded, so this reads at most 33
+        // characters before it decides.
         const end = readDelimited(text, colon + 1)
         if (end > colon + 1 && !NETWORK_SCHEMES.has(schemeFamily(scheme))) {
           return { token: text.slice(index, end), index }
@@ -352,7 +437,8 @@ function matchAt(text: string, index: number): HostPathMatch | null {
 
   // Home-relative path: `~/x`, `~/.ssh/id_rsa`, `~root/x`. It starts a token,
   // so it may only follow a separator the rule consumes, and the `~` must be
-  // followed by a path segment (`~/x`, `~user/x`).
+  // followed by a path segment (`~/x`, `~user/x`). A user name starts with a
+  // letter or `_`, as POSIX user names do, so `~5/6` in a ratio stays visible.
   if (
     !precededByWord &&
     code === 0x7e &&
@@ -360,7 +446,7 @@ function matchAt(text: string, index: number): HostPathMatch | null {
   ) {
     const end = readDelimited(text, index + 1)
     const rest = text.slice(index + 1, end)
-    if (rest.startsWith('/') || /^[A-Za-z0-9._-]+\//.test(rest)) {
+    if (rest.startsWith('/') || /^[A-Za-z_][A-Za-z0-9._-]*\//.test(rest)) {
       return { token: text.slice(index, end), index }
     }
   }

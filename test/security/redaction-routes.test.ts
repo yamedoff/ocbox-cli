@@ -365,6 +365,7 @@ describe('home-relative paths are host-local', () => {
     { value: '~/.ssh/id_rsa', leaked: '.ssh/id_rsa' },
     { value: '~/x', leaked: '~/x' },
     { value: '~root/x', leaked: '~root/x' },
+    { value: '~_svc/x', leaked: '~_svc/x' },
     { value: 'Copy ~/.ssh/id_rsa to the box first.', leaked: '.ssh/id_rsa' },
     { value: 'Read ~/notes.txt before retrying.', leaked: 'notes.txt' },
     { value: 'Open ~root/.ssh/id_rsa now.', leaked: '.ssh/id_rsa' },
@@ -381,6 +382,10 @@ describe('home-relative paths are host-local', () => {
       'Two boxes cost ~5 EUR a month.',
       'Use the ~ key for the home directory.',
       'Approximate value: ~42',
+      // A ratio written with a tilde is not a user's home: a POSIX user name
+      // starts with a letter or `_`, and `5` starts with neither.
+      'That is ~5/6 of the total.',
+      'Roughly ~42/100 of the cap.',
     ]) {
       expect(hasHostLocalPath(value)).toBe(false)
       expect(redactForOutput(value)).toBe(value)
@@ -532,6 +537,87 @@ describe('server routes with one trailing slash', () => {
     expect(redactForOutput(step)).toBe(step)
     expect(findSensitiveMaterial(step)).toEqual([])
     expect(RedactedDetailsSchema.safeParse({ nextStep: step }).success).toBe(true)
+  })
+})
+
+/**
+ * The re-check's decision: only a hosted URL's *path* is read for a local path
+ * form, never its query or its fragment. A nested URL in a query is a hosted
+ * place's link — `?u=https://other.example/x` names a page on another service,
+ * not the caller's disk — and the `s://` inside it is never read as the drive
+ * letter `s`. Every rule-B case (a path form in the outer URL's path) stays
+ * redacted.
+ */
+describe('only the URL path is read, never the query or fragment', () => {
+  it.each([
+    'https://example.com/view?u=https://other.example/x',
+    'https://example.com/login?redirect_uri=https://app.example.com/cb',
+    'https://example.com/view#https://other.example/x',
+    'https://example.com/view?next=/home/ada',
+    'https://example.com/view#/home/ada',
+    'https://host/a?b=C:/Users/Ada',
+    'https://host?x=ftp://files/x',
+  ])('keeps a nested URL or path in a query or fragment visible: %s', (value) => {
+    expect(hasHostLocalPath(value)).toBe(false)
+    expect(redactForOutput(value)).toBe(value)
+    expect(findSensitiveMaterial(value)).toEqual([])
+    expect(RedactedDetailsSchema.safeParse({ nextStep: value }).success).toBe(true)
+  })
+
+  it.each([
+    { value: 'https://C:/Users/Ada', leaked: 'C:/Users/Ada' },
+    { value: 'https://host/C:/Users/Ada', leaked: 'C:/Users/Ada' },
+    { value: 'https://\\\\server\\share\\x', leaked: '\\server\\share' },
+    { value: 'ssh:///home/ada/x', leaked: '/home/ada' },
+    { value: 'https://~/x', leaked: '~/x' },
+    // A path form in the path part is still caught even with a query after it.
+    { value: 'https://host/C:/Users/Ada?x=1', leaked: 'C:/Users/Ada' },
+    { value: 'https://host/a/C:/Users/Ada#top', leaked: 'C:/Users/Ada' },
+  ])('still redacts a path form in the URL path: $value', ({ value, leaked }) => {
+    expect(hasHostLocalPath(value)).toBe(true)
+    expect(redactForOutput(value)).not.toContain(leaked)
+    expect(redactForOutput(value)).toContain('[LOCAL_PATH]')
+    expect(findSensitiveMaterial(value)).toEqual([{ kind: 'local-path', path: [] }])
+    expect(RedactedDetailsSchema.safeParse({ nextStep: value }).success).toBe(false)
+  })
+})
+
+/**
+ * The re-check's hold: the token-start separator set was ASCII only, so a path
+ * preceded by any non-ASCII whitespace character was never seen. Each one below
+ * is a character `/^\s$/` matches; a path behind one is host-local exactly as a
+ * path behind an ASCII space is.
+ */
+describe('a Unicode whitespace character separates a token', () => {
+  const SEPARATORS = ['\u00a0', '\u1680', '\u2000', '\u2028', '\u2029', '\u3000', '\ufeff'] as const
+
+  it.each(SEPARATORS)('redacts a path after %j', (separator) => {
+    for (const { path, leaked } of [
+      { path: '/home/ada', leaked: '/home/ada' },
+      { path: '/Users/Ada/.ssh/id_rsa', leaked: '/Users/Ada' },
+      { path: 'C:\\Users\\Ada', leaked: 'Users\\Ada' },
+      { path: '\\\\server\\share\\x', leaked: 'server\\share' },
+      { path: '~/x', leaked: '~/x' },
+    ]) {
+      const value = `${separator}${path}`
+      expect(hasHostLocalPath(value)).toBe(true)
+      expect(redactForOutput(value)).not.toContain(leaked)
+      expect(redactForOutput(value)).toContain('[LOCAL_PATH]')
+      expect(findSensitiveMaterial(value)).toEqual([{ kind: 'local-path', path: [] }])
+      expect(RedactedDetailsSchema.safeParse({ nextStep: value }).success).toBe(false)
+    }
+  })
+
+  it('redacts a Unicode-separated path in prose the way it redacts an ASCII one', () => {
+    // The scanner consumes the separator before the path with the token, and
+    // leaves the one after it alone — the same shape as for an ASCII space.
+    expect(redactForOutput('See\u00a0/home/ada\u00a0for the log.')).toBe(
+      'See[LOCAL_PATH]\u00a0for the log.',
+    )
+    expect(redactForOutput('See /home/ada for the log.')).toBe('See[LOCAL_PATH] for the log.')
+    expect(
+      RedactedDetailsSchema.safeParse({ nextStep: 'See\u00a0/home/ada\u00a0for the log.' }).success,
+    ).toBe(false)
   })
 })
 

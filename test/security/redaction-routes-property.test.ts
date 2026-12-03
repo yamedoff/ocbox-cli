@@ -120,7 +120,18 @@ describe('the four classifiers agree on a shared corpus', () => {
     { value: '~/.ssh/id_rsa', hostLocal: true },
     { value: '~/x', hostLocal: true },
     { value: '~root/x', hostLocal: true },
+    { value: '~_svc/x', hostLocal: true },
     { value: 'Two boxes cost ~5 EUR a month.', hostLocal: false },
+    { value: 'That is ~5/6 of the total.', hostLocal: false },
+    // A nested URL in a hosted URL's query or fragment stays visible; only the
+    // outer URL's path is read.
+    { value: 'https://example.com/view?u=https://other.example/x', hostLocal: false },
+    { value: 'https://example.com/view#u=https://other.example/x', hostLocal: false },
+    // A Unicode whitespace character separates a token exactly as a space does.
+    { value: '\u00a0/Users/Ada/.ssh/id_rsa', hostLocal: true },
+    { value: '\u3000/home/ada', hostLocal: true },
+    { value: '\ufeffC:\\Users\\Ada', hostLocal: true },
+    { value: '\u00a0~/x', hostLocal: true },
     // The hosted places that must stay.
     { value: 'git+ssh://git@host/repo', hostLocal: false },
     { value: 'ssh://git@github.com:22/org/repo.git', hostLocal: false },
@@ -158,6 +169,15 @@ describe('the four classifiers agree on a shared corpus', () => {
       'A',
       '9',
       ' ',
+      // Whitespace that is not ASCII: every one of these is `/^\s$/`, so it
+      // separates a token exactly as a space does.
+      '\u00a0',
+      '\u1680',
+      '\u2000',
+      '\u2028',
+      '\u2029',
+      '\u3000',
+      '\ufeff',
       '"',
       "'",
       '`',
@@ -209,6 +229,42 @@ describe('the four classifiers agree on a shared corpus', () => {
       }),
       { numRuns: 4_000 },
     )
+  })
+
+  /**
+   * The re-check's hold: the scanner's token-start separator set was ASCII
+   * only, so a path preceded by U+00A0, U+3000, U+FEFF or any other non-ASCII
+   * whitespace was never seen. Each whitespace character `/^\s$/` matches, by
+   * code point, must separate a token exactly as an ASCII space does.
+   */
+  it('treats every Unicode whitespace character as a token separator', () => {
+    const WHITESPACE = [
+      0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x20, 0xa0, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004,
+      0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000,
+      0xfeff,
+    ] as const
+    const PATHS = [
+      '/home/ada',
+      '/Users/Ada/.ssh/id_rsa',
+      'C:\\Users\\Ada',
+      '\\\\server\\share\\x',
+      '//server/share/x',
+      '~/x',
+      '~root/x',
+    ] as const
+    for (const code of WHITESPACE) {
+      const separator = String.fromCharCode(code)
+      // The set is exact: `/^\s$/` matches this character and nothing else in
+      // the same position does.
+      expect(/^\s$/u.test(separator)).toBe(true)
+      for (const path of PATHS) {
+        const value = `${separator}${path}`
+        expect(hasHostLocalPath(value), `U+${code.toString(16)} before ${path}`).toBe(true)
+        expect(findSensitiveMaterial(value)).toEqual([{ kind: 'local-path', path: [] }])
+        expect(redactForOutput(value)).toContain('[LOCAL_PATH]')
+        expect(RedactedDetailsSchema.safeParse({ nextStep: value }).success).toBe(false)
+      }
+    }
   })
 })
 
