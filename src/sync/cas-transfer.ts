@@ -12,6 +12,13 @@ import {
 } from './cas-contract.js'
 import { type CasSnapshot, casError, readCasBlob } from './cas-snapshot.js'
 
+/**
+ * Immediate repeats of a fast-apply request whose named blobs are already
+ * uploaded; after this many, the normal retry cadence takes over. Bounds the
+ * work a server that keeps naming present blobs can cause.
+ */
+export const IMMEDIATE_REASK_LIMIT = 2
+
 export interface CasProgress {
   phase: 'scan' | 'prepared' | 'plan' | 'upload' | 'apply' | 'complete'
   files?: number
@@ -212,6 +219,7 @@ export async function fastApplyCasSnapshot(
   }
   const deadline = now() + CAS_LIMITS.applyTimeoutMs
   const idempotencyKey = `cas-fast-${input.fingerprint}`
+  let immediateReasks = 0
   for (;;) {
     check()
     if (now() >= deadline)
@@ -268,6 +276,7 @@ export async function fastApplyCasSnapshot(
       seen.add(blob.hash)
       uploadTarget(blob.url)
     }
+    let uploadedThisPass = 0
     await parallel(reply.missing, async (blob) => {
       if (uploaded.has(blob.hash)) return
       check()
@@ -298,6 +307,7 @@ export async function fastApplyCasSnapshot(
         if (response?.ok) {
           uploaded.add(blob.hash)
           uploadedBytes += blob.size
+          uploadedThisPass += 1
           options.onProgress?.({ phase: 'upload', uploadedBlobs: uploaded.size, uploadedBytes })
           return
         }
@@ -308,6 +318,24 @@ export async function fastApplyCasSnapshot(
         await pause(CAS_LIMITS.retryMs * 2 ** (attempt - 1))
       }
     })
+    // Every blob this receipt asked for is now uploaded and acknowledged, so
+    // the next request is the one that applies the delta; the server answered
+    // `awaiting_blobs` only because those uploads had not landed when it
+    // looked. Sleeping a full retry interval here was dead time: a one-file
+    // push spent one of its 1.6 s waiting after a 200 OK for the very blob it
+    // was waiting on. Repeating the request at once is safe: the key is the
+    // same, and a server that keeps naming already-uploaded blobs only gets a
+    // small bounded number of immediate repeats before the normal cadence
+    // resumes, so a confused server cannot turn this into a hot loop.
+    const allAcknowledged =
+      reply.missing.length > 0 && reply.missing.every((blob) => uploaded.has(blob.hash))
+    if (allAcknowledged && uploadedThisPass > 0 && immediateReasks < IMMEDIATE_REASK_LIMIT) {
+      immediateReasks += 1
+      continue
+    }
+    // Anything else — no upload was needed, an upload happened but the server
+    // named something new, or the immediate repeats are spent — keeps the
+    // bounded wait before asking again.
     await pause(Math.min(CAS_LIMITS.retryMs, Math.max(0, deadline - now())))
   }
 }
