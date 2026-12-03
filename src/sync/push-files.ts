@@ -161,13 +161,15 @@ async function symlinkedAncestor(root: string, relativePath: string): Promise<st
  * `O_NONBLOCK` keeps a FIFO swapped in for the file from blocking the open
  * forever: the open returns at once and the `isFile()` check on the handle
  * refuses it, where a blocking open would hang. On a regular file the flag is
- * inert. Windows defines neither flag (`fs.constants.O_NOFOLLOW` is
- * undefined), so the flags there are plain read-only: the path is covered by
- * the `lstat` check, the handle's `dev`/`ino`/`size` comparison against that
- * `lstat`, and the final path comparison, which together refuse a swapped
- * file without reading past the expected identity.
+ * inert. Windows has no `O_NOFOLLOW`, so the flags there are plain read-only:
+ * the path is covered by the `lstat` check, the handle's `dev`/`ino`/`size`
+ * comparison against that `lstat`, and the path comparison, which together
+ * refuse a swapped file without reading past the expected identity. Its `ino`
+ * is the file index NTFS assigns, so the comparison still tells two files
+ * apart.
  */
 function openFlags(): number {
+  if (process.platform === 'win32') return constants.O_RDONLY
   let flags = constants.O_RDONLY
   if (constants.O_NOFOLLOW !== undefined) flags |= constants.O_NOFOLLOW
   if (constants.O_NONBLOCK !== undefined) flags |= constants.O_NONBLOCK
