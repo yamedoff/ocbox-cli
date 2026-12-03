@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -301,6 +301,33 @@ describe('API minimum version gate cache', () => {
       await checkCliVersionGateCached(options)
       expect(fetch).toHaveBeenCalledTimes(2)
     }
+  })
+
+  it('does not create the cache file for a no-store answer', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ocbox-gate-cache-'))
+    roots.push(root)
+    const cacheDirectory = join(root, 'cache')
+    const cacheFile = join(cacheDirectory, 'version-gate.json')
+    const fetch = vi.fn(async () => metaResponse('0.2.0', { 'cache-control': 'no-store' }))
+
+    const result = await checkCliVersionGateCached({
+      apiUrl: 'https://api.example.test',
+      cacheFile,
+      currentVersion: '0.1.0',
+      fetch,
+    })
+
+    expect(result.status).toBe('outdated')
+    // Neither the file nor its directory is created: a lifetime of zero means
+    // there is nothing to remember, so a later command asks again.
+    await expect(stat(cacheDirectory)).rejects.toThrow()
+    await checkCliVersionGateCached({
+      apiUrl: 'https://api.example.test',
+      cacheFile,
+      currentVersion: '0.1.0',
+      fetch,
+    })
+    expect(fetch).toHaveBeenCalledTimes(2)
   })
 
   it('never caches a 401, 403, 404, 5xx, dropped connection or corrupt cache file', async () => {

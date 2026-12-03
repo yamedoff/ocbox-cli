@@ -41,7 +41,48 @@ function installError(message: string): OcboxError {
   return new OcboxError({ code: 'INTERNAL', message, requestId: newRequestId() })
 }
 
-/** A bounded, redacted tail of npm's stderr for a failed local install. */
+/**
+ * npm's own failure code, which is the one thing in its output that says what
+ * went wrong: `npm error code ENOTCACHED` (also ETARGET, E403, ENOTFOUND,
+ * EAI_AGAIN, ...). The code is matched strictly as a token and re-emitted
+ * alone. Nothing else from npm's output survives unredacted: a line carrying
+ * more than the code (say, a credential in a following clause) is skipped, and
+ * the tail below still passes every line through redaction.
+ */
+const NPM_ERROR_CODE_LINE = /^npm (?:error|ERR!) code ([A-Z0-9_]{2,64})$/
+
+function npmFailureCode(error: unknown): string {
+  if (error === null || typeof error !== 'object' || !('stderr' in error)) return ''
+  const stderr = (error as { stderr?: unknown }).stderr
+  if (typeof stderr !== 'string') return ''
+  for (const line of stderr.split(/\r?\n/)) {
+    const match = NPM_ERROR_CODE_LINE.exec(line.trim())
+    if (match?.[1] !== undefined) return `: npm reported ${match[1]}`
+  }
+  return ''
+}
+
+/**
+ * True when `text` can stand in the message of an `OcboxError`. Passing the
+ * line through the real error constructor is the exact check the assembled
+ * message will face, so the two cannot drift.
+ */
+function isMessageSafe(text: string): boolean {
+  try {
+    new OcboxError({ code: 'INTERNAL', message: text, requestId: newRequestId() })
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * A bounded, redacted tail of npm's stderr for a failed local install. A line
+ * whose redacted text cannot stand in an error message (host paths, URLs the
+ * path rule misreads, or anything credential-shaped) is dropped instead of
+ * failing the whole message, which used to reduce the user's answer to the
+ * generic sentence.
+ */
 function npmStderrTail(error: unknown): string {
   if (error === null || typeof error !== 'object' || !('stderr' in error)) return ''
   const stderr = (error as { stderr?: unknown }).stderr
@@ -50,6 +91,7 @@ function npmStderrTail(error: unknown): string {
     .split(/\r?\n/)
     .map((line) => redactForOutput(line))
     .filter((line): line is string => typeof line === 'string')
+    .filter((line) => isMessageSafe(line))
     .join(' ')
   const tail = redacted.replaceAll(/\s+/g, ' ').trim().slice(-400)
   return tail === '' ? '' : `: ${tail}`
@@ -131,7 +173,7 @@ async function npmInstall(
       windowsHide: true,
     })
   } catch (error) {
-    throw installError(`npm install failed${npmStderrTail(error)}.`)
+    throw installError(`npm install failed${npmFailureCode(error)}${npmStderrTail(error)}.`)
   }
 }
 
@@ -176,15 +218,28 @@ export async function installReleaseTarball(
     await verifyInstalledPackage(stagedPackage, expectedVersion)
     await replaceInstalledPackage(layout.packageRoot, stagedPackage)
   } catch (error) {
-    if (error instanceof OcboxError) throw error
+    // The double-failure error is passed through whole: it carries the backup
+    // path and the restore command the user cannot recover without.
+    if (error instanceof OcboxError || error instanceof ReplaceFailedError) throw error
     throw installError('ocbox update could not replace the installed copy.')
   } finally {
     await rm(stagingPrefix, { recursive: true, force: true }).catch(() => undefined)
   }
 }
 
-/** Removes backups a previous update could not delete on Windows. */
-async function sweepStaleBackups(target: string): Promise<void> {
+/**
+ * Removes backups a previous update could not delete on Windows. Only a
+ * completed install has a package directory to compare against: when the
+ * target itself is missing, every backup beside it is the last copy of an
+ * install a failed update left behind, so nothing is deleted. Exported for
+ * the missing-target test.
+ */
+export async function sweepStaleBackups(target: string): Promise<void> {
+  try {
+    if (!(await stat(target)).isDirectory()) return
+  } catch {
+    return
+  }
   const directory = dirname(target)
   let names: string[]
   try {
@@ -202,14 +257,58 @@ async function sweepStaleBackups(target: string): Promise<void> {
   )
 }
 
-async function replaceInstalledPackage(target: string, replacement: string): Promise<void> {
+/**
+ * The last-resort failure when both the swap-in and the rollback rename failed:
+ * the package directory is gone and only the backup holds the old install.
+ * This is a plain `Error`, not an `OcboxError`, because the recovery needs the
+ * real paths and `OcboxError` rejects host paths in messages and details. The
+ * command layer maps it to a path-free `OcboxError` and prints `restoreCommand`
+ * beside it on the human channel.
+ */
+export class ReplaceFailedError extends Error {
+  /** The backup directory that still holds the previous install. */
+  readonly backupPath: string
+  /** Where the package directory has to be restored. */
+  readonly targetPath: string
+
+  constructor(backupPath: string, targetPath: string) {
+    super(
+      `ocbox is no longer installed at ${targetPath}: replacing it failed and the previous ` +
+        `copy could not be moved back. It is still at ${backupPath}; restore it with ` +
+        `\`${restoreCommand(backupPath, targetPath)}\`, then run \`ocbox update\` again.`,
+    )
+    this.name = 'ReplaceFailedError'
+    this.backupPath = backupPath
+    this.targetPath = targetPath
+  }
+}
+
+/** The exact rename that restores the backup. */
+export function restoreCommand(backupPath: string, targetPath: string): string {
+  return process.platform === 'win32'
+    ? `Move-Item -LiteralPath "${backupPath}" "${targetPath}"`
+    : `mv "${backupPath}" "${targetPath}"`
+}
+
+/** The three-rename swap. Exported with an injectable rename so a failure can be tested. */
+export async function replaceInstalledPackage(
+  target: string,
+  replacement: string,
+  renamePackage: (from: string, to: string) => Promise<void> = rename,
+): Promise<void> {
   const backup = `${target}.ocbox-old-${process.pid}`
   await rm(backup, { recursive: true, force: true }).catch(() => undefined)
-  await rename(target, backup)
+  await renamePackage(target, backup)
   try {
-    await rename(replacement, target)
+    await renamePackage(replacement, target)
   } catch (error) {
-    await rename(backup, target).catch(() => undefined)
+    try {
+      await renamePackage(backup, target)
+    } catch {
+      // Both renames failed: the package directory does not exist and the
+      // backup is the only copy. Leave it in place for the restore.
+      throw new ReplaceFailedError(backup, target)
+    }
     throw error
   }
   // Windows can keep the old running image locked until this process exits;

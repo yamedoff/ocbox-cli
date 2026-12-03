@@ -49,6 +49,31 @@ field.
 
 The `opencloudbox` command is also available as an alias for `ocbox`.
 
+## Update
+
+`ocbox update` replaces an installed `ocbox` with the latest release from the
+same source the install script uses: a GitHub release (`latest/download`), a
+mirror's `LATEST`, or a local `OCBOX_RELEASE_BASE` directory. It downloads the
+tarball and `SHA256SUMS`, verifies the SHA-256 before npm reads the tarball,
+installs into a temporary prefix beside the real one, checks that copy's
+version and that it runs, then swaps the package directory by rename with a
+backup. An older release is never installed over a newer one unless
+`OCBOX_VERSION` pins it explicitly.
+
+```sh
+ocbox update --check   # report the latest release without installing it
+ocbox update           # download, verify, and install the latest release
+```
+
+`--check` prints the latest release (and says when the running copy is already
+up to date) and exits without touching the install. `--json` and `--jsonl`
+emit the shared result envelope. A checksum mismatch refuses to install and
+leaves the running copy in place.
+
+Only an install the install script made (a global npm prefix) can be replaced
+in place; from a source checkout or a pnpm store, `ocbox update` refuses and
+points back at the Install section above.
+
 Library consumers import the side-effect-free contract entrypoint without
 starting the CLI:
 

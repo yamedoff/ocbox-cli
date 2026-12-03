@@ -153,6 +153,28 @@ function safeAssetName(name: string): boolean {
   return name !== '' && !name.includes('/') && !name.includes('\\') && name !== '.' && name !== '..'
 }
 
+/**
+ * The release download host (`github.com/<owner>/<repo>/releases/latest/download`)
+ * answers with a chain of redirects; the browser and `curl -L` in the install
+ * scripts follow it. Today's chain for a public release asset is `github.com`
+ * -> `release-assets.githubusercontent.com` (a timed, signed URL into blob
+ * storage; checked with `curl -sI` against public releases), and older/other
+ * accounts have used `objects.githubusercontent.com`. Exactly these hosts are
+ * allowed when the configured base is the canonical GitHub release base; every
+ * other redirect target, and any redirect away from a mirror, is refused
+ * rather than followed.
+ */
+const GITHUB_RELEASE_ASSET_HOSTS: ReadonlySet<string> = new Set([
+  'github.com',
+  'release-assets.githubusercontent.com',
+  'objects.githubusercontent.com',
+])
+
+function isAllowedRedirect(start: URL, final: URL, source: ReleaseSource): boolean {
+  if (final.origin === start.origin) return true
+  return source.kind === 'github' && GITHUB_RELEASE_ASSET_HOSTS.has(final.hostname)
+}
+
 export async function fetchReleaseAsset(
   source: ReleaseSource,
   name: string,
@@ -174,12 +196,36 @@ export async function fetchReleaseAsset(
     return
   }
   const fetchImpl = options.fetch ?? globalThis.fetch
-  const response = await fetchImpl(`${source.base}/${name}`, {
+  const start = new URL(`${source.base}/${name}`)
+  const response = await fetchImpl(start, {
     headers: { accept: 'application/octet-stream' },
     signal: AbortSignal.timeout(options.timeoutMilliseconds ?? ASSET_TIMEOUT_MILLISECONDS),
   })
   if (!response.ok) {
     throw releaseError('PROVIDER_UNAVAILABLE', `Could not download ${name}.`)
+  }
+  // `fetch` follows redirects by default, and a followed redirect is exactly
+  // the case where the bytes no longer come from the configured release
+  // source. The final URL is checked against the origin rule before the body
+  // is read, so a cross-host redirect is refused with nothing written.
+  let finalUrl: URL
+  try {
+    finalUrl = new URL(response.url === '' ? start.href : response.url)
+  } catch {
+    throw releaseError(
+      'PROVIDER_UNAVAILABLE',
+      `Refusing to download ${name}: the release source's final URL could not be read.`,
+    )
+  }
+  if (!isAllowedRedirect(start, finalUrl, source)) {
+    // The host only: an error message may not carry a URL (the schema's drive
+    // path rule reads the `s:/` in `https://` as a local path).
+    throw releaseError(
+      'PROVIDER_UNAVAILABLE',
+      `Refusing to download ${name}: the release source redirected to the host ` +
+        `${finalUrl.hostname}, which is neither the configured release host nor a known ` +
+        'GitHub release-asset host.',
+    )
   }
   await writeFile(destination, Buffer.from(await response.arrayBuffer()))
 }

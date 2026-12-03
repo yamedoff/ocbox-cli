@@ -10,6 +10,7 @@ import {
   type InstalledLayout,
   installedLayout,
   installReleaseTarball,
+  ReplaceFailedError,
 } from './install.js'
 import {
   fetchReleaseAsset,
@@ -110,7 +111,9 @@ export async function runUpdate(options: UpdateOptions = {}): Promise<UpdateResu
     const install = options.installTarball ?? installReleaseTarball
     await install(tarballPath, layout, expectedVersion, environment)
   } catch (error) {
-    if (error instanceof OcboxError) throw error
+    // A failed swap whose rollback also failed carries the backup path and the
+    // restore command; wrapping it would drop the only way back.
+    if (error instanceof OcboxError || error instanceof ReplaceFailedError) throw error
     throw new OcboxError({
       code: 'INTERNAL',
       message: 'ocbox update failed.',

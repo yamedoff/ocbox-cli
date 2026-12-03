@@ -139,6 +139,20 @@ describe('README install path', () => {
     }
   })
 
+  it('documents ocbox update and its --check flag', async () => {
+    const readme = await readRepoFile('README.md')
+    const update = section(readme, 'Update')
+
+    expect(update).toContain('ocbox update --check')
+    expect(update).toContain('ocbox update')
+    expect(update).toMatch(/same source the install script uses/i)
+    expect(update).toMatch(/SHA-256|SHA256SUMS/)
+    expect(update).toMatch(/checksum mismatch/i)
+    // The install script is the documented install; update never offers a
+    // registry install of the unpublished package.
+    expect(update).not.toMatch(REGISTRY_CLI_INSTALL)
+  })
+
   it('reads stored logs between exec and stop in the first-box journey', async () => {
     const readme = await readRepoFile('README.md')
     const journey = section(readme, 'Your first box')
