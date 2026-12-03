@@ -69,8 +69,12 @@ function emitType(schema) {
   const typeList = Array.isArray(declared) ? declared : declared === undefined ? [] : [declared]
   const parts = typeList.map((single) => {
     switch (single) {
-      case 'array':
-        return `readonly ${emitType(schema.items)}[]`
+      case 'array': {
+        const item = emitType(schema.items)
+        // A union item type needs its own parentheses: `readonly "a" | "b"[]` is a
+        // syntax error, `readonly ("a" | "b")[]` is not.
+        return item.includes(' | ') ? `readonly (${item})[]` : `readonly ${item}[]`
+      }
       case 'boolean':
         return 'boolean'
       case 'integer':

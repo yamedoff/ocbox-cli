@@ -7,10 +7,7 @@ import {
   toRequestId,
   withRefusalEnvelope,
 } from '../../api/client/errors.js'
-import type {
-  Operation as HostedOperation,
-  Session as HostedSession,
-} from '../../api/generated/client.js'
+import type { Operation as HostedOperation } from '../../api/generated/client.js'
 import { type Sandbox, SandboxSchema } from '../../domain/entities.js'
 import type {
   ExecEvent,
@@ -102,7 +99,9 @@ import {
 } from './retry.js'
 import {
   type HostedExecutionEvent,
+  type HostedSession,
   HostedExecutionSchema,
+  HostedSessionSchema,
   isTerminalExecutionState,
 } from './wire.js'
 
@@ -124,7 +123,7 @@ const HOSTED_CAPABILITIES: ProviderCapabilities = {
     move: false,
     checksum: false,
   },
-  previews: { supported: true, authenticated: true, http: true, websocket: false },
+  previews: { supported: false, authenticated: false, http: false, websocket: false },
   egressModes: ['open', 'restricted', 'blocked'],
   metadataSearch: true,
   secretExposureModes: ['unsupported'],
@@ -542,7 +541,6 @@ export class OcboxSandboxProvider implements SandboxProvider {
       localSandboxId: string
     }
   >()
-  readonly #previews = new Map<string, string>()
 
   constructor(options: OcboxProviderOptions) {
     if (options.hostedProjectId.trim().length === 0) {
@@ -916,11 +914,12 @@ export class OcboxSandboxProvider implements SandboxProvider {
       this.#applySource(context, request),
   }
 
+  /** The hosted contract publishes no preview operation; every call is refused locally. */
   readonly previews: ProviderPreviews = {
-    create: (context: OperationContext, request: CreatePreviewRequest): Promise<Preview> =>
-      this.#createPreview(context, request),
-    revoke: (context: OperationContext, request: RevokePreviewRequest): Promise<Operation> =>
-      this.#revokePreview(context, request),
+    create: (context: OperationContext, _request: CreatePreviewRequest): Promise<Preview> =>
+      Promise.reject(unsupported(context.requestId, 'preview')),
+    revoke: (context: OperationContext, _request: RevokePreviewRequest): Promise<Operation> =>
+      Promise.reject(unsupported(context.requestId, 'preview')),
   }
 
   capabilities(_context: RequestContext): Promise<ProviderCapabilities> {
@@ -1148,7 +1147,9 @@ export class OcboxSandboxProvider implements SandboxProvider {
     context: OperationContext,
     request: LifecycleMutationRequest,
   ): Promise<SandboxMutationResult> {
-    return this.#mutate(context, request, 'pause', 'paused')
+    // The hosted contract no longer publishes pauseSession; stopping keeps the
+    // box's filesystem, which is what a pause meant here.
+    return this.#mutate(context, request, 'stop', 'stopped')
   }
 
   async resume(
@@ -1210,7 +1211,11 @@ export class OcboxSandboxProvider implements SandboxProvider {
       })
     }
     const { body } = this.#assertSuccess('getSession', result, [200])
-    const session = body as HostedSession
+    // Validate the generated contract's shape at runtime before the adapter
+    // trusts it. This keeps the wire schema the single proof of the fields the
+    // provider consumes; a body that does not match fails as INVALID_STATE
+    // instead of drifting silently into the mapping.
+    const session = HostedSessionSchema.parse(body) as HostedSession
     assertOwnedSession(session, this.#hostedProjectId)
     return session
   }
@@ -1360,7 +1365,7 @@ export class OcboxSandboxProvider implements SandboxProvider {
   async #mutate(
     context: OperationContext,
     request: LifecycleMutationRequest,
-    action: Extract<OperationAction, 'start' | 'pause' | 'resume' | 'stop' | 'destroy'>,
+    action: Extract<OperationAction, 'start' | 'resume' | 'stop' | 'destroy'>,
     expected: 'running' | 'paused' | 'stopped' | 'deleted',
   ): Promise<SandboxMutationResult> {
     // The 5-minute bound covers the whole destroy, not only the wait: the two
@@ -1373,11 +1378,6 @@ export class OcboxSandboxProvider implements SandboxProvider {
     const invoke = {
       destroy: () =>
         this.#api.generated.destroySession({
-          path: { sessionId: record.hostedSessionId },
-          idempotencyKey: context.idempotencyKey,
-        }),
-      pause: () =>
-        this.#api.generated.pauseSession({
           path: { sessionId: record.hostedSessionId },
           idempotencyKey: context.idempotencyKey,
         }),
@@ -1486,8 +1486,7 @@ export class OcboxSandboxProvider implements SandboxProvider {
       'resume',
       'destroy',
     ])
-    const previewLifecycle = actionIsPreview(input.action)
-    const terminal = lifecycle.has(input.action) || previewLifecycle
+    const terminal = lifecycle.has(input.action)
     return OperationSchema.parse({
       action: input.action,
       completedAt: terminal ? input.verifiedAt : null,
@@ -1906,103 +1905,4 @@ export class OcboxSandboxProvider implements SandboxProvider {
     }
     throw unsupported(context.requestId, 'source_apply')
   }
-
-  async #createPreview(context: OperationContext, request: CreatePreviewRequest): Promise<Preview> {
-    const record = await this.#record(request.sandboxId, context.requestId)
-    if (record === undefined) throw notFoundSandbox(context.requestId)
-    const ttlSeconds = Math.max(
-      60,
-      Math.min(86400, Math.ceil(request.expiresInMilliseconds / 1000)),
-    )
-    const protocol =
-      request.protocol === 'wss'
-        ? 'wss'
-        : request.protocol === 'ws'
-          ? 'ws'
-          : request.protocol === 'https'
-            ? 'https'
-            : 'http'
-    const created = await this.#api.generated.createPreview({
-      path: { sessionId: record.hostedSessionId },
-      body: { port: request.port, ttlSeconds },
-      idempotencyKey: context.idempotencyKey,
-    })
-    const done = this.#api.assertSuccess('createPreview', created, [200, 202])
-    const hosted = done.body as { id: string; url: string; expiresAt: string }
-    const url = new URL(hosted.url)
-    if (url.username !== '' || url.password !== '' || url.protocol.slice(0, -1) !== protocol) {
-      throw new OcboxError({
-        code: 'PREVIEW_UNAVAILABLE',
-        message: 'The hosted preview URL did not match the requested protocol',
-        requestId: toRequestId(done.meta.requestId),
-      })
-    }
-    this.#previews.set(hosted.url, hosted.id)
-    const now = this.#now()
-    const operation = OperationSchema.parse({
-      action: 'preview_create',
-      completedAt: now,
-      createdAt: context.issuedAt,
-      id: context.operationId,
-      idempotencyKey: context.idempotencyKey,
-      idempotencyResolution: done.meta.replay
-        ? { kind: 'replayed_result', originalOperationId: context.operationId }
-        : { kind: 'created' },
-      providerVerifiedAt: null,
-      requestId: context.requestId,
-      sandboxId: request.sandboxId,
-      sessionId: record.localSessionId,
-      startedAt: context.issuedAt,
-      status: 'succeeded',
-    })
-    return {
-      authenticated: true,
-      expiresAt: UtcTimestampSchema.parse(hosted.expiresAt),
-      operation,
-      port: request.port,
-      protocol,
-      sandboxId: request.sandboxId,
-      url: hosted.url,
-    }
-  }
-
-  async #revokePreview(
-    context: OperationContext,
-    request: RevokePreviewRequest,
-  ): Promise<Operation> {
-    const previewId = this.#previews.get(request.url)
-    if (previewId === undefined) {
-      throw new OcboxError({
-        code: 'PREVIEW_UNAVAILABLE',
-        message: 'The hosted preview was not found',
-        requestId: context.requestId,
-      })
-    }
-    const record = await this.#record(request.sandboxId, context.requestId)
-    if (record === undefined) throw notFoundSandbox(context.requestId)
-    const result = await this.#api.generated.deletePreview({
-      path: { previewId },
-      idempotencyKey: context.idempotencyKey,
-    })
-    this.#api.assertSuccess('deletePreview', result, [200, 202])
-    this.#previews.delete(request.url)
-    return OperationSchema.parse({
-      action: 'preview_revoke',
-      completedAt: null,
-      createdAt: context.issuedAt,
-      id: context.operationId,
-      idempotencyKey: context.idempotencyKey,
-      idempotencyResolution: null,
-      providerVerifiedAt: null,
-      requestId: context.requestId,
-      sandboxId: request.sandboxId,
-      sessionId: record.localSessionId,
-      startedAt: context.issuedAt,
-      status: 'running',
-    })
-  }
-}
-
-function actionIsPreview(action: OperationAction): boolean {
-  return action === 'preview_create' || action === 'preview_revoke'
 }

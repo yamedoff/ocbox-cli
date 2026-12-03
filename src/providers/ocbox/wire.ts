@@ -114,13 +114,16 @@ export const HostedSessionSchema = z
     rawState: z.string().min(1),
     sandboxes: z.array(HostedSandboxBindingSchema).readonly(),
     primarySandboxId: z.string().min(1).nullable(),
+    // `.exactOptional()` on the object keeps `failure?: {…}` without `| undefined`
+    // (matching the generated contract under `exactOptionalPropertyTypes`), and
+    // the field-level kind keeps each inner limit field optional too.
     failure: z
       .strictObject({
         reasonCode: z.string().min(1),
         nextStep: z.string().min(1),
-        limitName: z.string().max(128).optional(),
-        limitValue: z.number().int().min(1).optional(),
-        retryAfterSeconds: z.number().int().min(0).optional(),
+        limitName: z.string().max(128).exactOptional(),
+        limitValue: z.number().int().min(1).exactOptional(),
+        retryAfterSeconds: z.number().int().min(0).exactOptional(),
       })
       .readonly()
       .exactOptional(),
