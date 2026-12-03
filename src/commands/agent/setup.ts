@@ -10,29 +10,33 @@ import {
 import {
   applyCodexChangePlan,
   assertAdapterOwnedPathWithinRoot,
+  type CodexLayer,
+  type LegacyCodexManifest,
   layerTargetFiles,
-  manifestPathForLayer,
   manifestFile,
+  manifestPathForLayer,
   nodeCodexFileSystem,
   parseLegacyCodexManifest,
   planCodexSetup,
-  readManifestSafe,
   readInstalledCodexVersion,
+  readManifestSafe,
   readTextOrNull,
   resolveAgentCodexPaths,
   resolveCodexExecutable,
   resolveProjectTrustLevel,
   resolveSessionSelection,
-  type CodexLayer,
-  type LegacyCodexManifest,
 } from '../../agents/codex/index.js'
 import { OcboxCommand, runtimeFlags } from '../../cli/base-command.js'
-import { resolveStateDirectory } from '../../cli/runtime.js'
 import {
+  isHostedProject,
+  resolveAccountStateDirectory,
+  resolveStateDirectory,
+} from '../../cli/runtime.js'
+import {
+  type FlagMetadata,
   flagProvidedChecker,
   irrelevantFlagWarnings,
   warnIrrelevantFlags,
-  type FlagMetadata,
 } from './adapter-flags.js'
 
 /** Fail-closed exit for a Codex setup plan the adapter refuses to apply. */
@@ -70,8 +74,16 @@ async function runCodexSetup(
       projectDirectory,
     })
   }
-  const selection = await resolveSessionSelection(
+  // The selected Session is recorded by the lifecycle store, which lives under
+  // the resolved account directory once `/v1/me` names the account. Reading
+  // the shared root here would miss the state the claim has already moved.
+  const lifecycleStateDirectory = await resolveAccountStateDirectory(
+    flags as never,
     stateDirectory,
+    await isHostedProject(flags as never),
+  )
+  const selection = await resolveSessionSelection(
+    lifecycleStateDirectory,
     projectDirectory,
     flags['session'] as string | undefined,
   )

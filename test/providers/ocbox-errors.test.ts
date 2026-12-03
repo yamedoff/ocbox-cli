@@ -175,6 +175,55 @@ describe('hosted error mapping', () => {
     expect(envelope.limitValue).toBe(1)
   })
 
+  it('reads the Worker flat AUTH_REFUSED body and keeps only its reason code and reference', () => {
+    // The Worker's refusalJson answers `{code, reasonCode, message, nextStep,
+    // retryable, requestId}` at the top level, with no `error` wrapper.
+    const envelope = envelopeOf({
+      code: 'AUTH_REFUSED',
+      message: 'server wording',
+      nextStep: 'server next step',
+      reasonCode: 'auth_token_invalid',
+      requestId: 'req_123456abcdef',
+      retryable: false,
+    })
+    expect(envelope).toEqual({
+      code: 'AUTH_REFUSED',
+      reasonCode: 'auth_token_invalid',
+      requestId: 'req_123456abcdef',
+    })
+  })
+
+  it('maps a flat sign-in refusal to fixed CLI text with the server reference', () => {
+    const mapped = mapApiFailureToOcboxError({
+      flatAuthRefusal: true,
+      reasonCode: 'auth_token_invalid',
+      requestId: REQUEST_ID,
+      responseRequestId: 'req_123456abcdef',
+      serverCode: 'AUTH_REFUSED',
+      status: 401,
+    })
+    expect(mapped.code).toBe('AUTH_REQUIRED')
+    expect(mapped.message).toContain('The sign-in token expired or was revoked.')
+    expect(mapped.message).toContain('Run `ocbox auth login` again.')
+    expect(mapped.message).toContain('Reference req_123456abcdef.')
+    expect(mapped.details).toMatchObject({
+      reasonCode: 'auth_token_invalid',
+      nextStep: 'Run `ocbox auth login` again.',
+    })
+  })
+
+  it('maps a signed-out browser session refusal to the session-required text', () => {
+    const mapped = mapApiFailureToOcboxError({
+      flatAuthRefusal: true,
+      reasonCode: 'auth_session_required',
+      requestId: REQUEST_ID,
+      serverCode: 'AUTH_REFUSED',
+      status: 401,
+    })
+    expect(mapped.code).toBe('AUTH_REQUIRED')
+    expect(mapped.message).toContain('signed-in browser session')
+  })
+
   it('keeps every refusal field the server supplied in error details', () => {
     const mapped = mapApiFailureToOcboxError({
       requestId: REQUEST_ID,

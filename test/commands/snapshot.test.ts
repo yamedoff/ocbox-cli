@@ -10,11 +10,12 @@ import {
   resolveAuthEndpoints,
 } from '../../src/auth/runtime.js'
 import { DEFAULT_PROJECT_CONFIG, resolveAccountStateDirectory } from '../../src/cli/runtime.js'
-import { parseProjectConfig, toSandboxSpec } from '../../src/config/index.js'
 import SnapshotDelete from '../../src/commands/snapshot/delete.js'
+import { SessionSnapshotSchema, snapshotFailureCode } from '../../src/commands/snapshot/index.js'
 import SnapshotList from '../../src/commands/snapshot/list.js'
 import SnapshotRestore from '../../src/commands/snapshot/restore.js'
 import SnapshotSave from '../../src/commands/snapshot/save.js'
+import { parseProjectConfig, toSandboxSpec } from '../../src/config/index.js'
 import {
   OperationContextSchema,
   OperationIdSchema,
@@ -361,6 +362,37 @@ interface Call {
   readonly key: string | null
 }
 
+describe('snapshot wire contract', () => {
+  it('keeps the published snapshot fields required and typed', () => {
+    expect(SessionSnapshotSchema.safeParse({ createdAt: '2026-11-23T10:00:00.000Z' }).success).toBe(
+      false,
+    )
+    expect(SessionSnapshotSchema.safeParse({ id: 'snap_1' }).success).toBe(false)
+    expect(
+      SessionSnapshotSchema.safeParse({
+        id: 'snap_1',
+        createdAt: '2026-11-23T10:00:00.000+01:00',
+        sizeBytes: 0,
+      }).success,
+    ).toBe(true)
+  })
+
+  it('maps every snapshot reason the server publishes onto a CLI code', () => {
+    // The server's closed snapshot reasons, as its `deleteSnapshot` and
+    // `createSnapshot` descriptions name them (openapi.yaml:511, 560); each
+    // one takes the code the same cause has elsewhere.
+    expect(snapshotFailureCode('snapshot_unsupported')).toBe('CAPABILITY_UNSUPPORTED')
+    expect(snapshotFailureCode('snapshot_not_found')).toBe('SANDBOX_NOT_FOUND')
+    expect(snapshotFailureCode('snapshot_limit_reached')).toBe('USAGE_LIMIT')
+    expect(snapshotFailureCode('snapshot_in_use')).toBe('INVALID_STATE')
+    expect(snapshotFailureCode('snapshot_box_not_running')).toBe('INVALID_STATE')
+    expect(snapshotFailureCode('snapshot_box_gone')).toBe('INVALID_STATE')
+    // A provider_* reason keeps the envelope's SERVICE_UNAVAILABLE code.
+    expect(snapshotFailureCode('provider_timeout')).toBeUndefined()
+    expect(snapshotFailureCode(undefined)).toBeUndefined()
+  })
+})
+
 describe('snapshot save', () => {
   it('starts snapshot_create and waits for the Operation', async () => {
     const calls: Call[] = []
@@ -459,6 +491,29 @@ describe('snapshot save', () => {
     const printed = JSON.parse(output(stdoutSpy))
     expect(printed.data.snapshotId).toBe('snap_created')
     expect(printed.data.operation.id).toBe('op_save')
+  })
+
+  it('accepts a 202 Operation with a field the pinned contract does not publish', async () => {
+    // The server adds fields ahead of the pinned artifact (as SafeError did
+    // with reasonCode); an added Operation field must not turn the accepted
+    // create into INTERNAL.
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: unknown, init?: RequestInit) => {
+        const url = new URL(String(input))
+        const method = init?.method ?? 'GET'
+        if (method === 'POST' && url.pathname.endsWith('/snapshots'))
+          return jsonResponse(operation({ id: 'op_save', serverStage: 'placed' }), 202)
+        if (method === 'GET' && url.pathname.endsWith('/snapshots'))
+          return jsonResponse({ snapshots: [] })
+        return jsonResponse(operation({ id: 'op_save', state: 'succeeded', progress: 100 }))
+      }),
+    )
+
+    await SnapshotSave.run([...runArguments(), '--no-wait'], { root: process.cwd() })
+
+    expect(process.exitCode ?? 0).toBe(0)
+    expect(output(stdoutSpy)).toBe('Snapshot creation accepted (operation op_save)\n')
   })
 
   it('prints the operation id and does not poll with --no-wait', async () => {
@@ -817,6 +872,63 @@ describe('snapshot list', () => {
     expect(printed.data.snapshots).toEqual(snapshots)
   })
 
+  it('ignores server fields the pinned contract does not publish', async () => {
+    // A later server may add a field; the command must still render the
+    // snapshot instead of failing as INTERNAL. The published fields stay
+    // typed, and the human line is built from them alone.
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        jsonResponse({
+          snapshots: [
+            {
+              id: 'snap_new',
+              createdAt: '2026-11-23T10:00:00.000Z',
+              sizeBytes: 1024,
+              automatic: false,
+            },
+          ],
+          nextCursor: null,
+        }),
+      ),
+    )
+
+    await SnapshotList.run(runArguments(), { root: process.cwd() })
+
+    expect(process.exitCode ?? 0).toBe(0)
+    expect(output(stdoutSpy)).toBe('snap_new  2026-11-23T10:00:00.000Z  1 KiB\n')
+  })
+
+  it('keeps unpublished server fields out of --json output', async () => {
+    // Unknown fields are stripped, not copied: --json carries only what the
+    // published contract names, so an internal server field cannot leak.
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        jsonResponse({
+          snapshots: [
+            {
+              id: 'snap_new',
+              createdAt: '2026-11-23T10:00:00.000Z',
+              automatic: false,
+            },
+          ],
+          nextCursor: null,
+          providerInternalRef: 'internal-thing-42',
+        }),
+      ),
+    )
+
+    await SnapshotList.run([...runArguments(), '--json'], { root: process.cwd() })
+
+    expect(process.exitCode ?? 0).toBe(0)
+    const printed = output(stdoutSpy)
+    expect(printed).toContain('snap_new')
+    expect(printed).not.toContain('providerInternalRef')
+    expect(printed).not.toContain('nextCursor')
+    expect(printed).not.toContain('automatic')
+  })
+
   it('prints snapshot_unsupported and the API next step', async () => {
     vi.stubGlobal(
       'fetch',
@@ -939,7 +1051,9 @@ describe('snapshot restore', () => {
 
     expect(process.exitCode).toBe(1)
     const envelope = JSON.parse(output(stderrSpy))
-    expect(envelope.data.code).toBe('INVALID_SPEC')
+    // The same SANDBOX_NOT_FOUND code the direct 404 refusal maps to, so the
+    // wait path and the refusal path agree (snapshotFailureCode).
+    expect(envelope.data.code).toBe('SANDBOX_NOT_FOUND')
     expect(envelope.data.retryable).toBe(false)
     expect(envelope.data.details.reasonCode).toBe('snapshot_not_found')
     expect(envelope.data.details.nextStep).toBe(
@@ -1036,6 +1150,50 @@ describe('snapshot delete', () => {
     expect(process.exitCode).toBe(1)
     expect(output(stderrSpy)).toContain('Reason snapshot_not_found.')
     expect(calls).toEqual([`GET /v1/sessions/${HOSTED_SESSION_ID}/snapshots`])
+  })
+
+  it('maps a snapshot_in_use refusal to INVALID_STATE with the API next step', async () => {
+    // The contract says a snapshot the running box was restored from is
+    // refused with snapshot_in_use until that box is gone (openapi.yaml:560);
+    // the refusal must not read as a transient 409 outage.
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: unknown, init?: RequestInit) => {
+        const url = new URL(String(input))
+        if ((init?.method ?? 'GET') === 'GET' && url.pathname.endsWith('/snapshots'))
+          return jsonResponse({
+            snapshots: [{ id: 'snap_in_use', createdAt: '2026-11-22T10:00:00.000Z' }],
+          })
+        return jsonResponse(
+          {
+            error: {
+              code: 'SESSION_STATE_CONFLICT',
+              message:
+                'The box is running from this snapshot; it can be deleted only once the box that uses it is gone',
+              nextStep:
+                'The box is running from this snapshot; call session_destroy to end the box, which deletes its snapshots with it, or restore from a different snapshot first.',
+              reasonCode: 'snapshot_in_use',
+              retryable: false,
+            },
+            requestId: 'request-1',
+          },
+          409,
+        )
+      }),
+    )
+
+    await SnapshotDelete.run([...runArguments(), 'snap_in_use', '--yes', '--json'], {
+      root: process.cwd(),
+    })
+
+    expect(process.exitCode).toBe(1)
+    const envelope = JSON.parse(output(stderrSpy))
+    expect(envelope.data.code).toBe('INVALID_STATE')
+    expect(envelope.data.retryable).toBe(false)
+    expect(envelope.data.details.reasonCode).toBe('snapshot_in_use')
+    expect(envelope.data.details.nextStep).toBe(
+      'The box is running from this snapshot; call `ocbox destroy` to end the box, which deletes its snapshots with it, or restore from a different snapshot first.',
+    )
   })
 
   it('maps a delete refusal 404 to a sandbox with the snapshot reason', async () => {

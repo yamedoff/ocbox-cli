@@ -27,6 +27,8 @@ const DEPENDENCY_OR_CACHE_SEGMENTS = new Set([
   'vendor',
 ])
 const BUILD_SEGMENTS = new Set(['build', 'coverage', 'dist', 'out', 'target'])
+/** Checked-in samples of an environment file: never a secret, never skipped. */
+const ENV_EXAMPLES = new Set(['.env.example', '.env.sample', '.env.template'])
 const KEY_OR_CREDENTIAL_DIRECTORIES = new Set(['.gnupg', '.password-store', '.ssh'])
 const CREDENTIAL_FILE_NAMES = new Set([
   '.git-credentials',
@@ -60,8 +62,9 @@ export function builtInExclusion(path: ManifestPath): ExclusionReason | null {
   if (lowerSegments.some((segment) => BUILD_SEGMENTS.has(segment))) return 'build-cache'
   const name = segments.at(-1) ?? ''
   const lowerName = name.toLowerCase()
-  // AC4 `.env*` in glob semantics also covers `.envrc` (direnv) and similar names.
-  if (/^\.env/i.test(name)) return 'secret-environment'
+  // AC4 `.env*` in glob semantics also covers `.envrc` (direnv) and similar names — but an
+  // example or template file is a checked-in sample, not a secret, and is uploaded.
+  if (/^\.env/i.test(name) && !ENV_EXAMPLES.has(lowerName)) return 'secret-environment'
   if (KEY_FILE.test(path)) return 'key-material'
   if (lowerSegments.some((segment) => KEY_OR_CREDENTIAL_DIRECTORIES.has(segment))) {
     return 'key-material'

@@ -13,18 +13,12 @@ export const NOT_LOGGED_IN_MESSAGE =
 export const FAKE_PROVIDER_NOTICE = 'Using the local fake provider; nothing runs remotely.'
 
 /**
- * Names the provider a project was set up with. Hosted also names the API the
- * CLI talks to, marking the default staging base explicitly.
+ * Names the provider a project was set up with. For the hosted provider it
+ * also names the API base the CLI talks to, default or overridden.
  */
 export function providerNotice(provider: string, apiUrl?: string | undefined): string | undefined {
   if (provider === 'fake') return FAKE_PROVIDER_NOTICE
   if (provider !== 'ocbox') return undefined
   const resolved = apiUrl === undefined ? DEFAULT_API_URL : apiUrl
-  // Name the staging service only while the default base is a staging host;
-  // an override (or the production default later) is named by its URL.
-  const service =
-    resolved === DEFAULT_API_URL && resolved.includes('staging')
-      ? `staging at ${resolved}`
-      : resolved
-  return `Using the hosted OpenCloudBox provider (${service}).`
+  return `Using the hosted OpenCloudBox provider (${resolved}).`
 }

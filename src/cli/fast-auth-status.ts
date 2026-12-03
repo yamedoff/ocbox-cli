@@ -9,19 +9,22 @@
  * removes both the framework start and the former hidden identity request.
  *
  * Only the plain "signed in, nothing to repair" path is rendered here. Output
- * goes through the command's own `OutputWriter` and `authStatusLine`, so the
- * human line, the JSON envelope and the exit code are identical. Everything
- * else — missing state, stale metadata, an expired access token that needs a
- * refresh, an unreadable credential, `--verify`, any flag this parser does not
- * recreate exactly — returns `undefined` and the real oclif command runs.
+ * goes through `writeFastResult`, a local copy of the one `OutputWriter.result`
+ * envelope shape, and the command's own `authStatusLine`, so the human line,
+ * the JSON envelope and the exit code are identical. `OutputWriter` itself
+ * would drag in `zod` through the typed error model it shares, which is the
+ * cost this fast path exists to avoid. Everything else — missing state, stale
+ * metadata, an expired access token that needs a refresh, an unreadable
+ * credential, `--verify`, any flag this parser does not recreate exactly —
+ * returns `undefined` and the real oclif command runs.
  */
 import { createHash } from 'node:crypto'
 import { lstatSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import type { AuthStatusView } from '../auth/service.js'
 import { authStatusLine } from '../auth/views.js'
-import { OutputWriter } from '../output/writer.js'
 import { resolveCurrentPlatformPaths } from '../platform/paths.js'
+import { writeFastResult } from './fast-output.js'
 
 const CLI_CREDENTIAL_PROVIDER = 'ocbox'
 const CLI_CREDENTIAL_ACCOUNT_ID = 'default'
@@ -380,13 +383,14 @@ export function runFastAuthStatus(
     options.now ?? Date.now(),
   )
   if (status === undefined) return undefined
-  const writer = new OutputWriter({
+  writeFastResult({
+    data: status,
+    humanMessage: authStatusLine(status),
     mode: invocation.mode,
-    noColor: invocation.noColor,
+    name: 'auth.status',
+    now: () => new Date(),
     stdout: options.stdout ?? process.stdout,
-    stderr: options.stderr ?? process.stderr,
   })
-  writer.result('auth.status', status, { humanMessage: authStatusLine(status) })
   // The command exits 1 when not logged in, so scripts can branch on it.
   return status.loggedIn ? 0 : 1
 }

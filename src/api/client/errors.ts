@@ -1,4 +1,5 @@
 import { newRequestId } from '../../auth/errors.js'
+import { serverAuthReason } from '../../auth/server-reasons.js'
 import { RequestIdSchema, type RequestId } from '../../domain/ids.js'
 import { OcboxError, type OcboxErrorCode, RedactedDetailsSchema } from '../../errors/index.js'
 import { OcboxErrorCodeSchema } from '../../errors/codes.js'
@@ -17,6 +18,12 @@ export interface ApiFailureInput {
   readonly retryAfterSeconds?: number | null | undefined
   readonly operation?: string | undefined
   readonly notFoundCode?: OcboxErrorCode | undefined
+  /**
+   * The body was the API Worker's flat sign-in refusal (`AUTH_REFUSED` at the
+   * top level). Its `reasonCode` selects fixed CLI text from the closed
+   * catalogue, and the server's own message is never displayed.
+   */
+  readonly flatAuthRefusal?: boolean | undefined
 }
 
 /**
@@ -344,6 +351,38 @@ export function mapApiFailureToOcboxError(input: ApiFailureInput): OcboxError {
     })
   }
 
+  if (input.flatAuthRefusal === true) {
+    // The Worker's flat sign-in refusal. Its reasonCode selects fixed CLI
+    // text; the body's own message and next step are never displayed.
+    const reason = serverAuthReason(input.reasonCode)
+    if (reason !== null) {
+      // The catalogue's fixed next step travels as redacted details, like the
+      // OAuth client does, so the human writer can print it as its own line.
+      // biome-ignore lint/complexity/useLiteralKeys: Record index signature access
+      details['nextStep'] = reason.nextStep
+      // biome-ignore lint/complexity/useLiteralKeys: Record index signature access
+      details['reasonCode'] = reason.reasonCode
+      const reference =
+        serverRequestId !== null && /^req_[a-f0-9]{12}$/.test(serverRequestId)
+          ? ` Reference ${serverRequestId}.`
+          : ''
+      const flatDetails = Object.keys(details).length === 0 ? undefined : details
+      return new OcboxError({
+        code:
+          status === 429
+            ? 'PROVIDER_RATE_LIMIT'
+            : status >= 500
+              ? 'PROVIDER_UNAVAILABLE'
+              : status === 403
+                ? 'AUTH_FORBIDDEN'
+                : 'AUTH_REQUIRED',
+        message: `${reason.message} ${reason.nextStep} Reason ${reason.reasonCode}.${reference}`,
+        requestId,
+        ...(code === '' ? {} : { providerCode: code.slice(0, 128) }),
+        ...(flatDetails === undefined ? {} : { details: flatDetails }),
+      })
+    }
+  }
   if (preserved !== null) {
     return build(preserved, fallbackFor(preserved))
   }
@@ -507,6 +546,23 @@ export function isErrorEnvelopeLike(value: unknown): value is ErrorEnvelopeLike 
   return typeof (error as Record<string, unknown>)['code'] === 'string'
 }
 
+/**
+ * The flat refusal the API Worker answers for sign-in: `{code, reasonCode,
+ * message, nextStep, retryable, requestId}` at the top level, with no `error`
+ * wrapper. The OAuth routes and `/v1/me` use it, so a 401 there must reach the
+ * CLI with the server's own reason and next step instead of a status-only
+ * fallback.
+ */
+function flatRefusalOf(body: unknown): { readonly code: string } | null {
+  if (body === null || typeof body !== 'object' || Array.isArray(body)) return null
+  const record = body as Record<string, unknown>
+  // Index-signature access is required by TS4111; biome's useLiteralKeys
+  // suggestion conflicts with the compiler rule here.
+  // biome-ignore lint/complexity/useLiteralKeys: Record index signature access
+  const code = record['code']
+  return code === 'AUTH_REFUSED' || code === 'RATE_LIMITED' ? { code } : null
+}
+
 /** Extracts the server code/message/next step/requestId/retry hint from a generated body. */
 export function envelopeOf(body: unknown): {
   code?: string | undefined
@@ -519,7 +575,25 @@ export function envelopeOf(body: unknown): {
   requestId?: string | undefined
   retryAfterSeconds?: number | undefined
 } {
-  if (!isErrorEnvelopeLike(body)) return {}
+  if (!isErrorEnvelopeLike(body)) {
+    const flat = flatRefusalOf(body)
+    if (flat === null) return {}
+    // Only the closed reason code and the request reference travel. The flat
+    // body's own message and next step are server wording, and sign-in text is
+    // always the CLI's fixed catalogue (`serverAuthReason`).
+    const record = body as Record<string, unknown>
+    // Index-signature access is required by TS4111; biome's useLiteralKeys
+    // suggestion conflicts with the compiler rule here.
+    // biome-ignore lint/complexity/useLiteralKeys: Record index signature access
+    const requestId = record['requestId']
+    // biome-ignore lint/complexity/useLiteralKeys: Record index signature access
+    const reasonCode = record['reasonCode']
+    return {
+      code: flat.code,
+      ...(typeof reasonCode === 'string' ? { reasonCode } : {}),
+      ...(typeof requestId === 'string' ? { requestId } : {}),
+    }
+  }
   const error = body.error as {
     code?: unknown
     reason?: unknown

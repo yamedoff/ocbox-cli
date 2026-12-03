@@ -58,9 +58,10 @@ describe('hosted refusals in command help', () => {
     }
   })
 
-  it('says pause is refused on hosted and points at stop', () => {
-    expect(Pause.description).toContain('hosted service refuses pause')
-    expect(Pause.description).toContain('ocbox stop')
+  it('makes pause an alias of stop and says why', () => {
+    expect(Pause.description).toContain('alias of `ocbox stop`')
+    expect(Pause.description).toContain('no pause')
+    expect(Pause.description).toContain('filesystem')
   })
 
   it('names the hosted refusal and the alternative for sync --remote-dir', () => {
