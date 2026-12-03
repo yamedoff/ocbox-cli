@@ -233,6 +233,17 @@ that lost the live stream still sees the run's output. A pending or running
 execution is refused with its state; use `ocbox execution get <id>` for the
 execution record.
 
+`ocbox execution events <id>` reads the retained event stream (started, stdout,
+stderr, then completed, failed or cancelled) while the command still runs.
+
+```sh
+ocbox execution events exe_9d6b3eb74aae3741801b93a37e4ff2 --after-sequence 0
+```
+
+The sequence cursor works like the hosted MCP `execution_events` read: each
+call returns events after the last sequence already read, so a long command can
+be tailed with `--after-sequence`.
+
 ### 8. Stop the box
 
 ```sh
@@ -267,6 +278,11 @@ ocbox sync push
 ocbox exec -- cat a.txt
 ocbox sync push --exclude 'fixtures/**' --exclude large.bin
 ```
+
+For a small explicit change, `ocbox sync push --files <path>…` sends only the
+listed files in one call (at most 200 files and 2 MiB decoded), the same
+request as the hosted MCP `source_push_files` tool; the server applies exactly
+that tree, so files an earlier push wrote and this list leaves out are removed.
 
 Hosted push uses the selected sandbox's persisted session mapping and the
 content-addressed v2 sync API, with the v3 fast apply when the server supports
