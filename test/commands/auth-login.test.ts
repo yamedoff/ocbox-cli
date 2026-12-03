@@ -35,11 +35,13 @@ function output(spy: ReturnType<typeof vi.spyOn>): string {
 /** True when the protected-file credential store holds a login. */
 function hasCredentialFile(): boolean {
   // The store sits under the platform state directory: XDG_STATE_HOME/ocbox on
-  // Linux, Application Support/OpenCloudBox on macOS, and a home-relative
-  // folder elsewhere. Every one of those roots is prepared in `beforeEach`.
+  // Linux, Application Support/OpenCloudBox on macOS, and
+  // LOCALAPPDATA/OpenCloudBox/Credentials on Windows. Every one of those roots
+  // is prepared in `beforeEach`.
   const candidates = [
     join(root, 'state-home', 'ocbox', 'credentials'),
     join(root, 'home', 'Library', 'Application Support', 'OpenCloudBox', 'credentials'),
+    join(root, 'localappdata', 'OpenCloudBox', 'Credentials'),
   ]
   return candidates.some(
     (directory) =>
