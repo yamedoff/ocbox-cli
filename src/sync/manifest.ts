@@ -24,6 +24,19 @@ export const MAX_SYNC_DIRECTORIES = 100_000
 /** Total snapshot entries (files plus directories) accepted by archive/baseline. */
 export const MAX_SYNC_ENTRIES = MAX_SYNC_FILES + MAX_SYNC_DIRECTORIES
 /**
+ * The sync-owned state directory at the workspace root. `excludePaths` names it
+ * exactly (and everything under it), outside user-rule precedence, so
+ * `--include` cannot transfer source caches; a one-call push refuses it too.
+ */
+export const OCB_STATE_DIRECTORY_PATH = '.ocb'
+/**
+ * The CAS owned-tree manifest the client writes at the workspace root. It
+ * records which paths the last push owns, so it is never source content: the
+ * wire contract refuses it (`cas-contract.ts`) and the workspace push excludes
+ * it by exact path.
+ */
+export const OCB_OWNED_MANIFEST_PATH = '.ocb-cas-owned.json'
+/**
  * Upper bound on reported blocked entries. Caps only bind transferables, so a
  * hostile tree could otherwise grow `blocked` (and thus snapshot memory)
  * without limit; past this point the overflow flag reports the truncation.

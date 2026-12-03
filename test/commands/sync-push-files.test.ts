@@ -297,6 +297,14 @@ describe('sync push --files applies the workspace exclusions', () => {
       path: '.aws/credentials',
       reason: 'credential store',
     },
+    // The two exact paths the workspace push always excludes, outside user-rule
+    // precedence: the sync state directory and the CAS owned-tree manifest.
+    { name: '.ocb state', path: '.ocb/state.json', reason: 'sync state' },
+    {
+      name: 'the CAS ownership record',
+      path: '.ocb-cas-owned.json',
+      reason: 'sync ownership record',
+    },
   ]
 
   for (const item of excluded) {
@@ -526,6 +534,66 @@ describe('sync push --files refuses the paths it already refuses', () => {
     expect(process.exitCode).toBe(1)
     expect(fetch).not.toHaveBeenCalled()
     expect(output(stderrSpy)).toContain('Source push accepts regular files only: link.txt')
+  })
+
+  it.skipIf(!CAN_FILE_LINK)('refuses a file reached through a parent linked outside', async () => {
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    const outside = join(root, 'outside-dir')
+    await mkdir(outside, { recursive: true })
+    await writeFile(join(outside, 'leak.txt'), 'outside material')
+    await symlink(outside, join(workspace, 'outdir-link'), 'dir')
+
+    await SyncPush.run(
+      [
+        ...runArguments(),
+        '--session',
+        'ses_0123456789abcdef0123456789abcd',
+        '--local-dir',
+        workspace,
+        ...acknowledgeTreeReplacement,
+        '--files',
+        'outdir-link/leak.txt',
+      ],
+      { root: process.cwd() },
+    )
+
+    expect(process.exitCode).toBe(1)
+    expect(fetch).not.toHaveBeenCalled()
+    const stderr = output(stderrSpy)
+    expect(stderr).toContain(
+      'Source push refuses outdir-link/leak.txt: it is reached through the symlink outdir-link',
+    )
+    // The refusal names the way out.
+    expect(stderr).toContain('Next: ocbox sync push')
+  })
+
+  it.skipIf(!CAN_FILE_LINK)('refuses a file reached through a parent linked inside', async () => {
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    await mkdir(join(workspace, 'real-dir'), { recursive: true })
+    await writeFile(join(workspace, 'real-dir', 'file.txt'), 'inside')
+    await symlink(join(workspace, 'real-dir'), join(workspace, 'inside-link'), 'dir')
+
+    await SyncPush.run(
+      [
+        ...runArguments(),
+        '--session',
+        'ses_0123456789abcdef0123456789abcd',
+        '--local-dir',
+        workspace,
+        ...acknowledgeTreeReplacement,
+        '--files',
+        'inside-link/file.txt',
+      ],
+      { root: process.cwd() },
+    )
+
+    expect(process.exitCode).toBe(1)
+    expect(fetch).not.toHaveBeenCalled()
+    expect(output(stderrSpy)).toContain(
+      'Source push refuses inside-link/file.txt: it is reached through the symlink inside-link',
+    )
   })
 
   it('refuses a directory', async () => {
