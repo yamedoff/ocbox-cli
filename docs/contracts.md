@@ -67,6 +67,19 @@ must recover after an ambiguous response:
 - `serialize_then_reconcile` serializes creation and reconciles provider resources before retrying
   when metadata search is unavailable.
 
+A hosted create whose outcome is unknown (a timeout, a cancellation, a network failure, a 5xx, or a
+killed process) is resumed by **replaying the create with the same idempotency key and the body
+first sent**. Before the first hosted send the lifecycle stores that body verbatim
+(`pendingCreateBodies`, in the contract's units), so a replay after a config or flag change still
+sends the first request's bytes; the hosted create treats one key with two different bodies as a
+conflict. A same-key replay answers with the first send's Session (adopted as the original box,
+recorded as a replayed result) or with the key's stored refusal. A definite refusal from a replay
+that carried the stored bytes proves the key made no box, so the reserved Session is removed; a
+refusal from a first send also keeps the older spec-evidence check, which never creates anything.
+An Operation written before the body was stored has nothing to replay, and keeps that spec check as
+its fallback. The CLI never finds a lost box by matching specs, and never mints a second key for a
+create it is still trying to find.
+
 A successful Operation records whether it created a resource, replayed a prior result, or adopted an
 existing provider resource. This package defines the contract only; adapters and persistence arrive
 in later tasks.
