@@ -30,7 +30,12 @@ import {
 import { fastApplyCasSnapshot, syncCasSnapshot } from './cas-transfer.js'
 import { InvalidIgnoreRuleError } from './exclusions.js'
 import { loadIgnoreRuleGroups, sourceExclusionForPath } from './ignore-rules.js'
-import { type SourceManifest, scanSourceManifest } from './manifest.js'
+import {
+  OCB_OWNED_MANIFEST_PATH,
+  OCB_STATE_DIRECTORY_PATH,
+  type SourceManifest,
+  scanSourceManifest,
+} from './manifest.js'
 import type { ManifestPath } from './path-policy.js'
 import type { SyncApplyOptions, SyncApplyView, SyncContext } from './service.js'
 
@@ -409,7 +414,7 @@ export async function runCasPush(
     !isAbsolute(stateRelative) && stateRelative !== '..' && !stateRelative.startsWith('../')
       ? [stateRelative]
       : []
-  const excludePaths = ['.ocb', '.ocb-cas-owned.json', ...statePaths]
+  const excludePaths = [OCB_STATE_DIRECTORY_PATH, OCB_OWNED_MANIFEST_PATH, ...statePaths]
   options.onProgress?.({ phase: 'scan' })
   let groups: Awaited<ReturnType<typeof loadIgnoreRuleGroups>>
   try {

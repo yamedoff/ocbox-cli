@@ -1,10 +1,12 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { confirmPushFilesReplacesTree, loadPushFileRules } from '../../src/sync/command.js'
 import { sourceExclusionForPath } from '../../src/sync/ignore-rules.js'
+import { OCB_OWNED_MANIFEST_PATH, OCB_STATE_DIRECTORY_PATH } from '../../src/sync/manifest.js'
 import { type ManifestPath, normalizeManifestPath } from '../../src/sync/path-policy.js'
+import { collectPushFiles } from '../../src/sync/push-files.js'
 
 /** A safe relative path, branded the way the exclusion rules expect it. */
 function manifestPath(path: string): ManifestPath {
@@ -20,8 +22,29 @@ async function root(): Promise<string> {
 
 afterEach(async () => {
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
   await Promise.all(roots.splice(0).map((path) => rm(path, { force: true, recursive: true })))
 })
+
+/**
+ * True when this host can create a symlink at all. Windows needs Developer
+ * Mode or an elevated shell for a file symlink, so the link cases are skipped
+ * where the link cannot be made.
+ */
+async function canCreateLink(): Promise<boolean> {
+  const probe = await mkdtemp(join(tmpdir(), 'ocbox-push-linkprobe-'))
+  try {
+    await writeFile(join(probe, 'target.txt'), 'x')
+    await symlink(join(probe, 'target.txt'), join(probe, 'link.txt'), 'file')
+    return true
+  } catch {
+    return false
+  } finally {
+    await rm(probe, { recursive: true, force: true })
+  }
+}
+
+const CAN_LINK = await canCreateLink()
 
 describe('loadPushFileRules', () => {
   it('loads the rules the workspace push loads', async () => {
@@ -133,6 +156,121 @@ describe('confirmPushFilesReplacesTree', () => {
       code: 'INVALID_STATE',
     })
     expect(confirm).not.toHaveBeenCalled()
+  })
+})
+
+describe('collectPushFiles refuses a path reached through a symlinked parent', () => {
+  it.skipIf(!CAN_LINK)('refuses a parent directory linked outside the local root', async () => {
+    const directory = await root()
+    const outside = await root()
+    await writeFile(join(outside, 'leak.txt'), 'outside material')
+    await symlink(outside, join(directory, 'outdir-link'), 'dir')
+
+    // A plain join() would read and ship the file outside the project; the
+    // refusal happens before the read, so no bytes reach the wire.
+    await expect(collectPushFiles(directory, ['outdir-link/leak.txt'], undefined)).rejects.toThrow(
+      /Source push refuses outdir-link\/leak\.txt: it is reached through the symlink outdir-link/,
+    )
+  })
+
+  it.skipIf(!CAN_LINK)('refuses a parent directory linked inside the local root', async () => {
+    const directory = await root()
+    await mkdir(join(directory, 'real-dir'))
+    await writeFile(join(directory, 'real-dir', 'file.txt'), 'inside')
+    await symlink(join(directory, 'real-dir'), join(directory, 'inside-link'), 'dir')
+
+    // The workspace scan never descends through a symlink, so it leaves this
+    // file behind even though the link target is inside the root; the one-call
+    // push refuses it the same way rather than disagreeing.
+    await expect(collectPushFiles(directory, ['inside-link/file.txt'], undefined)).rejects.toThrow(
+      /Source push refuses inside-link\/file\.txt: it is reached through the symlink inside-link/,
+    )
+  })
+
+  it.skipIf(!CAN_LINK)('refuses a symlink given as the file itself', async () => {
+    const directory = await root()
+    await writeFile(join(directory, 'real.txt'), 'real')
+    await symlink(join(directory, 'real.txt'), join(directory, 'link.txt'), 'file')
+
+    await expect(collectPushFiles(directory, ['link.txt'], undefined)).rejects.toThrow(
+      /Source push accepts regular files only: link\.txt/,
+    )
+  })
+
+  it('names the link rule and the next step, and carries no bytes', async () => {
+    const directory = await root()
+    const outside = await root()
+    await writeFile(join(outside, 'leak.txt'), 'outside material')
+    if (!CAN_LINK) return
+    await symlink(outside, join(directory, 'outdir-link'), 'dir')
+
+    const refusal = await collectPushFiles(directory, ['outdir-link/leak.txt'], undefined).then(
+      () => null,
+      (error: unknown) => error as { code?: string; message?: string; details?: unknown },
+    )
+    expect(refusal?.code).toBe('CONFIG_INVALID')
+    expect(refusal?.message).toContain('it is reached through the symlink outdir-link')
+    expect(refusal?.details).toEqual({
+      nextStep: 'ocbox sync push to send the workspace without the linked path',
+    })
+  })
+})
+
+// The "path changed while being read" race needs a `realpath` that fails after
+// the ancestor walk. `node:fs/promises` exports cannot be spied on in ESM, so
+// that case lives in `push-files-race.test.ts`, which mocks the module before
+// it imports `push-files.ts`.
+
+describe('collectPushFiles refuses the exact paths the workspace push always excludes', () => {
+  const alwaysExcluded: readonly { readonly path: string; readonly label: string }[] = [
+    { path: '.ocb', label: 'sync state' },
+    { path: '.ocb/cache/blob', label: 'sync state' },
+    { path: '.ocb-cas-owned.json', label: 'sync ownership record' },
+  ]
+
+  for (const item of alwaysExcluded) {
+    it(`refuses ${item.path} as ${item.label}`, async () => {
+      const directory = await root()
+      const target = join(directory, ...item.path.split('/'))
+      await mkdir(join(target, '..'), { recursive: true })
+      await writeFile(target, '{}')
+
+      await expect(collectPushFiles(directory, [item.path], undefined)).rejects.toThrow(
+        `Source push refuses ${item.path}: the workspace push always excludes it as ${item.label}`,
+      )
+    })
+  }
+
+  it('uses the same constants the workspace push excludes', () => {
+    // The one-call lane must not copy the strings: a change to the shared
+    // constants reaches both pushes.
+    expect(OCB_STATE_DIRECTORY_PATH).toBe('.ocb')
+    expect(OCB_OWNED_MANIFEST_PATH).toBe('.ocb-cas-owned.json')
+  })
+
+  it('still sends a file that merely shares the prefix', async () => {
+    const directory = await root()
+    await writeFile(join(directory, '.ocb-notes.txt'), 'notes')
+    await writeFile(join(directory, '.ocb-cas-owned.json.bak'), 'backup')
+
+    const files = await collectPushFiles(
+      directory,
+      ['.ocb-notes.txt', '.ocb-cas-owned.json.bak'],
+      undefined,
+    )
+    expect(files.files.map((file) => file.path)).toEqual([
+      '.ocb-notes.txt',
+      '.ocb-cas-owned.json.bak',
+    ])
+  })
+
+  it('reads the bytes it sends from the local file', async () => {
+    const directory = await root()
+    await writeFile(join(directory, 'ok.txt'), 'ok')
+    const files = await collectPushFiles(directory, ['ok.txt'], undefined)
+    expect(Buffer.from(files.files[0]?.content ?? '', 'base64').toString()).toBe(
+      await readFile(join(directory, 'ok.txt'), 'utf8'),
+    )
   })
 })
 

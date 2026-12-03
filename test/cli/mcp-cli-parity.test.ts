@@ -6,6 +6,41 @@ import { describe, expect, it } from 'vitest'
 const root = fileURLToPath(new URL('../..', import.meta.url))
 const parityPath = join(root, 'docs/mcp-cli-parity.md')
 
+/** The table under "## The table": its header, separator, and one row per tool. */
+const TABLE_HEADER_CELLS = 8
+
+interface TableLine {
+  readonly lineNumber: number
+  readonly cells: readonly string[]
+}
+
+/**
+ * Every line of the parity table, split on unescaped pipes with the empty
+ * cells before the first pipe and after the last one dropped. Prose lines
+ * outside the table and any table with a different header are not returned.
+ */
+function tableLines(markdown: string): TableLine[] {
+  const lines = markdown.split('\n')
+  const headerIndex = lines.findIndex(
+    (line) =>
+      line.startsWith('| MCP tool |') && line.split(/(?<!\\)\|/).length - 2 === TABLE_HEADER_CELLS,
+  )
+  if (headerIndex === -1) return []
+  const result: TableLine[] = []
+  for (let index = headerIndex; index < lines.length; index += 1) {
+    const line = lines[index] ?? ''
+    if (line.trim() === '') break
+    result.push({
+      lineNumber: index + 1,
+      cells: line
+        .split(/(?<!\\)\|/)
+        .map((cell) => cell.trim())
+        .slice(1, -1),
+    })
+  }
+  return result
+}
+
 /**
  * The hosted MCP registry this table promises to cover (`MCP_TOOLS` /
  * `MCP_TOOL_NAMES` in `apps/api/src/mcp.ts` of the hosted service repository at
@@ -115,6 +150,69 @@ async function shippedCommands(): Promise<Set<string>> {
   }
   return ids
 }
+
+/**
+ * Every `src/...` citation in the table, as file and inclusive line ranges.
+ * A cell may cite several files and several ranges per file, comma-separated.
+ */
+const CITATION = /`(src\/[^`:]+):(\d+)-(\d+)`/g
+const BACKTICK_SRC = /`(src\/[^`]+\.ts)(?::[^`]*)?`/g
+
+/** The number of lines a file has, as a reader sees them. */
+async function lineCount(path: string): Promise<number> {
+  const contents = await readFile(join(root, path), 'utf8')
+  return contents === '' ? 0 : contents.split('\n').length - (contents.endsWith('\n') ? 1 : 0)
+}
+
+describe('the parity table is well formed', () => {
+  it('gives every row the same number of cells as the header', async () => {
+    const markdown = await readFile(parityPath, 'utf8')
+    const lines = tableLines(markdown)
+    // The header and its separator, then one row per hosted MCP tool.
+    expect(lines.length).toBeGreaterThanOrEqual(2 + HOSTED_MCP_TOOLS.length)
+    const header = lines[0]
+    expect(header?.cells).toHaveLength(TABLE_HEADER_CELLS)
+    const failures = lines
+      .slice(2)
+      .filter((line) => line.cells.length !== TABLE_HEADER_CELLS)
+      .map(
+        (line) =>
+          `line ${String(line.lineNumber)}: ${String(line.cells.length)} cells, not ${String(TABLE_HEADER_CELLS)}`,
+      )
+    expect(failures).toEqual([])
+  })
+
+  it('cites code ranges that exist in this repository', async () => {
+    const markdown = await readFile(parityPath, 'utf8')
+    const failures: string[] = []
+    const counts = new Map<string, number>()
+    for (const line of tableLines(markdown).slice(2)) {
+      const text = line.cells.join(' | ')
+      // Every `src/...` reference in a table row names an existing file.
+      for (const match of text.matchAll(BACKTICK_SRC)) {
+        const path = match[1] ?? ''
+        if (!counts.has(path)) counts.set(path, await lineCount(path).catch(() => -1))
+        const lines = counts.get(path) ?? -1
+        if (lines <= 0) failures.push(`line ${String(line.lineNumber)}: ${path} does not exist`)
+      }
+      // And every cited range lies inside that file, with start <= end.
+      for (const match of text.matchAll(CITATION)) {
+        const path = match[1] ?? ''
+        const start = Number(match[2])
+        const end = Number(match[3])
+        if (!counts.has(path)) counts.set(path, await lineCount(path).catch(() => -1))
+        const lines = counts.get(path) ?? -1
+        if (lines <= 0) continue // reported by the file-existence pass above
+        if (start < 1 || end > lines || start > end) {
+          failures.push(
+            `line ${String(line.lineNumber)}: ${path}:${String(start)}-${String(end)} is outside the file (${String(lines)} lines)`,
+          )
+        }
+      }
+    }
+    expect(failures).toEqual([])
+  })
+})
 
 describe('MCP-to-CLI parity map', () => {
   it('lists every hosted MCP tool exactly once', async () => {
