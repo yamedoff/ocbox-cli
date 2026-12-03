@@ -89,6 +89,7 @@ import {
 } from './operations.js'
 import {
   admissionError,
+  assertHostedMemoryMib,
   friendlyAdmissionFailure,
   requestedSpecMatches,
   sizeRefusalError,
@@ -934,6 +935,7 @@ export class OcboxSandboxProvider implements SandboxProvider {
     await this.#records()
     await this.#assertProject(context.requestId)
     const secretReferenceIds = hostedSecretReferenceIds(request.specification)
+    if (this.#requestedSpec?.memory !== undefined) assertHostedMemoryMib(this.#requestedSpec.memory)
     const requestedSpec =
       this.#requestedSpec === undefined || Object.keys(this.#requestedSpec).length === 0
         ? {}
