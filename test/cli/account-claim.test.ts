@@ -5,6 +5,7 @@ import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { resolveSessionSelection } from '../../src/agents/codex/io.js'
 import { DEFAULT_SCOPES } from '../../src/auth/config.js'
 import { AuthMetadataStore } from '../../src/auth/metadata.js'
 import { createCredentialStore, defaultCredentialKey } from '../../src/auth/runtime.js'
@@ -13,15 +14,16 @@ import {
   DEFAULT_PROJECT_CONFIG,
   resolveAccountStateDirectory,
 } from '../../src/cli/runtime.js'
-import { resolveSessionSelection } from '../../src/agents/codex/io.js'
-import { OcboxError } from '../../src/errors/index.js'
 import { OperationIdSchema, SessionIdSchema } from '../../src/domain/ids.js'
 import { UtcTimestampSchema } from '../../src/domain/timestamps.js'
-import { CLAIMABLE_ENTRIES, LifecycleStore, projectIdForPath } from '../../src/lifecycle/index.js'
+import { OcboxError } from '../../src/errors/index.js'
+import { LoginRequiredError, SAVED_LOGIN_REFUSED_MESSAGE } from '../../src/auth/errors.js'
 import {
   AccountStateClaimError,
   claimSharedLifecycleState,
+  UnconfirmedAccountError,
 } from '../../src/lifecycle/account-claim.js'
+import { CLAIMABLE_ENTRIES, LifecycleStore, projectIdForPath } from '../../src/lifecycle/index.js'
 import { ExclusiveFileLock } from '../../src/state/exclusive-file-lock.js'
 
 /**
@@ -53,6 +55,27 @@ async function serve(): Promise<string> {
   const server = createServer((request, response: ServerResponse) => {
     if (request.url === '/v1/me') {
       const userId = request.headers.authorization === 'Bearer token-b' ? 'user-b' : 'user-a'
+      // The token `token-refused` is a saved login the server no longer
+      // accepts, answered the way the Worker refuses a dead bearer: flat, with
+      // a reason code and a request reference.
+      if (request.headers.authorization === 'Bearer token-refused') {
+        response.writeHead(401, {
+          'content-type': 'application/json',
+          'www-authenticate': 'Bearer',
+          'x-request-id': 'req_abcdef123456',
+        })
+        response.end(
+          JSON.stringify({
+            code: 'AUTH_REFUSED',
+            message: 'server wording that must not be shown',
+            nextStep: 'server next step that must not be shown',
+            reasonCode: 'auth_token_invalid',
+            requestId: 'req_abcdef123456',
+            retryable: false,
+          }),
+        )
+        return
+      }
       response.writeHead(200, { 'content-type': 'application/json' })
       response.end(
         JSON.stringify({
@@ -421,9 +444,8 @@ describe('claiming the shared session state for the first account', () => {
   it('never hands a second account a box list written to the shared root before the claim', async () => {
     // Scenario 2 from the re-review: one account writes a box list to the
     // shared root while no marker exists, and the next account to claim the
-    // folder inherits it. With a marker, an unknown-subject run now fails
-    // closed instead of returning the shared root, so it can never be the run
-    // that writes there after the folder has an owner.
+    // folder inherits it. An unknown-subject run now fails closed whether or
+    // not a marker exists, so it can never be the run that writes there.
     const legacy = '11111111-1111-4111-8111-111111111111'
     await seedLifecycle(stateDirectory, legacy)
     await setToken('token-a', { subject: true })
@@ -442,7 +464,7 @@ describe('claiming the shared session state for the first account', () => {
       resolveAccountStateDirectory(unreachable, stateDirectory, true),
     ).rejects.toMatchObject({
       code: 'PROVIDER_UNAVAILABLE',
-      message: expect.stringContaining('Cannot confirm which account is signed in'),
+      message: expect.stringContaining('Could not confirm the signed-in account'),
       retryable: true,
     })
     // Nothing was written to the shared root, and the owner's box list is
@@ -483,21 +505,114 @@ describe('claiming the shared session state for the first account', () => {
     expect(await listedSessions()).toEqual([])
   })
 
-  it('keeps the shared root when the subject is unknown and no account has claimed it', async () => {
-    // Decision B: with no cached subject, no reachable `/v1/me`, and no claim
-    // marker, nothing is ambiguous yet. The shared root is the legacy
-    // location, no account owns it, and the first account that resolves will
-    // claim it whole.
+  it('refuses the shared root for an unknown subject even before any account resolved there', async () => {
+    // Walk B (OCB-K16): on a machine no account has resolved on yet, the
+    // first-ever login's identity read fails, so there is no subject and no
+    // marker. Returning the shared root here let an offline command write a
+    // box record there, and the next account to sign in claimed the folder
+    // whole. The resolver must refuse instead, so nothing lands there.
     const legacy = '11111111-1111-4111-8111-111111111111'
     await seedLifecycle(stateDirectory, legacy)
     await setToken('token-a')
     // A refused identity read: the stored token is not accepted.
     const flags = { 'state-dir': stateDirectory, 'api-url': origin.replace(/:\d+$/, ':1') }
-    expect(await resolveAccountStateDirectory(flags, stateDirectory, true)).toBe(stateDirectory)
+    const error = await resolveAccountStateDirectory(flags, stateDirectory, true).catch(
+      (caught: unknown) => caught,
+    )
+    expect(error).toBeInstanceOf(UnconfirmedAccountError)
+    expect(error).toMatchObject({
+      code: 'PROVIDER_UNAVAILABLE',
+      retryable: true,
+      details: {
+        reasonCode: 'account_state_unconfirmed',
+        // Both remedies name the account: the retry reaches /v1/me once the
+        // network is back, and a fresh login re-reads the identity with the
+        // new token even when the retry keeps failing for another reason.
+        nextStep: expect.stringContaining('Check your connection and retry'),
+      },
+    })
+    expect((error as OcboxError).details?.['nextStep']).toContain(
+      'run `ocbox auth logout` then `ocbox auth login`',
+    )
+    // The legacy sessions are untouched, still unclaimed and unmarked.
     expect(
       await new LifecycleStore(stateDirectory, projectIdForPath(workspace)).load(),
     ).toMatchObject({ activeSessionId: legacy })
     await expect(stat(join(stateDirectory, 'accounts', 'claimed.json'))).rejects.toThrow()
+    // Nothing was written into the account tree either.
+    await expect(stat(join(stateDirectory, 'accounts'))).rejects.toThrow()
+  })
+
+  it('says a 401 on /v1/me means the saved login needs a fresh login, not that nobody is signed in', async () => {
+    // The token exchanged at login is accepted, the credential is stored, but
+    // `/v1/me` refuses it: the login is dead (expired, revoked, or its session
+    // ended) even though a credential was presented. The generic
+    // "Authentication is required; run `ocbox auth login`" would read like
+    // nobody signed in, so the resolver says what actually happened.
+    await setToken('token-refused')
+    const error = await resolveAccountStateDirectory(
+      { 'state-dir': stateDirectory, 'api-url': origin },
+      stateDirectory,
+      true,
+    ).catch((caught: unknown) => caught)
+    expect(error).toBeInstanceOf(LoginRequiredError)
+    expect(error).toMatchObject({
+      code: 'AUTH_REQUIRED',
+      message: SAVED_LOGIN_REFUSED_MESSAGE,
+    })
+    expect(SAVED_LOGIN_REFUSED_MESSAGE).toBe(
+      'The saved login is no longer valid; run `ocbox auth login` again',
+    )
+    // The server's own wording and next step are never echoed.
+    expect(JSON.stringify(error)).not.toContain('server wording')
+    expect(JSON.stringify(error)).not.toContain('server next step')
+    // A 401 is not an unknown subject: it fails like a dead login, not with
+    // the offline-account refusal.
+    expect(error).not.toBeInstanceOf(UnconfirmedAccountError)
+    // The transport compared and cleared the refused credential, exactly as
+    // before; only the wording changed.
+    expect(await createCredentialStore().get(defaultCredentialKey())).toBeNull()
+  })
+
+  it('never lets an offline first login hand its box record to the next account (walk B)', async () => {
+    // The whole walk, end to end: first-ever login with an unreachable
+    // `/v1/me`, an offline command that would write a box record, then a
+    // second account signing in. On the base commit the offline command got
+    // the shared root, wrote a box list there (no marker existed), and account
+    // B's claim inherited it. Now the offline command fails closed before
+    // touching anything, so account B starts empty and account A's record is
+    // never written anywhere it could be inherited from.
+    const flags = { 'state-dir': stateDirectory, 'api-url': origin }
+    const unreachable = { 'state-dir': stateDirectory, 'api-url': origin.replace(/:\d+$/, ':1') }
+
+    // 1. First-ever login: the metadata carries no subject and `/v1/me` is
+    // unreachable.
+    await setToken('token-a')
+    await expect(
+      resolveAccountStateDirectory(unreachable, stateDirectory, true),
+    ).rejects.toBeInstanceOf(UnconfirmedAccountError)
+    // The box record the offline command would have written never lands: no
+    // shared lifecycle state, no marker, no account tree.
+    await expect(stat(join(stateDirectory, 'lifecycle'))).rejects.toThrow()
+    await expect(stat(join(stateDirectory, 'accounts', 'claimed.json'))).rejects.toThrow()
+
+    // 2. Account B signs in while the service is reachable. B claims the
+    // folder and starts empty; there is nothing of A's to inherit.
+    await setToken('token-b')
+    expect(await listedSessions()).toEqual([])
+    const projectId = projectIdForPath(workspace)
+    expect(
+      (await new LifecycleStore(accountDirectory('user-b'), projectId).load()).activeSessionId,
+    ).toBeNull()
+
+    // 3. Account A comes back online: its own (empty) folder is the answer,
+    // never the shared root.
+    subject = 'user-a'
+    await setToken('token-a')
+    expect(await resolveAccountStateDirectory(flags, stateDirectory, true)).toBe(
+      accountDirectory('user-a'),
+    )
+    expect(await listedSessions()).toEqual([])
   })
 
   it('finds the selected Session after the claim from the account directory agent setup reads', async () => {
@@ -528,7 +643,7 @@ describe('claiming the shared session state for the first account', () => {
     })
   })
 
-  it('reports a claim failure as a typed OcboxError carrying the claim reason', async () => {
+  it('reports a claim failure as a typed OcboxError with the fixed reason code', async () => {
     const legacy = '11111111-1111-4111-8111-111111111111'
     await seedLifecycle(stateDirectory, legacy)
     await setToken('token-a')
@@ -540,10 +655,18 @@ describe('claiming the shared session state for the first account', () => {
     ).catch((caught: unknown) => caught)
     expect(error).toBeInstanceOf(OcboxError)
     expect(error).toBeInstanceOf(AccountStateClaimError)
-    expect((error as AccountStateClaimError).claimReason).toMatch(/^[A-Z]+$/)
-    // The next step must name a command that actually shows the account:
-    // `auth status` prints login facts only and no subject.
-    expect((error as OcboxError).details?.['nextStep']).not.toMatch(/auth status/)
+    // The raw claim reason (an errno or marker text) stays in the trace; the
+    // typed error carries the stable public reason code instead of publishing
+    // an unread field.
+    expect((error as OcboxError).details?.['reasonCode']).toBe('account_state_claim_failed')
+    expect(error as OcboxError).not.toHaveProperty('claimReason')
+    // The next step names the obstruction a claim can actually hit, not only
+    // permissions and disk space: here a file sits where the account folder
+    // belongs. `auth status` would not show the account, so it is not named.
+    const nextStep = (error as OcboxError).details?.['nextStep']
+    expect(nextStep).toEqual(expect.stringContaining('nothing is in the way'))
+    expect(nextStep).toEqual(expect.stringContaining('`claimed.json`'))
+    expect(nextStep).not.toMatch(/auth status/)
   })
 
   it('marks a fresh install as the first account’s before anything is written there', async () => {
@@ -565,19 +688,13 @@ describe('claiming the shared session state for the first account', () => {
 
     // A later login leaves the metadata subjectless again (it ran offline, or
     // the server sent a refused id). Account A's command then cannot confirm
-    // the subject. A command that resolved to the shared root here would
-    // write its box list there; the shared root now has an owner, so the
-    // resolver must fail closed instead. Without the fresh-install marker the
-    // resolver returns the shared root, and the box is written there — where
-    // account B's claim then inherits it.
-    const leakedBox = '55555555-5555-4555-8555-555555555555'
+    // the subject, so it fails closed instead of writing its box list to the
+    // shared root, where account B's claim would inherit it.
     await setToken('token-a')
     const unreachable = { 'state-dir': stateDirectory, 'api-url': origin.replace(/:\d+$/, ':1') }
-    const offline = await resolveAccountStateDirectory(unreachable, stateDirectory, true).then(
-      (directory) => ({ directory }),
-      (error: unknown) => ({ error }),
-    )
-    if ('directory' in offline) await seedLifecycle(offline.directory, leakedBox)
+    await expect(
+      resolveAccountStateDirectory(unreachable, stateDirectory, true),
+    ).rejects.toBeInstanceOf(UnconfirmedAccountError)
 
     // Account B signs in and must not see A's box list.
     subject = 'user-b'
@@ -587,25 +704,84 @@ describe('claiming the shared session state for the first account', () => {
     expect(
       (await new LifecycleStore(accountDirectory('user-b'), projectId).load()).activeSessionId,
     ).toBeNull()
-    expect(offline).toMatchObject({
-      error: {
-        code: 'PROVIDER_UNAVAILABLE',
-        message: expect.stringContaining('Cannot confirm which account is signed in'),
-        retryable: true,
-      },
-    })
   })
 
-  it('keeps the pre-claim fallback for an unknown subject while no marker exists', async () => {
-    // The no-marker fallback exists only for the pre-claim world: the very
-    // first unknown-subject run on a machine no account has resolved on yet
-    // may still use the shared root. A marker is written by the first account
-    // that resolves, so that window closes with the first successful command.
+  it('reports a fresh install’s marker write as a claim instead of a skip', async () => {
+    // The run that writes the marker on a fresh install moves nothing, but it
+    // still claims the folder: with OCBOX_TRACE=1 the account-state line must
+    // say so, or a reader debugging the marker sees `claim: skipped` on the
+    // very run that wrote it. Nothing is written to the shared root.
+    const flags = { 'state-dir': stateDirectory, 'api-url': origin }
     await setToken('token-a')
-    const unreachable = { 'state-dir': stateDirectory, 'api-url': origin.replace(/:\d+$/, ':1') }
-    expect(await resolveAccountStateDirectory(unreachable, stateDirectory, true)).toBe(
+    const outcome = await claimSharedLifecycleState({
       stateDirectory,
+      accountDirectory: accountDirectory('user-a'),
+      owner: accountKey('user-a'),
+    })
+    expect(outcome).toEqual({ kind: 'claimed', reason: 'claim marker written' })
+    expect(
+      JSON.parse(await readFile(join(stateDirectory, 'accounts', 'claimed.json'), 'utf8')),
+    ).toMatchObject({ owner: accountKey('user-a') })
+    expect(await resolveAccountStateDirectory(flags, stateDirectory, true)).toBe(
+      accountDirectory('user-a'),
     )
-    await expect(stat(join(stateDirectory, 'accounts', 'claimed.json'))).rejects.toThrow()
+  })
+
+  it('fails closed when the marker cannot be written and nothing moved', async () => {
+    // A failed marker write with nothing moved used to skip, which left the
+    // folder unowned: the window walk B exploited. One retry covers a transient
+    // refusal; if both attempts fail, the run fails closed like a failed move,
+    // so it never carries on as the owner of a folder the marker does not name.
+    await setToken('token-a')
+    // A directory cannot be replaced by a file, so the atomic marker write
+    // fails deterministically on every platform.
+    await mkdir(join(stateDirectory, 'accounts', 'claimed.json'), { recursive: true })
+    await expect(
+      resolveAccountStateDirectory(
+        { 'state-dir': stateDirectory, 'api-url': origin },
+        stateDirectory,
+        true,
+      ),
+    ).rejects.toMatchObject({
+      code: 'OPERATION_CONFLICT',
+      retryable: true,
+      details: { reasonCode: 'account_state_claim_failed' },
+    })
+    // A later retry with the obstruction gone claims normally, and the shared
+    // root never held any state in either attempt.
+    await rm(join(stateDirectory, 'accounts', 'claimed.json'), { recursive: true, force: true })
+    expect(
+      await resolveAccountStateDirectory(
+        { 'state-dir': stateDirectory, 'api-url': origin },
+        stateDirectory,
+        true,
+      ),
+    ).toBe(accountDirectory('user-a'))
+  })
+
+  it('keeps the moved sessions when only the marker cannot be written', async () => {
+    // The state already moved, so a marker that cannot be written must not
+    // turn this into a shared-root read. The claim reports the marker failure
+    // and the account directory owns the sessions; a later second account
+    // finds nothing left to move.
+    const legacy = '11111111-1111-4111-8111-111111111111'
+    await seedLifecycle(stateDirectory, legacy)
+    await setToken('token-a')
+    await mkdir(join(stateDirectory, 'accounts', 'claimed.json'), { recursive: true })
+    expect(
+      await resolveAccountStateDirectory(
+        { 'state-dir': stateDirectory, 'api-url': origin },
+        stateDirectory,
+        true,
+      ),
+    ).toBe(accountDirectory('user-a'))
+    expect(
+      (await new LifecycleStore(accountDirectory('user-a'), projectIdForPath(workspace)).load())
+        .activeSessionId,
+    ).toBe(legacy)
+    expect(
+      (await new LifecycleStore(stateDirectory, projectIdForPath(workspace)).load())
+        .activeSessionId,
+    ).toBeNull()
   })
 })

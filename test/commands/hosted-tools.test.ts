@@ -61,6 +61,9 @@ async function logIn(): Promise<void> {
     scopes: credential.scopes,
     expiresAt: credential.expiresAt,
     identity: key,
+    // `auth login` records the account subject; without it an offline
+    // resolver fails closed instead of choosing a state directory.
+    subject: 'fixture-subject',
     updatedAt: UtcTimestampSchema.parse(new Date().toISOString()),
   })
 }

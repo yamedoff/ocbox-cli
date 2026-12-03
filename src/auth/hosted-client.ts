@@ -10,7 +10,9 @@ import { AuthenticatedHttpClient } from './authenticated-client.js'
 import {
   DEFAULT_API_RESPONSE_BODY_TIMEOUT_MILLISECONDS,
   DEFAULT_API_TIMEOUT_MILLISECONDS,
+  HOSTED_IDENTITY_PATH,
   type HostedProtocolEndpoints,
+  hostedApiUrl,
 } from './config.js'
 import { AuthBindingError, newRequestId } from './errors.js'
 import { identityFromMe } from './identity.js'
@@ -44,11 +46,17 @@ export interface AuthenticatedTransportOptions {
  */
 export interface LoginSubjectReaderOptions {
   readonly fetch?: FetchPort | undefined
+  /**
+   * Deadline for the identity request until its response headers arrive.
+   * Defaults to the hosted API deadline; body reads have their own budget.
+   */
   readonly timeoutMilliseconds?: number | undefined
   /** Certified API base the just-issued bearer was minted for. */
   readonly apiOrigin: string
   /** Maximum identity response body size; defaults to 16 MiB. */
   readonly maxResponseBytes?: number | undefined
+  /** Total deadline for reading the identity body; defaults to the API body budget. */
+  readonly bodyTimeoutMilliseconds?: number | undefined
 }
 
 /** The login identity read; see `createLoginSubjectReader`. */
@@ -344,6 +352,11 @@ export function createAuthenticatedTransport(
  * credential store, so the read cannot trigger a rotation or disturb the
  * commit that follows. A server user id from `/v1/me` is the only thing kept;
  * an unexpected or unreadable body yields no subject rather than an error.
+ *
+ * `GET /v1/me` is a hosted API data call, not an OAuth protocol exchange, so
+ * it takes the API deadline (10 s until the headers arrive) and the API body
+ * budget (30 s from the headers onward) — not the longer OAuth budget, which
+ * covers only token exchange, refresh and revoke.
  */
 export function createLoginSubjectReader(options: LoginSubjectReaderOptions): LoginSubjectReader {
   const maxResponseBytes = options.maxResponseBytes ?? DEFAULT_HOSTED_RESPONSE_LIMIT_BYTES
@@ -351,6 +364,11 @@ export function createLoginSubjectReader(options: LoginSubjectReaderOptions): Lo
     throw new TypeError('The hosted response limit must be a positive integer')
   }
   const timeoutMilliseconds = options.timeoutMilliseconds ?? DEFAULT_API_TIMEOUT_MILLISECONDS
+  const bodyTimeoutMilliseconds =
+    options.bodyTimeoutMilliseconds ?? DEFAULT_API_RESPONSE_BODY_TIMEOUT_MILLISECONDS
+  if (!Number.isFinite(bodyTimeoutMilliseconds) || bodyTimeoutMilliseconds <= 0) {
+    throw new TypeError('The hosted response body timeout must be a positive number')
+  }
   const client = new AuthenticatedHttpClient({
     apiOrigin: options.apiOrigin,
     fetch: options.fetch ?? defaultFetch,
@@ -359,7 +377,6 @@ export function createLoginSubjectReader(options: LoginSubjectReaderOptions): Lo
     retryDelaysMilliseconds: [],
     timeoutMilliseconds,
   })
-  const base = options.apiOrigin.replace(/\/v1\/?$/, '').replace(/\/$/, '')
   return {
     async readSubject(accessToken: string, signal?: AbortSignal): Promise<string | null> {
       // The startup gate already told the user to update; do not send a
@@ -373,7 +390,7 @@ export function createLoginSubjectReader(options: LoginSubjectReaderOptions): Lo
           },
           method: 'GET',
           ...(signal === undefined ? {} : { signal }),
-          url: new URL(`${base}/v1/me`),
+          url: hostedApiUrl(options.apiOrigin, HOSTED_IDENTITY_PATH),
         },
         accessToken,
       )
@@ -384,7 +401,7 @@ export function createLoginSubjectReader(options: LoginSubjectReaderOptions): Lo
       const response = boundedResponse(result.response, {
         maxBytes: maxResponseBytes,
         ...(signal === undefined ? {} : { signal }),
-        timeoutMilliseconds,
+        timeoutMilliseconds: bodyTimeoutMilliseconds,
       })
       try {
         return identityFromMe((await response.json()) as unknown).subject

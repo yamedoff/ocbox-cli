@@ -42,6 +42,24 @@ export interface AuthStatusView {
 
 export interface AuthLoginView extends AuthStatusView {
   readonly browserOpened: boolean
+  /**
+   * The login committed without the account subject (the identity read failed
+   * or the metadata guards refused it). The next hosted command must then read
+   * `/v1/me` itself, which needs the network.
+   */
+  readonly accountUnconfirmed: boolean
+}
+
+/**
+ * The one-line notice `ocbox auth login` prints on stderr when it committed
+ * without a subject. Human guidance only: structured modes keep stderr for
+ * error envelopes. The login still succeeded; the next hosted command reads
+ * the identity over the network, and an offline one fails closed.
+ */
+export function unconfirmedAccountNotice(view: AuthLoginView): string | null {
+  return view.accountUnconfirmed
+    ? 'The login worked, but the account could not be confirmed, so the next command needs the network.'
+    : null
 }
 
 export interface AuthLogoutView {
@@ -254,7 +272,11 @@ export class AuthSessionService {
           : candidate
       await this.#gated(() => this.#commit(credential, metadata, options.signal), options.signal)
       const status = statusFrom(metadata, credential, now)
-      return { ...status, browserOpened: opened }
+      return {
+        ...status,
+        accountUnconfirmed: metadata.subject === undefined,
+        browserOpened: opened,
+      }
     } finally {
       await listener.close().catch(() => undefined)
     }
