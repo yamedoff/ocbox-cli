@@ -80,6 +80,12 @@ An Operation written before the body was stored has nothing to replay, and keeps
 its fallback. The CLI never finds a lost box by matching specs, and never mints a second key for a
 create it is still trying to find.
 
+A create that keeps losing its answer is not replayed forever: an `IDEMPOTENCY_IN_PROGRESS` answer is
+treated as retryable (the journal entry is still being processed), and after a bounded number of
+unanswered resumes (or a day since the first send) the CLI clears the reserved intent and prints how
+to get a box, naming the hosted Session id when one was seen. A locally raised refusal (the CLI's own
+spec rule, thrown before any send) never counts as the server's answer about a key.
+
 A successful Operation records whether it created a resource, replayed a prior result, or adopted an
 existing provider resource. This package defines the contract only; adapters and persistence arrive
 in later tasks.

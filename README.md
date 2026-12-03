@@ -193,7 +193,10 @@ instead of making a second one. The key and body survive config or flag changes
 between the two commands. If the stored body ever diverges from the one the
 server recorded, the replay is refused with a conflict naming the box you may
 already have (`ocbox use ses_...`), and no new box is made. A box is only ever
-found this way, never by matching specs.
+found this way, never by matching specs. If the box is still starting, `ocbox
+start` says it is pending and the next run resumes the same create. A create
+the service never answers is retried a bounded number of times, then cleared
+with a message naming the box (if one was seen) and how to start fresh.
 
 ### 5. Push the source
 

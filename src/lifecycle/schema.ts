@@ -51,6 +51,17 @@ export const PendingCreateBodySchema = z.strictObject({
   body: HostedCreateBodySchema,
   /** Counted before each send; more than one means the current send is a replay. */
   sends: z.number().int().positive().safe(),
+  /**
+   * How many attempts ended without a definite answer (a lost answer or a
+   * 5xx). A create that can never be answered stops being resumable after a
+   * bounded count instead of being replayed forever. Absent on records
+   * written before this ceiling existed, which start counting at zero.
+   */
+  resumes: z.number().int().nonnegative().safe().optional(),
+  /** When the first send was attempted, so a stale intent can expire by age. */
+  firstSentAt: z.string().min(1).optional(),
+  /** A hosted Session id an earlier attempt saw, so a later message can name it. */
+  hostedSessionId: z.string().min(1).optional(),
 })
 export type PendingCreateBody = z.infer<typeof PendingCreateBodySchema>
 
