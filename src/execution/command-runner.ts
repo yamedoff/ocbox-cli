@@ -13,6 +13,7 @@ import {
   exitCodeForExecution,
 } from './exit-policy.js'
 import {
+  AcceptedExecutionAnnouncement,
   createExecutionEventSink,
   type ExecutionWritable,
   writeExecutionCompletion,
@@ -169,13 +170,16 @@ export async function runExecutionCommandResult(
   /**
    * The provider clears its local-to-hosted execution mapping as soon as the
    * event collection finishes, so the hosted ID is read once immediately after
-   * `start` returns. The started event waits for that read before it is printed.
+   * `start` returns. Human mode announces it then, at acceptance: the `started`
+   * event can arrive a whole launch later, and a launch that fails or is
+   * interrupted before it starts never produces the event at all.
    */
   let acceptedExecutionId: string | undefined
   let releaseAcceptedId!: () => void
   const acceptedIdReady = new Promise<void>((resolve) => {
     releaseAcceptedId = resolve
   })
+  const announcement = new AcceptedExecutionAnnouncement()
   /**
    * Once a terminal envelope has been handed to the caller, streaming is closed:
    * later event emissions must stop. The gate is what keeps a stuck or
@@ -244,6 +248,10 @@ export async function runExecutionCommandResult(
         arguments_,
         gatedSink(
           createExecutionEventSink(mode, io.stdout, io.stderr, {
+            accepted: announcement,
+            // Every surface of one run names the same execution: the stream's
+            // CLI-local ID is replaced by the hosted ID acceptance resolved.
+            executionId: () => acceptedExecutionId,
             onExecutionId: (id) => {
               executionId = id
             },
@@ -269,6 +277,8 @@ export async function runExecutionCommandResult(
         acceptedExecutionId = undefined
       }
       releaseAcceptedId()
+      const acceptedId = acceptedExecutionId ?? executionId
+      if (acceptedId !== undefined) executionId = acceptedId
     } catch (error) {
       releaseAcceptedId()
       const completion = beforeStartFailure(error)
@@ -283,6 +293,23 @@ export async function runExecutionCommandResult(
     liveRun = run
     // Replay interrupts that arrived while the start request was in flight.
     for (let index = 0; index < Math.min(pendingInterrupts, 2); index += 1) onInterrupt()
+    // Acceptance, not the launch: human mode writes its one
+    // `execution <id> accepted` line now, after the live run exists and the
+    // held interrupts are replayed. The announcement is deliberately outside
+    // the before-start `try`: the start has returned, so a throwing stderr
+    // write is never a run that did not begin. Reporting it as `started: false`
+    // would lie to a hook and leave the already-running remote command
+    // uncancelled; instead the failed write cancels that live run, because
+    // human mode can never show its output, and the run still reports
+    // `started: true`. The sink carries the same guard, so an event that
+    // announced the line first is not repeated.
+    if (executionId !== undefined && mode === 'human') {
+      try {
+        await announcement.announce(io.stderr, executionId)
+      } catch {
+        onInterrupt()
+      }
+    }
     const settled = await Promise.race([run.completion, repeatedInterrupt])
     const detail =
       settled.outcome.kind === 'infrastructure_error'

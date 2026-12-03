@@ -247,6 +247,12 @@ async function hostedLifecycle() {
   let sessionId
   let refreshes = 0
   let longExecution = false
+  // The hosted start answers at acceptance: the reply is the running shape
+  // and the launch's `started` event follows only once the box adopts the
+  // command, so before that the execution reads `pending` and the events
+  // route is present but empty. `adoptingExecution` models exactly that gap.
+  let adoptingExecution = false
+  let adoptPolls = 0
   let executionCancelled = false
   let executionSessionId
   let executionSandboxId
@@ -345,7 +351,27 @@ async function hostedLifecycle() {
       executionCancelled = true
       return send({ id: 'cancel_operation' }, 202)
     }
-    if (path === '/v1/executions/hosted_execution')
+    if (path === '/v1/executions/hosted_execution') {
+      // The acceptance gap: the start has answered, the box has not adopted
+      // the command yet. Two reads say pending, then it runs and ends.
+      if (adoptingExecution && adoptPolls > 0) {
+        adoptPolls -= 1
+        return send({
+          id: 'hosted_execution',
+          createdAt: now,
+          updatedAt: now,
+          sessionId: executionSessionId,
+          sandboxId: executionSandboxId,
+          state: 'pending',
+          command: 'echo mock',
+          exitCode: null,
+          failureKind: null,
+          failure: null,
+          truncated: false,
+          outputBytes: 0,
+          outputLimitBytes: 1024,
+        })
+      }
       return send({
         id: 'hosted_execution',
         createdAt: now,
@@ -361,7 +387,12 @@ async function hostedLifecycle() {
         outputBytes: 0,
         outputLimitBytes: 1024,
       })
-    if (path === '/v1/executions/hosted_execution/events' && longExecution && !executionCancelled)
+    }
+    if (
+      path === '/v1/executions/hosted_execution/events' &&
+      (longExecution || adoptingExecution) &&
+      !executionCancelled
+    )
       return send({ data: [], nextCursor: null })
     if (path === '/v1/executions/hosted_execution/events')
       return send({
@@ -529,6 +560,32 @@ async function hostedLifecycle() {
     const executed = await success(['exec', '--json', '--', 'echo', 'mock'])
     assert.equal(executed.result.exitCode, 0)
 
+    // The start answers at acceptance while the box is still adopting the
+    // command, so the execution reads `pending` and its events route is
+    // present but empty. `exec` must keep waiting through that gap and reach
+    // the terminal result, naming the hosted execution on every surface.
+    adoptingExecution = true
+    adoptPolls = 1
+    const pendingPolls = calls.length
+    const adopted = await run(['exec', '--jsonl', '--', 'echo', 'mock'])
+    assert.equal(adopted.code, 0, adopted.stderr)
+    const adoptedEvents = adopted.stdout
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line))
+    assert.equal(adoptedEvents.at(-1).outcome, 'remote_result')
+    for (const event of adoptedEvents) {
+      if (event.kind === 'event') assert.equal(event.executionId, 'hosted_execution')
+    }
+    assert.equal(
+      calls
+        .slice(pendingPolls)
+        .some(([method, path]) => method === 'GET' && path === '/v1/executions/hosted_execution'),
+      true,
+      'the pending gap must be read through the execution route',
+    )
+    adoptingExecution = false
+
     assert.equal((await failure(['cancel', '--json'])).data.code, 'INVALID_STATE')
     longExecution = true
     const firstExecutionCall = calls.length
@@ -553,7 +610,11 @@ async function hostedLifecycle() {
       .map((line) => JSON.parse(line))
     const startedEvent = events.find((event) => event.event === 'started')
     assert.equal(events.at(-1).outcome, 'cancelled')
-    assert.equal(cancelled.data.executionId, startedEvent.executionId)
+    // Every JSONL event names the hosted execution the read commands accept,
+    // not the stream's CLI-local ID; the line and the --json envelope name the
+    // same one. `cancel --sandbox` answers with the CLI-local ID it was given.
+    assert.equal(startedEvent.executionId, 'hosted_execution')
+    assert.equal(events.at(-1).executionId, 'hosted_execution')
     const cancelCalls = calls.filter(([, path]) => path.endsWith('/hosted_execution/cancel')).length
     assert.equal((await success(['cancel', 'hosted_execution', '--json'])).data.state, 'cancelled')
     assert.equal(
