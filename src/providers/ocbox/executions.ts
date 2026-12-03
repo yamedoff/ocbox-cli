@@ -96,14 +96,17 @@ export interface PollExecutionOptions {
   readonly pollMaxMilliseconds?: number | undefined
   /**
    * Event pages between execution-resource reads, counted whether or not a
-   * page carried output. Every way the server ends a run writes a terminal
-   * event in the same store write as the state, and a page that carries that
-   * event ends the wait at once, so the probe only covers a journal that is
-   * present but empty: a pruned journal 404s the events route and fails
-   * immediately, while an empty one never shows the terminal event and needs
-   * the state read to be seen. Counting pages rather than empty pages keeps a
-   * chatty command probing once per fixed number of pages instead of once per
-   * page, and bounds how long a lost terminal event can wait.
+   * page carried output and whether or not a continuation cursor remains.
+   * Every way the server ends a run writes a terminal event in the same store
+   * write as the state, and a page that carries that event ends the wait at
+   * once, so the probe only covers a journal that is present but empty: a
+   * pruned journal 404s the events route and fails immediately, while an
+   * empty one never shows the terminal event and needs the state read to be
+   * seen. Counting pages rather than empty pages keeps a chatty command
+   * probing once per fixed number of pages instead of once per page, and
+   * probing while a cursor remains bounds how long a lost terminal event can
+   * wait behind a backlog; either way it is one read per `stateProbeEvery`
+   * pages, never one per page.
    */
   readonly stateProbeEveryEventPages?: number | undefined
   readonly signal?: AbortSignal | undefined
@@ -545,38 +548,45 @@ export async function collectExecutionEvents(
     }
     const { sawTerminal } = ingestPage(page)
     if (sawTerminal) return await finish(sawCancelled)
-    if (page.nextCursor === null) {
-      // The server commits a command's end and its terminal event in one
-      // write, so output written after this page was read is already visible
-      // on the next page: an empty page is not proof that the run continues.
-      // The execution read is the one answer that separates the two, but it
-      // costs a request on every poll; it is asked once every
-      // `stateProbeEvery` event pages, output or not, which detects an ending
-      // whose event page never carried its terminal event (a journal that is
-      // present but empty) without charging every poll. A pruned journal 404s
-      // the events route and fails at once, so it never reaches this probe.
-      if (pagesSinceStateRead >= stateProbeEvery) {
-        pagesSinceStateRead = 0
-        const current = await readExecution()
-        if (
-          isTerminalExecutionState(
-            current.state as 'completed' | 'cancelled' | 'failed' | 'pending' | 'running',
-          )
-        ) {
-          // Output the terminal write already holds is drained before the
-          // result, or a fast command whose output landed between the page and
-          // the state read prints nothing.
-          await drainRemainingEvents()
-          return await finish(sawCancelled || current.state === 'cancelled')
-        }
-        if (deadline.exceeded()) {
-          throw new OcboxError({
-            code: 'OPERATION_TIMEOUT',
-            message: 'The hosted execution did not complete in time',
-            requestId: toRequestId(current.requestId),
-          })
-        }
+    // The server commits a command's end and its terminal event in one
+    // write, so output written after this page was read is already visible
+    // on the next page: an empty page is not proof that the run continues.
+    // The execution read is the one answer that separates the two, but it
+    // costs a request on every poll; it is asked once every `stateProbeEvery`
+    // event pages, output or not, which detects an ending whose event page
+    // never carried its terminal event (a journal that is present but empty)
+    // without charging every poll. The probe runs whether or not a
+    // continuation cursor remains: a backlog of stored events pages through
+    // cursors, and probing only on the last page would stretch the gap to the
+    // whole backlog instead of the fixed page count. It costs one state read
+    // per `stateProbeEvery` pages while a backlog drains, not one per page. A
+    // pruned journal 404s the events route and fails at once, so it never
+    // reaches this probe.
+    if (pagesSinceStateRead >= stateProbeEvery) {
+      const current = await readExecution()
+      // Reset only after the read succeeded; a read that failed must not
+      // restart the clock without an answer.
+      pagesSinceStateRead = 0
+      if (
+        isTerminalExecutionState(
+          current.state as 'completed' | 'cancelled' | 'failed' | 'pending' | 'running',
+        )
+      ) {
+        // Output the terminal write already holds is drained before the
+        // result, or a fast command whose output landed between the page and
+        // the state read prints nothing.
+        await drainRemainingEvents()
+        return await finish(sawCancelled || current.state === 'cancelled')
       }
+      if (deadline.exceeded()) {
+        throw new OcboxError({
+          code: 'OPERATION_TIMEOUT',
+          message: 'The hosted execution did not complete in time',
+          requestId: toRequestId(current.requestId),
+        })
+      }
+    }
+    if (page.nextCursor === null) {
       const wait = nextExecutionPollMilliseconds(pollWaitMs, pollBaseMs, pollMaxMs)
       pollWaitMs = wait
       // The deadline is checked at the top of every turn, and this wait never
