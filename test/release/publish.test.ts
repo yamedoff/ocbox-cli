@@ -126,8 +126,8 @@ describe('release workflow', () => {
       /workflow_run:\s*\n\s+workflows:\s*\[\s*["']Release staging smoke["']\s*\]/,
     )
     expect(workflow).toMatch(/types:\s*\[\s*completed\s*\]/)
-    expect(workflow).toMatch(/if:\s*github\.event\.workflow_run\.conclusion\s*==\s*'success'/)
-    expect(workflow).toMatch(/ref:\s*\$\{\{\s*github\.event\.workflow_run\.head_sha\s*\}\}/)
+    expect(workflow).toMatch(/github\.event\.workflow_run\.conclusion\s*==\s*'success'/)
+    expect(workflow).toMatch(/ref:\s*\$\{\{[^}]*github\.event\.workflow_run\.head_sha\s*\}\}/)
     // A direct tag trigger would race the smoke workflow instead of gating on it.
     expect(workflow).not.toMatch(/^\s*push:/m)
     expect(workflow).toContain('contents: write')
@@ -140,6 +140,24 @@ describe('release workflow', () => {
     for (const action of uses) {
       expect(action, `${action} must be pinned to a 40-hex commit SHA`).toMatch(/@[0-9a-f]{40}$/)
     }
+  })
+})
+
+describe('release workflow: publish started by hand', () => {
+  it('needs an existing tag and a link to the passing live release check', () => {
+    const dispatch = workflow.slice(
+      workflow.indexOf('workflow_dispatch:'),
+      workflow.indexOf('permissions:'),
+    )
+    expect(dispatch).toContain('inputs:')
+    expect(dispatch).toMatch(/tag:[\s\S]*?required: true/)
+    expect(dispatch).toMatch(/release_check:[\s\S]*?required: true/)
+    expect(workflow).toContain("github.event_name == 'workflow_dispatch'")
+    expect(workflow).toContain("format('refs/tags/{0}', inputs.tag)")
+    const resolve = stepText(workflow, 'Resolve the release tag')
+    expect(resolve).toContain('does not exist')
+    expect(resolve).toContain('https://github.com/*/actions/runs/*')
+    expect(resolve).toContain('GITHUB_STEP_SUMMARY')
   })
 })
 
