@@ -2,9 +2,10 @@ import { Flags } from '@oclif/core'
 import { join } from 'node:path'
 import { newRequestId } from '../auth/errors.js'
 import { OcboxCommand, runtimeFlags } from '../cli/base-command.js'
+import { createOutputWriter } from '../cli/runtime.js'
 import type { RuntimeFlags } from '../cli/runtime.js'
 import { OcboxError } from '../errors/index.js'
-import { OUTPUT_SCHEMA_VERSION } from '../output/writer.js'
+import { flushStdoutBestEffort } from '../output/flush.js'
 import {
   currentPackageRoot,
   deliverDeferredSignal,
@@ -79,20 +80,26 @@ export function updateFailure(error: unknown): unknown {
 
 /**
  * The package directories a replaceable install can occupy: the running copy
- * (when it resolves) and every global prefix the update accepts — the install
- * script's own prefix and whatever `npm prefix -g` reports, the same list
- * `runUpdate` holds a swap to. The running copy is included because a killed
- * swap leaves the target missing, so it may not resolve at all; the prefixes
- * cover an npm-global install the running copy cannot be resolved from.
+ * (when it resolves) and the global prefixes a swap would accept — the
+ * install script's own prefix and, when `includeNpmPrefix` is set, whatever
+ * `npm prefix -g` reports (it spawns npm, so callers that do not need it skip
+ * the process). The running copy is included because a killed swap leaves the
+ * target missing, so it may not resolve at all; the prefixes cover an
+ * npm-global install the running copy cannot be resolved from.
  */
-async function installTargets(environment: NodeJS.ProcessEnv): Promise<string[]> {
+async function installTargets(
+  environment: NodeJS.ProcessEnv,
+  options: { readonly includeNpmPrefix: boolean } = { includeNpmPrefix: true },
+): Promise<string[]> {
   const targets: string[] = []
   try {
     targets.push(currentPackageRoot())
   } catch {
     /* The package is gone (an interrupted swap) or not a package install. */
   }
-  for (const prefix of await globalPackagePrefixes(environment)) {
+  for (const prefix of await globalPackagePrefixes(environment, {
+    includeNpmPrefix: options.includeNpmPrefix,
+  })) {
     targets.push(join(prefix, 'lib', 'node_modules', 'opencloudbox'))
     targets.push(join(prefix, 'node_modules', 'opencloudbox'))
   }
@@ -117,9 +124,12 @@ export interface RestoreInfo {
  * same facts `--json` carries in its one envelope's `restore` field and
  * `--jsonl` as its own `update.backup` event line.
  */
-async function reportLoneBackup(flags: RuntimeFlags): Promise<RestoreInfo[]> {
+async function reportLoneBackup(
+  flags: RuntimeFlags,
+  options: { readonly includeNpmPrefix: boolean } = { includeNpmPrefix: true },
+): Promise<RestoreInfo[]> {
   const found: RestoreInfo[] = []
-  for (const target of await installTargets(process.env)) {
+  for (const target of await installTargets(process.env, options)) {
     let backups: string[]
     try {
       backups = await loneBackups(target)
@@ -148,17 +158,18 @@ async function reportLoneBackup(flags: RuntimeFlags): Promise<RestoreInfo[]> {
 /**
  * One `update.backup` event line for `--jsonl`, the mode whose contract is one
  * compact envelope per line. `--json` never writes this: it carries the same
- * four fields inside its single result or error envelope instead.
+ * four fields inside its single result or error envelope instead. The event
+ * goes through the writer (not a hand-built `JSON.stringify`) so its key order
+ * is the sorted one every other envelope gets; the fields themselves are
+ * verbatim like the `--json` restore field — the redactor would turn the host
+ * path into `[LOCAL_PATH]`.
  */
-function writeBackupEvent(restore: RestoreInfo): void {
-  const envelope = {
-    schemaVersion: OUTPUT_SCHEMA_VERSION,
-    kind: 'event',
-    name: 'update.backup',
-    timestamp: new Date().toISOString(),
-    data: backupData(restore),
-  }
-  process.stdout.write(`${JSON.stringify(envelope)}\n`)
+function writeBackupEvent(flags: RuntimeFlags, restore: RestoreInfo): void {
+  createOutputWriter(flags, { stdout: process.stdout, stderr: process.stderr }).event(
+    'update.backup',
+    {},
+    { verbatimData: backupData(restore) },
+  )
 }
 
 /** The restore facts one envelope field carries, `--json` and `--jsonl` alike. */
@@ -232,10 +243,13 @@ export default class Update extends OcboxCommand {
     let failedRestore: RestoreInfo | undefined
     // An earlier run killed mid-swap can leave a backup with no package
     // directory beside it; only that backup holds the old install. Name it and
-    // the restore command before anything else touches the install.
-    const interrupted = await reportLoneBackup(flags)
+    // the restore command before anything else touches the install. `--check`
+    // never swaps anything, so it skips the `npm prefix -g` spawn the wider
+    // scan needs and looks beside the running copy and the install script's
+    // prefix only.
+    const interrupted = await reportLoneBackup(flags, { includeNpmPrefix: !check })
     if (jsonl) {
-      for (const found of interrupted) writeBackupEvent(found)
+      for (const found of interrupted) writeBackupEvent(flags, found)
     }
     /** The restore instructions this run's structured output carries. */
     const restores = (): RestoreInfo[] =>
@@ -257,7 +271,7 @@ export default class Update extends OcboxCommand {
               restoreCommand: restoreCommand(error.backupPath, error.targetPath),
               reason: 'failed',
             }
-            if (jsonl) writeBackupEvent(failedRestore)
+            if (jsonl) writeBackupEvent(flags, failedRestore)
           }
           throw updateFailure(error)
         }
@@ -285,8 +299,10 @@ export default class Update extends OcboxCommand {
     }
     // A SIGINT/SIGTERM that arrived while the package was being swapped is
     // still pending. Everything this run owed the user — the result line and
-    // the temporary-prefix cleanup — has now been written, so hand the signal
-    // back and let the process stop the way the user asked.
+    // the temporary-prefix cleanup — has now been written. On a pipe the line
+    // can still be queued in this process, so flush stdout before the signal
+    // ends it: otherwise the one line this command exists to print is lost.
+    await flushStdoutBestEffort()
     deliverDeferredSignal()
   }
 }

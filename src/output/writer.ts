@@ -35,9 +35,32 @@ export interface WriteOutputOptions {
    * values the command built itself and deliberately keeps verbatim — `ocbox
    * update` uses it for restore instructions that name host paths; everything
    * else still passes the redaction pass. The envelope this call returns is
-   * the redacted one without these fields.
+   * the redacted one without these fields. A key that names a reserved
+   * envelope field (`code`, `requestId`, `message`, `retryable`) is rejected:
+   * verbatim data must not rewrite the typed error fields other consumers
+   * read.
    */
   readonly verbatimData?: Readonly<Record<string, unknown>> | undefined
+}
+
+/**
+ * Fields of an error envelope's `data` that belong to the typed error. A
+ * verbatim merge is refused for them so a command's extra data can never
+ * rewrite the error another consumer parses.
+ */
+const RESERVED_VERBATIM_FIELDS: ReadonlySet<string> = new Set([
+  'code',
+  'message',
+  'requestId',
+  'retryable',
+])
+
+function refuseReservedVerbatimFields(verbatimData: Readonly<Record<string, unknown>>): void {
+  const reserved = Object.keys(verbatimData).filter((key) => RESERVED_VERBATIM_FIELDS.has(key))
+  if (reserved.length === 0) return
+  throw new TypeError(
+    `verbatimData cannot overwrite the reserved envelope field(s): ${reserved.join(', ')}`,
+  )
 }
 
 function sortedJson(value: JsonValue): JsonValue {
@@ -102,7 +125,7 @@ export class OutputWriter {
     if (this.#mode === 'human') {
       this.#stdout.write(`${safeHumanMessage(options.humanMessage, envelope.data)}\n`)
     } else {
-      this.#stdout.write(this.#serialize(envelope))
+      this.#stdout.write(this.#serialize(envelope, options.verbatimData))
     }
     return envelope
   }
@@ -170,6 +193,7 @@ export class OutputWriter {
   }
 
   #serialize(envelope: OutputEnvelope, verbatimData?: Readonly<Record<string, unknown>>): string {
+    if (verbatimData !== undefined) refuseReservedVerbatimFields(verbatimData)
     const redacted = redactForOutput(envelope)
     if (
       verbatimData === undefined ||

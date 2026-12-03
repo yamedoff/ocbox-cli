@@ -1,5 +1,7 @@
+import { PassThrough } from 'node:stream'
 import { describe, expect, it } from 'vitest'
 import { OcboxError } from '../../src/errors/index.js'
+import { flushStream } from '../../src/output/flush.js'
 import { OutputWriter } from '../../src/output/index.js'
 import {
   REDACTED_VALUE,
@@ -176,6 +178,122 @@ describe('OutputWriter', () => {
     writer.error(new Error('safe failure'))
     expect(stderr.value).toBe('working\nsafe failure\n')
     expect(stderr.value).not.toContain('\u001B[')
+  })
+
+  it('merges verbatimData into the envelope after redaction, keeping host paths literal', () => {
+    const stdout = new MemoryStream(false)
+    const writer = new OutputWriter({
+      mode: 'json',
+      stdout,
+      stderr: new MemoryStream(false),
+      now: FIXED_NOW,
+    })
+
+    const returned = writer.result(
+      'update.checked',
+      { currentVersion: '0.1.0' },
+      {
+        verbatimData: {
+          backupPath: '/home/ada/.ocbox/lib/node_modules/opencloudbox.ocbox-old-42',
+          restoreCommand: "mv '/home/ada/x' '/home/ada/y'",
+        },
+      },
+    )
+
+    const parsed = JSON.parse(stdout.value) as Record<string, unknown>
+    const data = parsed['data'] as Record<string, unknown>
+    // The caller's fields win verbatim, host paths and all; the redacted
+    // envelope the method returns does not carry them.
+    expect(data['backupPath']).toBe('/home/ada/.ocbox/lib/node_modules/opencloudbox.ocbox-old-42')
+    expect(data['restoreCommand']).toBe("mv '/home/ada/x' '/home/ada/y'")
+    expect(data['currentVersion']).toBe('0.1.0')
+    const returnedData = returned.data as Record<string, unknown>
+    expect(returnedData['backupPath']).toBeUndefined()
+    // Everything else still takes the redaction pass.
+    expect(JSON.stringify((returned as { data: unknown }).data)).not.toContain('/home/ada')
+  })
+
+  it('merges verbatimData into events too, for --jsonl', () => {
+    const stdout = new MemoryStream(false)
+    const writer = new OutputWriter({
+      mode: 'jsonl',
+      stdout,
+      stderr: new MemoryStream(false),
+      now: FIXED_NOW,
+    })
+    writer.event(
+      'update.backup',
+      {},
+      {
+        verbatimData: { backupPath: '/home/ada/opencloudbox.ocbox-old-42' },
+      },
+    )
+    const parsed = JSON.parse(stdout.value) as Record<string, unknown>
+    expect(parsed['name']).toBe('update.backup')
+    expect(parsed['kind']).toBe('event')
+    expect((parsed['data'] as Record<string, unknown>)['backupPath']).toBe(
+      '/home/ada/opencloudbox.ocbox-old-42',
+    )
+  })
+
+  it.each(['code', 'requestId', 'message', 'retryable'])(
+    'refuses verbatimData that would overwrite the typed error field %s',
+    (field) => {
+      const stdout = new MemoryStream(false)
+      const stderr = new MemoryStream(false)
+      const writer = new OutputWriter({
+        mode: 'json',
+        stdout,
+        stderr,
+        now: FIXED_NOW,
+      })
+      const error = new OcboxError({
+        code: 'PROJECT_NOT_FOUND',
+        message: 'Resource was not found',
+        requestId: '11111111-1111-4111-8111-111111111111' as never,
+      })
+      expect(() => writer.error(error, 'error', { verbatimData: { [field]: 'replaced' } })).toThrow(
+        new TypeError(`verbatimData cannot overwrite the reserved envelope field(s): ${field}`),
+      )
+      // Nothing reached either stream: the refusal happens before the write.
+      expect(stdout.value).toBe('')
+      expect(stderr.value).toBe('')
+    },
+  )
+
+  it('flushes queued bytes before resolving, so a pipe reader gets them', async () => {
+    // A PassThrough with a one-byte high-water mark reports backpressure for
+    // any real chunk: with nobody reading, the data waits inside the stream
+    // exactly the way a pipe's queue does. The flush must not resolve until
+    // that data is handed on.
+    const pipe = new PassThrough({ highWaterMark: 1 })
+    const written = pipe.write('result line\n')
+    expect(written).toBe(false)
+    let flushed = false
+    const pending = flushStream(pipe).then(() => {
+      flushed = true
+    })
+    // Give the flush a turn to run: it must still be waiting on the queue.
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(flushed).toBe(false)
+    const chunks: string[] = []
+    for (let chunk = pipe.read(); chunk !== null; chunk = pipe.read()) chunks.push(String(chunk))
+    await pending
+    expect(flushed).toBe(true)
+    expect(chunks.join('')).toBe('result line\n')
+  })
+
+  it('resolves at once when the stream has nothing queued', async () => {
+    // A TTY or a file writes synchronously and reports an empty queue; a
+    // flush there must not wait for a write callback the stream may never
+    // call (a test double with only a `write` gets no such callback).
+    const stream = {
+      writableLength: 0,
+      write(chunk: string, _callback: (error?: Error | null) => void): boolean {
+        throw new Error(`unexpected write ${JSON.stringify(chunk)}`)
+      },
+    }
+    await expect(flushStream(stream)).resolves.toBeUndefined()
   })
 
   it('uses the same no-secret/no-local-path policy for telemetry', () => {
