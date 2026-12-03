@@ -2,7 +2,9 @@ import { lstat, readFile } from 'node:fs/promises'
 import { join, relative, sep } from 'node:path'
 import { newRequestId } from '../auth/errors.js'
 import { OcboxError } from '../errors/index.js'
-import { ManifestPathError, normalizeManifestPath } from './path-policy.js'
+import type { ExclusionReason } from './exclusions.js'
+import { type LoadedIgnoreRules, sourceExclusionForPath } from './ignore-rules.js'
+import { ManifestPathError, type ManifestPath, normalizeManifestPath } from './path-policy.js'
 
 /** The wire cap `source_push_files` enforces on one request (the MCP tool's own). */
 export const PUSH_FILES_MAX_FILES = 200
@@ -29,12 +31,45 @@ function invalid(message: string): OcboxError {
 }
 
 /**
+ * The exclusion reason a listed path carries, in the words the sync engine
+ * uses: the built-in exclusions (secrets, key material, VCS metadata, dependency
+ * and build caches, credential stores) and the user rules from `.gitignore`,
+ * `.opencloudboxignore` and the CLI patterns. The same rules the normal push
+ * applies to the workspace tree apply here, so a one-call push can never carry
+ * a file the workspace push would leave behind.
+ */
+function exclusionReasonLabel(reason: ExclusionReason): string {
+  switch (reason) {
+    case 'build-cache':
+      return 'build output'
+    case 'dependency-cache':
+      return 'dependency cache'
+    case 'git-metadata':
+      return 'git metadata'
+    case 'key-material':
+      return 'key material'
+    case 'os-or-browser-store':
+      return 'OS or browser store'
+    case 'provider-credential-store':
+      return 'credential store'
+    case 'secret-environment':
+      return 'environment secret'
+    case 'user-rule':
+      return 'ignore rule'
+  }
+}
+
+/**
  * Reads one local path given on the command line into the wire's file list.
  * The path must be a regular file under `root`; its source-relative path is
  * validated with the same path policy the sync engine uses, so the server
  * never receives a path the CLI itself would refuse.
  */
-async function fileFromPath(root: string, path: string): Promise<PushFile> {
+async function fileFromPath(
+  root: string,
+  path: string,
+  rules: LoadedIgnoreRules | undefined,
+): Promise<PushFile> {
   const absolute = join(root, path)
   let stats: Awaited<ReturnType<typeof lstat>>
   try {
@@ -48,7 +83,7 @@ async function fileFromPath(root: string, path: string): Promise<PushFile> {
   // A symlink is refused rather than followed: the wire carries regular bytes.
   if (!stats.isFile()) throw invalid(`Source push accepts regular files only: ${path}`)
   const relativePath = relative(root, absolute).split(sep).join('/')
-  let safePath: string
+  let safePath: ManifestPath
   try {
     safePath = normalizeManifestPath(relativePath)
   } catch (error) {
@@ -56,6 +91,27 @@ async function fileFromPath(root: string, path: string): Promise<PushFile> {
       throw invalid(`Source push refuses an unsafe path (${error.code}): ${path}`)
     }
     throw invalid('A source file path is invalid')
+  }
+  // The workspace push leaves this file behind, so the one-call push must not
+  // carry it either. The refusal names the rule, so the user knows why, and
+  // the next step, so they know what to run instead. There is no override:
+  // an exclusion that a flag could switch off would not protect anything.
+  // The folder is the raw on-disk path, because it locates the `.gitignore`
+  // files that apply; the path itself is the normalized one the rules match.
+  const rawFolder = relativePath.includes('/')
+    ? relativePath.slice(0, relativePath.lastIndexOf('/'))
+    : ''
+  const reason = await sourceExclusionForPath(rules, rawFolder, safePath, false)
+  if (reason !== null) {
+    throw new OcboxError({
+      code: 'CONFIG_INVALID',
+      message: `Source push refuses ${safePath}: it is excluded as ${exclusionReasonLabel(reason)}`,
+      requestId: newRequestId(),
+      details: {
+        exclusionReason: reason,
+        nextStep: 'ocbox sync push to send the workspace without the excluded material',
+      },
+    })
   }
   const bytes = await readFile(absolute)
   return {
@@ -68,11 +124,14 @@ async function fileFromPath(root: string, path: string): Promise<PushFile> {
 /**
  * Builds the `source_push_files` body from local paths. Every path is read
  * once; the same caps the tool enforces (200 files, 2 MiB decoded) are checked
- * here, before the request, so an oversized push fails locally.
+ * here, before the request, so an oversized push fails locally. The exclusion
+ * rules of the workspace push apply to the listed paths as well, so a file the
+ * normal push would leave behind is refused before anything is sent.
  */
 export async function collectPushFiles(
   root: string,
   paths: readonly string[],
+  rules?: LoadedIgnoreRules | undefined,
 ): Promise<LocalPushFiles> {
   if (paths.length === 0) throw invalid('Source push needs at least one file path')
   if (paths.length > PUSH_FILES_MAX_FILES) {
@@ -82,7 +141,7 @@ export async function collectPushFiles(
   const seen = new Set<string>()
   let decodedBytes = 0
   for (const path of paths) {
-    const file = await fileFromPath(root, path)
+    const file = await fileFromPath(root, path, rules)
     if (seen.has(file.path)) throw invalid(`Source push lists the same path twice: ${file.path}`)
     seen.add(file.path)
     decodedBytes += Buffer.byteLength(file.content, 'base64')

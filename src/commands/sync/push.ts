@@ -8,8 +8,10 @@ import { pushSourceFiles, sourcePushLine } from '../../hosted/source-push.js'
 import { createMetadataClient } from '../../metadata/client.js'
 import { mutationFlags } from '../../metadata/command.js'
 import {
+  confirmPushFilesReplacesTree,
   confirmSyncDeletion,
   isInteractiveForFlags,
+  loadPushFileRules,
   resolveSyncContext,
   syncCliRules,
 } from '../../sync/command.js'
@@ -44,12 +46,13 @@ export default class SyncPush extends OcboxCommand {
     delete: Flags.boolean({ description: 'Approve deleting target entries' }),
     yes: Flags.boolean({
       char: 'y',
-      description: 'Acknowledge destructive deletions noninteractively',
+      description:
+        'Acknowledge destructive deletions noninteractively; with --files, acknowledge that the listed files replace the box tree',
     }),
     files: Flags.string({
       multiple: true,
       description:
-        'Hosted one-call push: a local file path (repeatable, at most 200 files and 2 MiB decoded). Each path is sent as is; the server applies the listed tree, so files an earlier push wrote and this list leaves out are removed',
+        'Hosted one-call push: a local file path (repeatable, at most 200 files and 2 MiB decoded). The same exclusions as the workspace push apply, so an excluded file is refused. The server applies the listed tree, so files an earlier push wrote and this list leaves out are removed; --yes acknowledges that',
     }),
     ...mutationFlags,
   }
@@ -97,7 +100,6 @@ export default class SyncPush extends OcboxCommand {
     try {
       const unsupported = [
         flags.delete === true ? '--delete' : undefined,
-        flags.yes === true ? '--yes' : undefined,
         (flags.exclude?.length ?? 0) > 0 ? '--exclude' : undefined,
         (flags.include?.length ?? 0) > 0 ? '--include' : undefined,
       ].filter((name): name is string => name !== undefined)
@@ -109,18 +111,29 @@ export default class SyncPush extends OcboxCommand {
             requestId: newRequestId(),
           })
         }
-        const files = await collectPushFiles(flags['local-dir'] ?? process.cwd(), flags.files ?? [])
+        const root = flags['local-dir'] ?? process.cwd()
+        // The same exclusions the workspace push applies, so a listed file the
+        // normal push would leave behind is refused before anything is sent.
+        const rules = await loadPushFileRules(root)
+        const files = await collectPushFiles(root, flags.files ?? [], rules)
+        // The server applies the listed tree as the whole project tree, so a
+        // file an earlier push wrote and this list omits is removed from the
+        // box. That is a deletion, and it is confirmed like one.
+        await confirmPushFilesReplacesTree(flags, files.files.length)
         const sessionId = await resolveHostedSessionRef(flags, flags.session, interrupt.signal)
+        const key = idempotencyKey(flags['idempotency-key'])
         const { result } = await pushSourceFiles(
           createMetadataClient(flags),
           {
             sessionId,
             files: files.files,
-            idempotencyKey: idempotencyKey(flags['idempotency-key']),
+            idempotencyKey: key,
           },
           interrupt.signal,
         )
-        return result
+        // The key is what makes a `pending` push repeatable, so it is part of
+        // the answer: the user needs it to repeat the very same request.
+        return { ...result, idempotencyKey: key }
       })
     } finally {
       interrupt.dispose()

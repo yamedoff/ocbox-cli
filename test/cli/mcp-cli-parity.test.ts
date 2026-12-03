@@ -47,7 +47,7 @@ const HOSTED_MCP_TOOLS = [
 ] as const
 
 /** Tools this part of the work could not map without new server support. */
-const KNOWN_MISSING = new Set(['billing_get'])
+const KNOWN_MISSING = new Set<string>()
 const VALID_STATUS = /^(same|differs|MISSING)(:|$)/
 
 interface ParityRow {
@@ -170,9 +170,26 @@ describe('MCP-to-CLI parity map', () => {
     const rowFor = (tool: string) => rows.find((row) => row.tool === tool)
     expect(rowFor('execution_events')?.command).toBe('execution events')
     expect(rowFor('source_push_files')?.command).toBe('sync push')
-    expect(rowFor('source_push_files')?.status).toBe('same')
+    expect(rowFor('source_push_files')?.status).toMatch(/^differs/)
     expect(rowFor('project_list')?.status).toBe('same')
     expect(rowFor('project_delete')?.status).toBe('same')
     expect(markdown).toContain('--order newest\\|oldest')
+  })
+
+  it('maps billing_get to the command that reads GET /v1/billing', async () => {
+    const markdown = await readFile(parityPath, 'utf8')
+    const rows = parityRows(markdown)
+    const row = rows.find((candidate) => candidate.tool === 'billing_get')
+    expect(row?.command).toBe('wallet get')
+    expect(row?.status).toMatch(/^differs/)
+  })
+
+  it('counts the statuses the table actually has', async () => {
+    const markdown = await readFile(parityPath, 'utf8')
+    const rows = parityRows(markdown)
+    const count = (status: string) =>
+      rows.filter((row) => row.status.split(':')[0]?.trim() === status).length
+    const counts = `Counts: ${String(count('same'))} \`same\`, ${String(count('differs'))} \`differs\`, ${String(count('MISSING'))} \`MISSING\`, out of ${String(rows.length)} tools.`
+    expect(markdown).toContain(counts)
   })
 })

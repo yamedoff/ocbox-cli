@@ -13,7 +13,11 @@ export const SourceFileSchema = z.strictObject({
 })
 export type SourceFile = z.infer<typeof SourceFileSchema>
 
-/** The applied source receipt the one-call push answers with (SASourceResult). */
+/**
+ * The applied source receipt the one-call push answers with (SASourceResult).
+ * `idempotencyKey` is the key the request carried: it is what makes a `pending`
+ * push repeatable, so the answer carries it for the user to repeat with.
+ */
 export const SourceFilesPushResultSchema = z.strictObject({
   version: z.number().int(),
   planId: z.string().min(1),
@@ -23,6 +27,7 @@ export const SourceFilesPushResultSchema = z.strictObject({
   reason: z.string().optional(),
   fetchedBlobs: z.number().int().nonnegative().optional(),
   fetchedBytes: z.number().int().nonnegative().optional(),
+  idempotencyKey: z.string().min(1).optional(),
 })
 export type SourceFilesPushResult = z.infer<typeof SourceFilesPushResultSchema>
 
@@ -82,11 +87,15 @@ export function sourcePushLine(result: SourceFilesPushResult): string {
       ? ''
       : `; fetched ${String(result.fetchedBlobs)} blobs (${String(result.fetchedBytes ?? 0)} bytes)`
   const reason = result.reason === undefined ? '' : `; reason ${result.reason}`
+  const key = result.idempotencyKey
   const guidance =
     result.state === 'pending'
-      ? '\nNext: repeat the same command with the same idempotency key to observe completion'
+      ? key === undefined
+        ? '\nNext: repeat the same command with the same idempotency key to observe completion'
+        : `\nNext: repeat the same command with --idempotency-key ${key} to observe completion`
       : result.state === 'failed'
         ? '\nNext: run `ocbox sync push` to send the whole workspace'
         : ''
-  return `Source push ${result.state} (plan ${result.planId}${fetched}${reason})${guidance}`
+  const keyText = key === undefined ? '' : `; idempotency key ${key}`
+  return `Source push ${result.state} (plan ${result.planId}${fetched}${reason}${keyText})${guidance}`
 }

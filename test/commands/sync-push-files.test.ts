@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -105,6 +105,9 @@ const receipt = {
   fetchedBytes: 12,
 }
 
+/** The one-call push replaces the box tree, so every accepted run acknowledges it. */
+const acknowledgeTreeReplacement = ['--yes']
+
 describe('sync push --files', () => {
   it('sends each listed file as base64 with the mode the tool takes', async () => {
     await writeFile(join(workspace, 'index.js'), 'console.log(1)\n')
@@ -131,6 +134,7 @@ describe('sync push --files', () => {
         'ses_0123456789abcdef0123456789abcd',
         '--local-dir',
         workspace,
+        ...acknowledgeTreeReplacement,
         '--files',
         'index.js',
         '--files',
@@ -152,13 +156,19 @@ describe('sync push --files', () => {
               content: Buffer.from('console.log(1)\n').toString('base64'),
               mode: 420,
             },
-            { path: 'run.sh', content: Buffer.from('#!/bin/sh\n').toString('base64'), mode: 493 },
+            {
+              path: 'run.sh',
+              content: Buffer.from('#!/bin/sh\n').toString('base64'),
+              // Windows has no POSIX execute bit: chmod does not change the
+              // reported mode, so the file is sent as non-executable there.
+              mode: process.platform === 'win32' ? 420 : 493,
+            },
           ],
         },
       },
     ])
-    expect(output(stdoutSpy)).toBe(
-      'Source push succeeded (plan casdo_0123456789abcdef0123456789abcd; fetched 2 blobs (12 bytes))\n',
+    expect(output(stdoutSpy)).toContain(
+      'Source push succeeded (plan casdo_0123456789abcdef0123456789abcd',
     )
   })
 
@@ -180,6 +190,7 @@ describe('sync push --files', () => {
         'ses_0123456789abcdef0123456789abcd',
         '--local-dir',
         workspace,
+        ...acknowledgeTreeReplacement,
         '--files',
         'index.js',
         '--idempotency-key',
@@ -191,7 +202,7 @@ describe('sync push --files', () => {
     expect(sentKey).toBe('push-files-key-0001')
     expect(output(stdoutSpy)).toContain('Source push pending (plan casdo_')
     expect(output(stdoutSpy)).toContain(
-      'Next: repeat the same command with the same idempotency key to observe completion',
+      'Next: repeat the same command with --idempotency-key push-files-key-0001 to observe completion',
     )
   })
 
@@ -230,6 +241,7 @@ describe('sync push --files', () => {
         'ses_0123456789abcdef0123456789abcd',
         '--local-dir',
         workspace,
+        ...acknowledgeTreeReplacement,
         '--files',
         '../outside.txt',
       ],
@@ -239,5 +251,484 @@ describe('sync push --files', () => {
     expect(process.exitCode).toBe(1)
     expect(fetch).not.toHaveBeenCalled()
     expect(output(stderrSpy)).toContain('Source file not found under the local root')
+  })
+})
+
+describe('sync push --files applies the workspace exclusions', () => {
+  /** The listed file the normal push would leave behind, and the rule it names. */
+  const excluded: readonly {
+    readonly name: string
+    readonly path: string
+    readonly reason: string
+    readonly arrange?: () => Promise<void>
+  }[] = [
+    { name: '.env', path: '.env', reason: 'environment secret' },
+    { name: '.env.local', path: '.env.local', reason: 'environment secret' },
+    { name: 'id_rsa', path: 'id_rsa', reason: 'key material' },
+    { name: '.git/config', path: '.git/config', reason: 'git metadata' },
+    {
+      name: 'node_modules/pkg/index.js',
+      path: 'node_modules/pkg/index.js',
+      reason: 'dependency cache',
+    },
+    {
+      name: 'a credential store',
+      path: '.aws/credentials',
+      reason: 'credential store',
+    },
+  ]
+
+  for (const item of excluded) {
+    it(`refuses ${item.name} and names the rule, before anything is sent`, async () => {
+      const fetch = vi.fn()
+      vi.stubGlobal('fetch', fetch)
+      const target = join(workspace, ...item.path.split('/'))
+      await mkdir(join(target, '..'), { recursive: true })
+      await writeFile(target, 'secret-content')
+
+      await SyncPush.run(
+        [
+          ...runArguments(),
+          '--session',
+          'ses_0123456789abcdef0123456789abcd',
+          '--local-dir',
+          workspace,
+          ...acknowledgeTreeReplacement,
+          '--files',
+          item.path,
+        ],
+        { root: process.cwd() },
+      )
+
+      expect(process.exitCode).toBe(1)
+      expect(fetch).not.toHaveBeenCalled()
+      const stderr = output(stderrSpy)
+      expect(stderr).toContain(`Source push refuses ${item.path}`)
+      expect(stderr).toContain(item.reason)
+      // The refusal names the way out.
+      expect(stderr).toContain('Next: ocbox sync push')
+    })
+  }
+
+  it('refuses a file .gitignore excludes and names the ignore rule', async () => {
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    await writeFile(join(workspace, '.gitignore'), 'secrets.txt\n')
+    await writeFile(join(workspace, 'secrets.txt'), 'hidden')
+
+    await SyncPush.run(
+      [
+        ...runArguments(),
+        '--session',
+        'ses_0123456789abcdef0123456789abcd',
+        '--local-dir',
+        workspace,
+        ...acknowledgeTreeReplacement,
+        '--files',
+        'secrets.txt',
+      ],
+      { root: process.cwd() },
+    )
+
+    expect(process.exitCode).toBe(1)
+    expect(fetch).not.toHaveBeenCalled()
+    const stderr = output(stderrSpy)
+    expect(stderr).toContain('Source push refuses secrets.txt')
+    expect(stderr).toContain('ignore rule')
+  })
+
+  it('refuses a file .opencloudboxignore excludes', async () => {
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    await writeFile(join(workspace, '.opencloudboxignore'), 'private/\n')
+    await mkdir(join(workspace, 'private'), { recursive: true })
+    await writeFile(join(workspace, 'private', 'notes.md'), 'hidden')
+
+    await SyncPush.run(
+      [
+        ...runArguments(),
+        '--session',
+        'ses_0123456789abcdef0123456789abcd',
+        '--local-dir',
+        workspace,
+        ...acknowledgeTreeReplacement,
+        '--files',
+        'private/notes.md',
+      ],
+      { root: process.cwd() },
+    )
+
+    expect(process.exitCode).toBe(1)
+    expect(fetch).not.toHaveBeenCalled()
+    expect(output(stderrSpy)).toContain('Source push refuses private/notes.md')
+  })
+
+  it('refuses a gitignored file inside a subfolder', async () => {
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    await mkdir(join(workspace, 'pkg'), { recursive: true })
+    await writeFile(join(workspace, 'pkg', '.gitignore'), '*.local\n')
+    await writeFile(join(workspace, 'pkg', 'build.local'), 'hidden')
+
+    await SyncPush.run(
+      [
+        ...runArguments(),
+        '--session',
+        'ses_0123456789abcdef0123456789abcd',
+        '--local-dir',
+        workspace,
+        ...acknowledgeTreeReplacement,
+        '--files',
+        'pkg/build.local',
+      ],
+      { root: process.cwd() },
+    )
+
+    expect(process.exitCode).toBe(1)
+    expect(fetch).not.toHaveBeenCalled()
+    expect(output(stderrSpy)).toContain('Source push refuses pkg/build.local')
+  })
+
+  it('sends a file the rules do not exclude', async () => {
+    await writeFile(join(workspace, '.gitignore'), 'secrets.txt\n')
+    await writeFile(join(workspace, 'index.js'), 'ok\n')
+    const calls: { path: string; body: unknown }[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: unknown, init?: RequestInit) => {
+        calls.push({
+          path: new URL(String(input)).pathname,
+          body: init?.body === undefined ? null : JSON.parse(String(init.body)),
+        })
+        return jsonResponse(receipt)
+      }),
+    )
+
+    await SyncPush.run(
+      [
+        ...runArguments(),
+        '--session',
+        'ses_0123456789abcdef0123456789abcd',
+        '--local-dir',
+        workspace,
+        ...acknowledgeTreeReplacement,
+        '--files',
+        'index.js',
+      ],
+      { root: process.cwd() },
+    )
+
+    expect(process.exitCode ?? 0).toBe(0)
+    expect(calls).toHaveLength(1)
+  })
+})
+
+describe('sync push --files refuses the paths it already refuses', () => {
+  it('refuses a file outside the local root', async () => {
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    await writeFile(join(root, 'outside.txt'), 'outside')
+
+    await SyncPush.run(
+      [
+        ...runArguments(),
+        '--session',
+        'ses_0123456789abcdef0123456789abcd',
+        '--local-dir',
+        workspace,
+        ...acknowledgeTreeReplacement,
+        '--files',
+        '../outside.txt',
+      ],
+      { root: process.cwd() },
+    )
+
+    expect(process.exitCode).toBe(1)
+    expect(fetch).not.toHaveBeenCalled()
+    expect(output(stderrSpy)).toContain(
+      'Source push refuses an unsafe path (EMPTY_OR_TRAVERSAL_SEGMENT): ../outside.txt',
+    )
+  })
+
+  it('refuses a symlink', async () => {
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    await writeFile(join(workspace, 'real.txt'), 'real')
+    await symlink(join(workspace, 'real.txt'), join(workspace, 'link.txt'))
+
+    await SyncPush.run(
+      [
+        ...runArguments(),
+        '--session',
+        'ses_0123456789abcdef0123456789abcd',
+        '--local-dir',
+        workspace,
+        ...acknowledgeTreeReplacement,
+        '--files',
+        'link.txt',
+      ],
+      { root: process.cwd() },
+    )
+
+    expect(process.exitCode).toBe(1)
+    expect(fetch).not.toHaveBeenCalled()
+    expect(output(stderrSpy)).toContain('Source push accepts regular files only: link.txt')
+  })
+
+  it('refuses a directory', async () => {
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    await mkdir(join(workspace, 'pkg'), { recursive: true })
+
+    await SyncPush.run(
+      [
+        ...runArguments(),
+        '--session',
+        'ses_0123456789abcdef0123456789abcd',
+        '--local-dir',
+        workspace,
+        ...acknowledgeTreeReplacement,
+        '--files',
+        'pkg',
+      ],
+      { root: process.cwd() },
+    )
+
+    expect(process.exitCode).toBe(1)
+    expect(fetch).not.toHaveBeenCalled()
+    expect(output(stderrSpy)).toContain('Source push accepts regular files only: pkg')
+  })
+
+  it('refuses a request larger than 2 MiB decoded', async () => {
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    await writeFile(join(workspace, 'big.bin'), Buffer.alloc(2 * 1024 * 1024 + 1, 0x41))
+
+    await SyncPush.run(
+      [
+        ...runArguments(),
+        '--session',
+        'ses_0123456789abcdef0123456789abcd',
+        '--local-dir',
+        workspace,
+        ...acknowledgeTreeReplacement,
+        '--files',
+        'big.bin',
+      ],
+      { root: process.cwd() },
+    )
+
+    expect(process.exitCode).toBe(1)
+    expect(fetch).not.toHaveBeenCalled()
+    expect(output(stderrSpy)).toContain('at most 2097152 decoded bytes per call')
+  })
+
+  it('refuses more than 200 files', async () => {
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    const paths: string[] = []
+    for (let index = 0; index < 201; index += 1) {
+      const name = `file-${String(index)}.txt`
+      paths.push(name)
+      await writeFile(join(workspace, name), 'x')
+    }
+
+    await SyncPush.run(
+      [
+        ...runArguments(),
+        '--session',
+        'ses_0123456789abcdef0123456789abcd',
+        '--local-dir',
+        workspace,
+        ...acknowledgeTreeReplacement,
+        ...paths.flatMap((name) => ['--files', name]),
+      ],
+      { root: process.cwd() },
+    )
+
+    expect(process.exitCode).toBe(1)
+    expect(fetch).not.toHaveBeenCalled()
+    expect(output(stderrSpy)).toContain('at most 200 files per call')
+  })
+})
+
+describe('sync push --files replaces the box tree', () => {
+  it('says so before pushing and refuses without a confirmation when it cannot ask', async () => {
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    await writeFile(join(workspace, 'index.js'), 'x')
+
+    await SyncPush.run(
+      [
+        ...runArguments(),
+        '--session',
+        'ses_0123456789abcdef0123456789abcd',
+        '--local-dir',
+        workspace,
+        '--files',
+        'index.js',
+      ],
+      { root: process.cwd() },
+    )
+
+    expect(process.exitCode).toBe(1)
+    expect(fetch).not.toHaveBeenCalled()
+    const stderr = output(stderrSpy)
+    // The user is told what the push does before anything is sent.
+    expect(stderr).toContain('Source push replaces the box tree')
+    expect(stderr).toContain('removed from the box')
+    // And the refusal names the way out.
+    expect(stderr).toContain('rerun with --yes')
+    expect(stderr).toContain('Next: ocbox sync push --files <path> --yes')
+  })
+
+  it('pushes with --yes without asking again', async () => {
+    const calls: unknown[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: unknown, init?: RequestInit) => {
+        calls.push({ path: new URL(String(input)).pathname, body: init?.body })
+        return jsonResponse(receipt)
+      }),
+    )
+    await writeFile(join(workspace, 'index.js'), 'x')
+
+    await SyncPush.run(
+      [
+        ...runArguments(),
+        '--session',
+        'ses_0123456789abcdef0123456789abcd',
+        '--local-dir',
+        workspace,
+        '--yes',
+        '--files',
+        'index.js',
+      ],
+      { root: process.cwd() },
+    )
+
+    expect(process.exitCode ?? 0).toBe(0)
+    expect(calls).toHaveLength(1)
+  })
+
+  it('leaves the human notice out of the structured modes', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => jsonResponse(receipt)),
+    )
+    await writeFile(join(workspace, 'index.js'), 'x')
+
+    await SyncPush.run(
+      [
+        ...runArguments(),
+        '--session',
+        'ses_0123456789abcdef0123456789abcd',
+        '--local-dir',
+        workspace,
+        '--json',
+        '--files',
+        'index.js',
+      ],
+      { root: process.cwd() },
+    )
+
+    // The structured answer carries the refusal; the human notice is not
+    // repeated into the machine-readable stream.
+    expect(process.exitCode).toBe(1)
+    const envelope = JSON.parse(output(stderrSpy))
+    expect(envelope.kind).toBe('error')
+    expect(envelope.data.code).toBe('INVALID_STATE')
+    expect(envelope.data.details.nextStep).toBe('ocbox sync push --files <path> --yes')
+    expect(output(stdoutSpy)).toBe('')
+  })
+})
+
+describe('sync push --files prints the idempotency key', () => {
+  it('names the key in the human output', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => jsonResponse({ ...receipt, state: 'pending' }, 202)),
+    )
+    await writeFile(join(workspace, 'index.js'), 'x')
+
+    await SyncPush.run(
+      [
+        ...runArguments(),
+        '--session',
+        'ses_0123456789abcdef0123456789abcd',
+        '--local-dir',
+        workspace,
+        ...acknowledgeTreeReplacement,
+        '--files',
+        'index.js',
+      ],
+      { root: process.cwd() },
+    )
+
+    const stdout = output(stdoutSpy)
+    const key = /idempotency key ([A-Za-z0-9._:-]+)/.exec(stdout)?.[1]
+    expect(key).toBeDefined()
+    // The key in the answer is the key on the wire, so the repeat is the same
+    // request.
+    expect(stdout).toContain(`Next: repeat the same command with --idempotency-key ${key ?? ''}`)
+  })
+
+  it('carries the key in the JSON output', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => jsonResponse({ ...receipt, state: 'pending' }, 202)),
+    )
+    await writeFile(join(workspace, 'index.js'), 'x')
+
+    await SyncPush.run(
+      [
+        ...runArguments(),
+        '--session',
+        'ses_0123456789abcdef0123456789abcd',
+        '--local-dir',
+        workspace,
+        '--json',
+        ...acknowledgeTreeReplacement,
+        '--files',
+        'index.js',
+      ],
+      { root: process.cwd() },
+    )
+
+    const envelope = JSON.parse(output(stdoutSpy))
+    expect(envelope.kind).toBe('result')
+    expect(envelope.data.state).toBe('pending')
+    expect(envelope.data.idempotencyKey).toMatch(/^[A-Za-z0-9._:-]{16,128}$/)
+  })
+
+  it('uses the key the caller supplied', async () => {
+    let sentKey: string | null = null
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_input: unknown, init?: RequestInit) => {
+        sentKey = new Headers(init?.headers).get('idempotency-key')
+        return jsonResponse(receipt)
+      }),
+    )
+    await writeFile(join(workspace, 'index.js'), 'x')
+
+    await SyncPush.run(
+      [
+        ...runArguments(),
+        '--session',
+        'ses_0123456789abcdef0123456789abcd',
+        '--local-dir',
+        workspace,
+        ...acknowledgeTreeReplacement,
+        '--files',
+        'index.js',
+        '--idempotency-key',
+        'caller-key-0000001',
+      ],
+      { root: process.cwd() },
+    )
+
+    expect(sentKey).toBe('caller-key-0000001')
+    expect(output(stdoutSpy)).toContain('idempotency key caller-key-0000001')
   })
 })
