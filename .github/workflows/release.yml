@@ -7,6 +7,18 @@ on:
   workflow_run:
     workflows: ["Release staging smoke"]
     types: [completed]
+  # A maintainer starts the publish by hand after the live release check has
+  # passed elsewhere, naming that run so the release keeps a record of it.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to publish (must already exist, e.g. v0.1.0)
+        required: true
+        type: string
+      release_check:
+        description: Link to the passing live release check run for this tag's commit
+        required: true
+        type: string
 
 permissions:
   contents: write
@@ -14,7 +26,9 @@ permissions:
 jobs:
   publish:
     name: Publish release
-    if: github.event.workflow_run.conclusion == 'success'
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -24,7 +38,7 @@ jobs:
       - name: Check out the smoke-tested commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.workflow_run.head_sha }}
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.event.workflow_run.head_sha }}
           fetch-depth: 0
           persist-credentials: false
       - name: Set up Node.js
@@ -44,7 +58,30 @@ jobs:
         env:
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
           HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          INPUT_TAG: ${{ inputs.tag }}
+          RELEASE_CHECK: ${{ inputs.release_check }}
         run: |
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            case "$INPUT_TAG" in
+              v[0-9]*) ;;
+              *) echo "::error::Tag input must look like v1.2.3."; exit 1 ;;
+            esac
+            if ! git rev-parse --verify --quiet "refs/tags/$INPUT_TAG" >/dev/null; then
+              echo "::error::Tag $INPUT_TAG does not exist."
+              exit 1
+            fi
+            case "$RELEASE_CHECK" in
+              https://github.com/*/actions/runs/*) ;;
+              *) echo "::error::release_check must link to a GitHub Actions run."; exit 1 ;;
+            esac
+            echo "tag=$INPUT_TAG" >> "$GITHUB_OUTPUT"
+            {
+              echo "Publishing $INPUT_TAG by hand."
+              echo "Live release check: $RELEASE_CHECK"
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "Releasing $INPUT_TAG (started by hand after release check $RELEASE_CHECK)."
+            exit 0
+          fi
           tag=''
           case "$HEAD_BRANCH" in
             v*)
