@@ -1,4 +1,5 @@
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -23,6 +24,26 @@ let state: string
 let config: string
 let stdoutSpy: ReturnType<typeof vi.spyOn>
 let stderrSpy: ReturnType<typeof vi.spyOn>
+
+/**
+ * True when this host can create a file symlink. Windows needs Developer Mode
+ * or an elevated shell for it, so the symlink case is skipped where the link
+ * cannot be made at all.
+ */
+function canCreateFileLink(): boolean {
+  const probe = mkdtempSync(join(tmpdir(), 'ocbox-push-linkprobe-'))
+  try {
+    writeFileSync(join(probe, 'target.txt'), 'x')
+    symlinkSync(join(probe, 'target.txt'), join(probe, 'link.txt'), 'file')
+    return true
+  } catch {
+    return false
+  } finally {
+    rmSync(probe, { recursive: true, force: true })
+  }
+}
+
+const CAN_FILE_LINK = canCreateFileLink()
 
 function output(spy: ReturnType<typeof vi.spyOn>): string {
   return spy.mock.calls.map((call: unknown[]) => String(call[0])).join('')
@@ -421,6 +442,38 @@ describe('sync push --files applies the workspace exclusions', () => {
     expect(process.exitCode ?? 0).toBe(0)
     expect(calls).toHaveLength(1)
   })
+
+  it('sends a checked-in environment sample, which is not a secret', async () => {
+    await writeFile(join(workspace, '.env.example'), 'TOKEN=\n')
+    const calls: { path: string; body: unknown }[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: unknown, init?: RequestInit) => {
+        calls.push({
+          path: new URL(String(input)).pathname,
+          body: init?.body === undefined ? null : JSON.parse(String(init.body)),
+        })
+        return jsonResponse(receipt)
+      }),
+    )
+
+    await SyncPush.run(
+      [
+        ...runArguments(),
+        '--session',
+        'ses_0123456789abcdef0123456789abcd',
+        '--local-dir',
+        workspace,
+        ...acknowledgeTreeReplacement,
+        '--files',
+        '.env.example',
+      ],
+      { root: process.cwd() },
+    )
+
+    expect(process.exitCode ?? 0).toBe(0)
+    expect(calls).toHaveLength(1)
+  })
 })
 
 describe('sync push --files refuses the paths it already refuses', () => {
@@ -450,11 +503,11 @@ describe('sync push --files refuses the paths it already refuses', () => {
     )
   })
 
-  it('refuses a symlink', async () => {
+  it.skipIf(!CAN_FILE_LINK)('refuses a symlink', async () => {
     const fetch = vi.fn()
     vi.stubGlobal('fetch', fetch)
     await writeFile(join(workspace, 'real.txt'), 'real')
-    await symlink(join(workspace, 'real.txt'), join(workspace, 'link.txt'))
+    await symlink(join(workspace, 'real.txt'), join(workspace, 'link.txt'), 'file')
 
     await SyncPush.run(
       [
