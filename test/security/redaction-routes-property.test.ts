@@ -450,6 +450,44 @@ describe('every string main hides, this branch hides too', () => {
     fc.constantFrom('#/home/ada'),
     fc.constantFrom(...LOCAL_PATHS.map((path) => `file://${path}`)).map((value) => `u=${value}`),
     fc.constantFrom(...HOSTED_URLS),
+    // Fix round 7's generator shapes.
+    //
+    // A URL with two or more host-local values: `?a=/home/ada&b=/home/bob`,
+    // and a drive path in the path plus a POSIX value in the query. A rewrite
+    // that hides only the first span prints the second.
+    fc.constantFrom(
+      '?a=/home/ada&b=/home/bob',
+      '?a=C:\\Users\\Ada&b=/home/bob',
+      '?path=/home/ada&next=/Users/Ada/.ssh/id_rsa',
+      '/C:/Users/Ada?a=/home/bob',
+      '/a/C:/Users/Ada?b=C:\\Users\\Bob&c=/home/cid',
+      '#a=/home/ada&b=/home/bob',
+    ),
+    // A value after a second `=` (`?u==/home/ada`, `?a=x=/home/ada`): main's
+    // separator rule saw a rooted path behind any `=`, so a walk that reads
+    // only the first `=` value misses it.
+    fc.constantFrom('u==/home/ada', 'a=x=/home/ada', 'u=x=C:\\Users\\Ada', 'p=1&u=x=/home/bob'),
+    // A label scheme with an authority. Main hid the `=/` token inside
+    // `urn://=/`, and its UNC form hid the host in `urn://\\MY FILESERVER\…`;
+    // both must stay hidden. A label under an ordinary value stays visible.
+    fc.constantFrom(
+      'urn://=/',
+      'mailto://=/',
+      'data://=/',
+      'URN://=/',
+      'urn://\\\\MY FILESERVER\\share',
+      'urn://x=/home/ada',
+      'urn:foo=/home/ada',
+      'urn://=home/ada',
+    ),
+    // A UNC host name with a space inside a URL token: the token must not be
+    // cut at the space, or only `\\MY` is hidden and the rest prints.
+    fc.constantFrom(
+      'https://host/\\\\MY FILESERVER\\project\\secret.txt',
+      'http://\\\\',
+      'https://host/x?u=\\\\MY FILESERVER\\project\\secret.txt',
+      'https://host/x?path=/home/ada&u=\\\\MY FILESERVER\\share',
+    ),
   )
 
   /** A URL with the part in one of its positions. */
@@ -495,6 +533,17 @@ describe('every string main hides, this branch hides too', () => {
       'https://host/x?/C:\\Users\\Ada',
       'https://host/x#/C:/Users/Ada',
       'https://api.example.test?tenant=urn:uuid:1234',
+      // Round 7's shapes as whole values too, so the token classifier sees
+      // them directly and not only as part of a larger URL.
+      'urn://=/',
+      'mailto://=/',
+      'data://=/',
+      'URN://=/',
+      'urn://\\\\MY FILESERVER\\share',
+      'https://host/\\\\MY FILESERVER\\project\\secret.txt',
+      'http://\\\\',
+      'https://host/x?a=/home/ada&b=/home/bob',
+      'https://host/x?u==/home/ada',
     ),
     urlWithPart,
   )
@@ -504,6 +553,11 @@ describe('every string main hides, this branch hides too', () => {
   // biome-ignore lint/complexity/useLiteralKeys: TS4111 needs the indexed form here
   const RUNS = Number(process.env['PROPERTY_RUNS'] ?? '50000')
 
+  /**
+   * The invariant on the *input*: every string main hides, this head hides too.
+   * This was round 6's whole property, and on its own it cannot see a leak the
+   * rewrite introduces in the output.
+   */
   it(`hides every string main hides (${RUNS.toLocaleString('en-US')} cases)`, () => {
     let misses = 0
     let firstMiss = ''
@@ -519,7 +573,31 @@ describe('every string main hides, this branch hides too', () => {
     expect(misses, `first missed string: ${JSON.stringify(firstMiss)}`).toBe(0)
   })
 
-  it('agrees with `redactForOutput` on every case, and hides no URL whole', () => {
+  /**
+   * The invariant on the *output*: for every generated string, what
+   * `redactForOutput` prints holds nothing host-local under this head's own
+   * classifier and nothing host-local under main's frozen rule. This is the
+   * property round 6 lacked: its check ran on the input only, so a rewrite that
+   * left a second local value in place still passed.
+   */
+  it(`prints no host-local path, under either rule (${RUNS.toLocaleString('en-US')} cases)`, () => {
+    let leaks = 0
+    let firstLeak = ''
+    fc.assert(
+      fc.property(value, (text) => {
+        const output = String(redactForOutput(text))
+        const leaked = hasHostLocalPath(output) || mainHidesLocalPath(output)
+        if (leaked) {
+          leaks += 1
+          if (firstLeak === '') firstLeak = `${JSON.stringify(text)} -> ${JSON.stringify(output)}`
+        }
+      }),
+      { numRuns: RUNS, seed: 0x9e3779b9 },
+    )
+    expect(leaks, `first leak: ${firstLeak}`).toBe(0)
+  })
+
+  it('agrees with `redactForOutput` on the input, and the output stays clean', () => {
     fc.assert(
       fc.property(value, (text) => {
         const redacted = redactForOutput(text)
@@ -530,20 +608,11 @@ describe('every string main hides, this branch hides too', () => {
         // host-local is redacted by output, and one it clears prints whole.
         if (hasHostLocalPath(text)) expect(String(redacted)).toContain('[LOCAL_PATH]')
         else expect(redacted).toBe(text)
-        // One query value is never a reason to replace a whole URL: a hosted
-        // URL with a local path leaves its scheme and authority readable. A
-        // URL with no authority (`https:///x`, a rooted path after the
-        // slashes) has no authority to keep, so it is not checked.
-        // A scheme is two or more characters; `C://x` is a drive path.
-        const hosted = /^[A-Za-z][A-Za-z0-9+.-]+:\/\/[^\s"'.?/]/.exec(text)
-        if (hosted !== null && redacted !== text) {
-          // The authority and scheme survive; only the local part is hidden.
-          if (!String(redacted).startsWith(hosted[0])) {
-            throw new Error(
-              `whole URL replaced: ${JSON.stringify(text)} -> ${JSON.stringify(redacted)}`,
-            )
-          }
-        }
+        // The output check is repeated here so a failure also names the input
+        // string, which the counting test above only does for the first one.
+        const output = String(redacted)
+        expect(hasHostLocalPath(output), `output of ${JSON.stringify(text)}`).toBe(false)
+        expect(mainHidesLocalPath(output), `output of ${JSON.stringify(text)}`).toBe(false)
       }),
       { numRuns: RUNS, seed: 0x9e3779b9 },
     )
@@ -735,9 +804,10 @@ describe('a hosted scheme with one slash is a drive path in both places', () => 
     expect(isHostLocalToken(path)).toBe(true)
     expect(hasHostLocalPath(query)).toBe(true)
     expect(hasHostLocalPath(fragment)).toBe(true)
-    // Only the value is hidden; the URL around it stays readable.
-    expect(redactForOutput(query)).toBe('https://host/x?u=[LOCAL_PATH]')
-    expect(redactForOutput(fragment)).toBe('https://host/x#u=[LOCAL_PATH]')
+    // The URL token holds a local span, so the whole token is hidden: the
+    // span rewrite replaces the token whole (fix round 7, HOLD-1).
+    expect(redactForOutput(query)).toBe('[LOCAL_PATH]')
+    expect(redactForOutput(fragment)).toBe('[LOCAL_PATH]')
   })
 })
 
@@ -801,6 +871,21 @@ describe('the scanner stays linear on the adversarial shapes', () => {
     [
       'deep nesting',
       (size) => `https://a?u=${'https://b?u='.repeat(Math.ceil(size / 12)).slice(0, size - 14)}`,
+    ],
+    // Fix round 7 reads every `=` value in a parameter and every label
+    // scheme's authority. Both walks are guarded on the shapes a hostile body
+    // would fill with them.
+    [
+      'many local values',
+      (size) => `https://host/x?${'a=/home/ada&'.repeat(Math.ceil(size / 12)).slice(0, size)}`,
+    ],
+    [
+      'many label schemes',
+      (size) => `https://host/x?${'u=urn://=/&'.repeat(Math.ceil(size / 11)).slice(0, size)}`,
+    ],
+    [
+      'many path values',
+      (size) => `https://host/${'a=/home/ada&'.repeat(Math.ceil(size / 12)).slice(0, size)}`,
     ],
   ]
 
@@ -1006,5 +1091,121 @@ describe('a credential URL is redacted whatever the scheme length', () => {
     expect(value).toHaveLength(1_048_576)
     expect(redactForOutput(value)).toBe(REDACTED_VALUE)
     expect(findSensitiveMaterial(value)).toContainEqual({ kind: 'credential-value', path: [] })
+  })
+})
+
+/**
+ * Fix round 7's shapes, pinned one by one. Each was either a leak the round-6
+ * output check could not see (two local values in one URL, a value after a
+ * second `=`, a label scheme with an authority, a UNC host with a space) or a
+ * deliberate choice that needs a witness in the tests.
+ */
+describe('fix round 7: each named shape', () => {
+  it.each([
+    { value: 'https://host/x?a=/home/ada&b=/home/bob', leaked: '/home/bob' },
+    { value: 'https://host/x?a=C:\\Users\\Ada&b=/home/bob', leaked: '/home/bob' },
+    { value: 'https://host/x?path=/home/ada&next=/Users/Ada/.ssh/id_rsa', leaked: '/Users/Ada' },
+    { value: 'https://host/C:/Users/Ada?b=/home/bob', leaked: '/home/bob' },
+    { value: 'https://host/a/C:/Users/Ada?b=C:\\Users\\Bob&c=/home/cid', leaked: '/home/cid' },
+  ])('hides every local value in a URL with two or more: $value', ({ value, leaked }) => {
+    expect(hasHostLocalPath(value)).toBe(true)
+    const redacted = String(redactForOutput(value))
+    expect(redacted).not.toContain(leaked)
+    expect(redacted).not.toContain('/home/ada')
+    expect(hasHostLocalPath(redacted)).toBe(false)
+  })
+
+  it.each([
+    { value: 'https://host/x?u==/home/ada', leaked: '/home/ada' },
+    { value: 'https://host/x?a=x=/home/ada', leaked: '/home/ada' },
+    { value: 'https://host/x?p=1&u=x=/home/bob', leaked: '/home/bob' },
+    { value: '/x/p=1&u=x=/home/bob', leaked: '/home/bob' },
+    { value: 'https://host/x?u=x=C:\\Users\\Ada', leaked: 'C:\\Users\\Ada' },
+  ])('reads a value after every `=`, not only the first: $value', ({ value, leaked }) => {
+    expect(hasHostLocalPath(value)).toBe(true)
+    expect(String(redactForOutput(value))).not.toContain(leaked)
+    expect(hasHostLocalPath(String(redactForOutput(value)))).toBe(false)
+  })
+
+  it.each([
+    { value: 'urn://=/', leaked: '=/' },
+    { value: 'mailto://=/', leaked: '=/' },
+    { value: 'data://=/', leaked: '=/' },
+    { value: 'URN://=/', leaked: '=/' },
+    // The double-backslash host is main's UNC form; the single-backslash
+    // spelling is not a UNC path on main, and stays visible here too (the
+    // input `urn://\MY FILESERVER\share` is pinned as visible below).
+    { value: 'urn://\\\\MY FILESERVER\\share', leaked: 'FILESERVER' },
+    { value: 'urn:foo=/home/ada', leaked: '/home/ada' },
+  ])('a label scheme with an authority still hides a local path: $value', ({ value, leaked }) => {
+    expect(hasHostLocalPath(value)).toBe(true)
+    expect(String(redactForOutput(value))).not.toContain(leaked)
+    expect(findSensitiveMaterial(value)).toEqual([{ kind: 'local-path', path: [] }])
+    expect(RedactedDetailsSchema.safeParse({ nextStep: value }).success).toBe(false)
+  })
+
+  it.each([
+    { value: 'https://host/\\\\MY FILESERVER\\project\\secret.txt', leaked: 'FILESERVER' },
+    { value: 'https://host/x?u=\\\\MY FILESERVER\\project\\secret.txt', leaked: 'FILESERVER' },
+    { value: 'https://host/x?path=/home/ada&u=\\\\MY FILESERVER\\share', leaked: 'FILESERVER' },
+  ])('does not cut a UNC host at the space inside a URL token: $value', ({ value, leaked }) => {
+    expect(hasHostLocalPath(value)).toBe(true)
+    expect(String(redactForOutput(value))).not.toContain(leaked)
+    expect(hasHostLocalPath(String(redactForOutput(value)))).toBe(false)
+  })
+
+  it('keeps `urn:` issuers and ordinary pages whole', () => {
+    for (const value of [
+      'https://api.example.test?tenant=urn:uuid:1234',
+      'https://opencloudbox.dev/app/billing',
+      'urn:uuid:1234',
+      'urn://host/share',
+    ]) {
+      expect(hasHostLocalPath(value)).toBe(false)
+      expect(redactForOutput(value)).toBe(value)
+    }
+  })
+
+  it.each([
+    // Main's UNC form needs the doubled backslash; none of these is a UNC
+    // path on main, so none is hidden here either (HOLD-4: match main).
+    'urn://\\MY FILESERVER\\share',
+    'https://host/\\MY FILESERVER\\project\\secret.txt',
+    'http://\\',
+    'http://\\\\',
+  ])('leaves a single backslash alone, as main did: %s', (value) => {
+    expect(hasHostLocalPath(value)).toBe(false)
+    expect(redactForOutput(value)).toBe(value)
+  })
+
+  it('pins the `//cdn.example.com/x` over-redaction', () => {
+    // Main's UNC alternative read `//cdn.example.com/x` as a POSIX UNC path
+    // (host `cdn.example.com`, share `x`), so output redacted it. Hiding is the
+    // safe side, the owner accepted it, and this test makes the acceptance
+    // explicit: the value is host-local and is hidden whole.
+    const value = '//cdn.example.com/x'
+    expect(hasHostLocalPath(value)).toBe(true)
+    expect(redactForOutput(value)).toBe('[LOCAL_PATH]')
+    expect(findSensitiveMaterial(value)).toEqual([{ kind: 'local-path', path: [] }])
+  })
+
+  it('hides at depth 16 and follows no deeper', () => {
+    // The stated contract: a nested query value is followed up to
+    // MAX_NESTED_URL_DEPTH (16) levels — a value at depth 16 is hidden, one at
+    // 17 is past the limit. Each level is a hosted URL whose query value is the
+    // next URL, so `nest(d)` puts the leaf d levels below the outer URL.
+    //
+    // The leaf is `~/x`, a home path main never caught: a leaf main caught
+    // (`/home/ada`, a drive or UNC path) would be hidden at any depth by the
+    // flat drive/UNC scan and would never show the boundary.
+    const nest = (d: number) => `https://h/x?u=${'https://a?u='.repeat(d)}~/x`
+    for (const d of [1, 15, 16]) {
+      expect(hasHostLocalPath(nest(d)), `depth ${d}`).toBe(true)
+      expect(String(redactForOutput(nest(d))), `depth ${d}`).toBe('[LOCAL_PATH]')
+    }
+    for (const d of [17, 18, 20]) {
+      expect(hasHostLocalPath(nest(d)), `depth ${d}`).toBe(false)
+      expect(redactForOutput(nest(d)), `depth ${d}`).toBe(nest(d))
+    }
   })
 })

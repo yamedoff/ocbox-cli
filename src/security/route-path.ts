@@ -252,12 +252,14 @@ function schemeFormHidesLocalPath(
     if (text.charCodeAt(colon + 2) === 0x2f) {
       const rest = text.slice(colon + 3)
       if (kind === 'hosted') {
-        return depth < MAX_NESTED_URL_DEPTH && rest !== '' && isLocalPathInUrl(rest, depth + 1)
+        return depth <= MAX_NESTED_URL_DEPTH && rest !== '' && isLocalPathInUrl(rest, depth + 1)
       }
       // A disk scheme names a disk. A label scheme with an authority
-      // (`urn://host/share`) is a label, but a drive or UNC path behind the
-      // `//` (`news://C:/Users/Ada`, which main hid) is still a disk location.
-      if (kind === 'label') return hasDriveOrUncPath(rest)
+      // (`urn://host/share`) is a label, but the local-path forms behind the
+      // `//` are still a disk location: a drive or UNC path
+      // (`news://C:/Users/Ada`, `urn://\\MY FILESERVER\share`, which main hid)
+      // and a rooted POSIX path after an `=` (`urn://=/`, also main's).
+      if (kind === 'label') return hasDriveOrUncPath(rest) || hasRootedPathAfterEquals(rest)
       return true
     }
     // One slash: the run before it reads as the drive letter `s:` (`https:/x`,
@@ -266,11 +268,31 @@ function schemeFormHidesLocalPath(
   }
   // No slash. A hosted scheme with no authority (`https:foo`) names no place
   // on the caller's disk; a label scheme is a label unless its remainder names
-  // a path (`urn:C:/x`); any other scheme is a disk location exactly when its
+  // a path — the same local-path forms the disk branch reads: a rooted path
+  // (`urn:/x` is handled above as the drive `s:/x`; `urn:=/x` and
+  // `urn:foo=/x` reach here), a UNC path (`urn:\\\\host\\share`) or a drive
+  // path (`urn:C:/x`); any other scheme is a disk location exactly when its
   // remainder looks like one, so `foo:bar` stays visible.
   if (kind === 'hosted') return false
   const rest = text.slice(colon + 1)
-  return looksLikePathRest(rest) || hasDriveOrUncPath(rest)
+  return looksLikePathRest(rest) || hasDriveOrUncPath(rest) || hasRootedPathAfterEquals(rest)
+}
+
+/**
+ * True when any `=` in `text` is directly followed by a rooted POSIX path: a
+ * `/` that is not itself followed by another `/` (`=/`, `=/home/ada`). This is
+ * main's `(?:^|[\s"'`(=])\/(?!\/)` alternative with `=` as the separator, and
+ * it is what the label-scheme branch of `schemeFormHidesLocalPath` needs: main
+ * hid the `=/` token inside `urn://=/` and `urn://host?x=/home/ada`, and the
+ * URL token rule would otherwise read the whole thing as one label.
+ *
+ * One forward pass, so the cost is linear in the string.
+ */
+function hasRootedPathAfterEquals(text: string): boolean {
+  for (let index = text.indexOf('='); index !== -1; index = text.indexOf('=', index + 1)) {
+    if (text.charCodeAt(index + 1) === 0x2f && text.charCodeAt(index + 2) !== 0x2f) return true
+  }
+  return false
 }
 
 /**
@@ -291,6 +313,40 @@ function readDelimited(text: string, start: number): number {
   let cursor = start
   while (cursor < text.length) {
     if (isDelimiterCode(text.charCodeAt(cursor))) break
+    cursor += 1
+  }
+  return cursor
+}
+
+/**
+ * Reads a scheme token's body from `start` to the delimiter that ends it, with
+ * one exception: a `\\` that opens a UNC host run (`\\MY FILESERVER\share`) is
+ * read through the backslash that starts the share, spaces included. Main's
+ * UNC form is `\\[^\\]+\\[^\s"']*`, so the spaces inside the host are part of
+ * the path it matched whole; cutting the token at the first space would hide
+ * only `\\MY` and print the rest of the host name.
+ *
+ * The exception applies only when a backslash does close the host run. A `\\`
+ * with no second backslash before the end (`https://host/\\a b /home/ada`) is
+ * not a UNC path to main or to this rule, and the ordinary delimiter rule
+ * applies, so a later path in the prose is still found. A single backslash is
+ * not a UNC path either, exactly as on main.
+ *
+ * The scan only moves forward and each `\\` scans to the next backslash, which
+ * it then jumps past, so the cost is linear in the string.
+ */
+function readSchemeTokenEnd(text: string, start: number): number {
+  let cursor = start
+  while (cursor < text.length) {
+    const code = text.charCodeAt(cursor)
+    if (code === 0x5c && text.charCodeAt(cursor + 1) === 0x5c) {
+      let host = cursor + 2
+      while (host < text.length && text.charCodeAt(host) !== 0x5c) host += 1
+      if (host >= text.length) break
+      cursor = host + 1
+      continue
+    }
+    if (isDelimiterCode(code)) break
     cursor += 1
   }
   return cursor
@@ -366,8 +422,9 @@ function hasDriveOrUncPath(path: string): boolean {
 
 /**
  * The index at which a drive path or a Windows UNC path starts in `path`, or
- * -1. `hasDriveOrUncPath` is this test; the index is what lets a rewrite hide
- * only the path (`https://host/[LOCAL_PATH]`) instead of the whole URL.
+ * -1. `hasDriveOrUncPath` is this test; the index also marks where a bare
+ * query or fragment piece starts to be host-local (see
+ * `localPathSpanInValues`).
  */
 function driveOrUncIndex(path: string): number {
   const unc = UNC_WINDOWS_ANYWHERE.exec(path)
@@ -434,16 +491,15 @@ interface Span {
 /**
  * The span of a URL's path, or of one query or fragment *value*, that names a
  * place on the caller's disk, or null. This is the classifying rule behind
- * `isLocalPathInUrl`, and returning the span is what lets a rewrite hide only
- * the local value (`https://host/x?path=[LOCAL_PATH]`) instead of the whole
- * URL the value is part of.
+ * `isLocalPathInUrl`; since fix round 7 the span is only ever used as a yes/no
+ * answer — a token that holds one is replaced whole — so the offsets matter
+ * only to make "where one ends" explicit in the recursion.
  *
  * The path's authority rules still apply: a path that starts with `/` or `~`
  * was written without an authority (`ssh:///home/ada`, `https://~/x`), so it
  * is read as a bare token's path; otherwise the first segment is an authority
  * (`host`, `user@host:port`) and a drive or UNC path anywhere in what follows
- * names the caller's disk. The whole path is the span in that case — a URL's
- * path is the URL, and a rewrite that kept the authority would keep the page.
+ * names the caller's disk.
  *
  * Every character belongs to one piece and is looked at a constant number of
  * times, so the cost is linear in the string.
@@ -487,19 +543,58 @@ function localPathSpanInUrl(text: string, depth = 0): Span | null {
 function localPathSpanAfterEquals(path: string, depth: number): Span | null {
   // One forward walk over the path; `indexOf` from each parameter's start
   // would rescan a long run of `&`s up to a distant `=`, which is quadratic.
+  let parameterStart = 0
   let cursor = 0
-  let equals = -1
   while (cursor <= path.length) {
     const code = cursor < path.length ? path.charCodeAt(cursor) : 0x26
     if (code === 0x26) {
-      if (equals !== -1 && isLocalPathValue(path, equals + 1, cursor, depth)) {
-        return { start: equals + 1, end: cursor }
-      }
-      equals = -1
-    } else if (equals === -1 && code === 0x3d) {
-      equals = cursor
+      const span = localPathSpanInParameter(path, parameterStart, cursor, depth)
+      if (span !== null) return span
+      parameterStart = cursor + 1
     }
     cursor += 1
+  }
+  return null
+}
+
+/**
+ * The span of the first value in one `&`-separated parameter — a path's
+ * parameter or a query's — that names a place on the caller's disk, or null.
+ *
+ * The value after the *first* `=` is read by the full value rule, so a drive or
+ * UNC path anywhere in it counts (`?u=x=C:\Users\Ada`). Then every later `=`
+ * is read too, because main's separator rule saw a rooted POSIX path behind
+ * any of them (`?u==/home/ada`, `?a=x=/home/ada`, `/p=1&u=x=/home/bob`) and
+ * each of those reads is anchored at its `=`, so it costs a constant number of
+ * characters. That flat read does not recurse, so it never follows a nested
+ * URL; the nesting limit (`MAX_NESTED_URL_DEPTH`) still governs how deep a
+ * value's own URL is followed.
+ */
+function localPathSpanInParameter(
+  text: string,
+  parameterStart: number,
+  parameterEnd: number,
+  depth: number,
+): Span | null {
+  let equals = -1
+  for (let cursor = parameterStart; cursor < parameterEnd; cursor += 1) {
+    if (text.charCodeAt(cursor) === 0x3d) {
+      equals = cursor
+      break
+    }
+  }
+  if (equals === -1) return null
+  if (isLocalPathValue(text, equals + 1, parameterEnd, depth)) {
+    return { start: equals + 1, end: parameterEnd }
+  }
+  for (let cursor = equals + 1; cursor < parameterEnd; cursor += 1) {
+    if (
+      text.charCodeAt(cursor) === 0x3d &&
+      text.charCodeAt(cursor + 1) === 0x2f &&
+      text.charCodeAt(cursor + 2) !== 0x2f
+    ) {
+      return { start: cursor + 1, end: parameterEnd }
+    }
   }
   return null
 }
@@ -536,20 +631,14 @@ function localPathSpanAfterEquals(path: string, depth: number): Span | null {
 function localPathSpanInValues(text: string, from: number, depth: number): Span | null {
   let parameterStart = from
   while (parameterStart <= text.length) {
-    // Read the parameter up to its `&`, noting the first `=`.
+    // Read the parameter up to its `&`; the `=` values are read by the shared
+    // parameter rule, which also reads every later `=`.
     let parameterEnd = parameterStart
-    let equals = -1
-    while (parameterEnd < text.length) {
-      const code = text.charCodeAt(parameterEnd)
-      if (code === 0x26) break
-      if (equals === -1 && code === 0x3d) equals = parameterEnd
+    while (parameterEnd < text.length && text.charCodeAt(parameterEnd) !== 0x26) {
       parameterEnd += 1
     }
-    if (equals !== -1) {
-      if (isLocalPathValue(text, equals + 1, parameterEnd, depth)) {
-        return { start: equals + 1, end: parameterEnd }
-      }
-    }
+    const span = localPathSpanInParameter(text, parameterStart, parameterEnd, depth)
+    if (span !== null) return span
     if (
       parameterStart < parameterEnd &&
       isLocalPathInBarePiece(text, parameterStart, parameterEnd, depth)
@@ -692,30 +781,15 @@ export function isHostLocalToken(token: string): boolean {
   return isLocalPathForm(path)
 }
 
-/**
- * The token with only the local part hidden, for a token that is a whole
- * hosted URL: `https://host/[LOCAL_PATH]` for
- * `https://host/x?path=C:\Users\Ada`, and the token unchanged when it is not
- * host-local or is a bare local path. `marker` is what the hidden part becomes
- * (`[LOCAL_PATH]`), and the caller supplies it so this module does not depend
- * on the redaction markers.
- *
- * The leading separator and any trailing backtick the match kept stay in place,
- * exactly as they do for a token replaced whole.
+/*
+ * There is deliberately no per-span URL rewrite here. Fix round 5 hid only the
+ * single span it found, which printed a second local value
+ * (`?path=C:\Users\Ada&b=/home/bob` kept `/home/bob`). Fix round 7's decision is
+ * main's and round 5's: a token that holds any local-path span is replaced
+ * whole by the caller's replacer, and a URL with none (an issuer, an ordinary
+ * page) is left untouched. Classification (that there is a span at all) stays
+ * in `localPathSpanInUrl`; there is nothing left for a rewriter to decide.
  */
-export function redactUrlToken(token: string, marker: string): string {
-  const leading = LEADING_SEPARATOR.exec(token)?.[0] ?? ''
-  const withoutLeading = token.slice(leading.length)
-  const trailing = TRAILING_BACKTICK.exec(withoutLeading)?.[0] ?? ''
-  const path = withoutLeading.slice(0, withoutLeading.length - trailing.length)
-  const scheme = schemeOf(path)
-  if (scheme === null || scheme.length <= 1) return token
-  if (schemeKind(scheme) !== 'hosted' || !path.startsWith('://', scheme.length)) return token
-  const rest = path.slice(scheme.length + 3)
-  const span = localPathSpanInUrl(rest)
-  if (span === null) return token
-  return `${leading}${path.slice(0, scheme.length + 3)}${rest.slice(0, span.start)}${marker}${rest.slice(span.end)}${trailing}`
-}
 
 /**
  * Finds the host-path candidates in `text`, left to right. Alternatives are
@@ -755,7 +829,7 @@ function matchAt(text: string, index: number): HostPathMatch | null {
           colon - index > 0 &&
           (afterSlashes >= text.length || !isDelimiterCode(text.charCodeAt(afterSlashes)))
         ) {
-          return { token: text.slice(index, readDelimited(text, afterSlashes)), index }
+          return { token: text.slice(index, readSchemeTokenEnd(text, afterSlashes)), index }
         }
       } else if (text.charCodeAt(colon + 1) === 0x2f) {
         // A scheme with a single slash: `file:/home/ada` is the same location
@@ -886,25 +960,13 @@ function matchAt(text: string, index: number): HostPathMatch | null {
  * Replaces every host-path token `replace` chooses to replace, leaving the rest
  * of the text alone. The replacer gets the token exactly as matched, including
  * a leading separator and any trailing backtick.
+ *
+ * A token is replaced whole or not at all — there is no partial rewrite (see
+ * the note above `findHostPathMatches`). A URL with no local-path span is never
+ * offered to the replacer as host-local, so `https://api.example.test?tenant=urn:uuid:1234`
+ * stays persistable and `https://cdn.example.com/x` prints unchanged.
  */
 export function replaceHostPathTokens(text: string, replace: (token: string) => string): string {
-  return replaceHostPathTokensWith(text, replace, replace)
-}
-
-/**
- * Replaces each host-path token with what `replace` returns, and, when the
- * token is a whole hosted URL that is host-local only because of one path or
- * query/fragment value, with what `replaceInUrl` returns instead: the token
- * with just that value replaced. A whole value is never hidden because of one
- * of its parts — `https://api.example.test?tenant=urn:uuid:1234` stays
- * persistable, and a URL whose path holds a drive path becomes
- * `https://host/[LOCAL_PATH]`, not `[LOCAL_PATH]`.
- */
-export function replaceHostPathTokensWith(
-  text: string,
-  replace: (token: string) => string,
-  replaceInUrl: (token: string) => string,
-): string {
   if (!text.includes('/') && !text.includes('\\') && !text.includes(':')) return text
   const matches = findHostPathMatches(text)
   if (matches.length === 0) return text
@@ -914,29 +976,11 @@ export function replaceHostPathTokensWith(
   const pieces: string[] = []
   let cursor = 0
   for (const match of matches) {
-    pieces.push(text.slice(cursor, match.index), replaceToken(match.token, replace, replaceInUrl))
+    pieces.push(text.slice(cursor, match.index), replace(match.token))
     cursor = match.index + match.token.length
   }
   pieces.push(text.slice(cursor))
   return pieces.join('')
-}
-
-/**
- * The replacement for one token: `replace` unless the token is a hosted URL
- * that is host-local because of one of its parts, in which case
- * `replaceInUrl` rewrites only that part.
- */
-function replaceToken(
-  token: string,
-  replace: (token: string) => string,
-  replaceInUrl: (token: string) => string,
-): string {
-  const replacement = replace(token)
-  if (replacement === token) return token
-  // A token the URL rewriter leaves alone (a bare path, a disk scheme, a
-  // nested URL in a value) is replaced whole, as before.
-  const inUrl = replaceInUrl(token)
-  return inUrl === token ? replacement : inUrl
 }
 
 /**

@@ -6,8 +6,7 @@ import {
   isSchemeCharacter,
   isServerRouteToken,
   isWhitespaceCode,
-  redactUrlToken,
-  replaceHostPathTokensWith,
+  replaceHostPathTokens,
 } from './route-path.js'
 
 /** JSON values accepted by output, logging, and telemetry boundaries. */
@@ -313,11 +312,13 @@ export function redactForOutput(value: unknown, seen: ReadonlySet<object> = new 
   if (value === null) return null
   if (typeof value === 'string') {
     if (hasSecretValue(value)) return REDACTED_VALUE
-    return replaceHostPathTokensWith(
-      value,
-      (token) =>
-        isHostLocalToken(token) && !isServerRouteToken(token) ? REDACTED_LOCAL_PATH : token,
-      (token) => redactUrlToken(token, REDACTED_LOCAL_PATH),
+    // One rule for every token, as on main: a hosted URL that names no place
+    // on this disk (an issuer, an ordinary page) is left alone, and any token
+    // that does is replaced whole. A URL with one local query value is
+    // therefore hidden whole too; hiding it all is the safe side, and "any
+    // span found" and "replace the token" cannot disagree.
+    return replaceHostPathTokens(value, (token) =>
+      isHostLocalToken(token) && !isServerRouteToken(token) ? REDACTED_LOCAL_PATH : token,
     )
   }
   if (typeof value === 'number') return Number.isFinite(value) ? value : String(value)
