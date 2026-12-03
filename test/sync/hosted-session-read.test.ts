@@ -37,6 +37,8 @@ const API_ORIGIN = 'http://127.0.0.1:9'
 
 const LOCAL_SESSION = SessionIdSchema.parse('66666666-6666-4666-8666-666666666666')
 const LOCAL_SANDBOX = SandboxIdSchema.parse('55555555-5555-4555-8555-555555555555')
+/** The `/v1/me` subject the cached metadata names for this fixture's account. */
+const HOSTED_SUBJECT = 'user-from-login'
 /** The `ses_` form `LifecycleService` accepts as a Session reference. */
 const HOSTED_SESSION_ID = `ses_${'1'.repeat(30)}`
 const HOSTED_CONFIG_SOURCE = DEFAULT_PROJECT_CONFIG.replace(
@@ -103,6 +105,12 @@ async function seedHostedSession(options: { readonly stale?: boolean } = {}): Pr
       issuer: endpoints.issuer,
       schemaVersion: 1 as const,
       scopes: [...endpoints.scopes],
+      // The cached `/v1/me` subject names the account, so the resolver picks
+      // the account directory without an identity read. Without it the
+      // resolver would have to reach `/v1/me`, and a run that cannot confirm
+      // the account fails closed (OCB-K16) rather than touching the shared
+      // root. The subject is not part of the provider's mapping scope.
+      subject: HOSTED_SUBJECT,
       updatedAt,
     }),
   )

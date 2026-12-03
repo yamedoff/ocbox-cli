@@ -557,6 +557,121 @@ describe('hosted API client adapter', () => {
     expect(requests[0]?.signal).not.toBeNull()
   })
 
+  it('builds the login identity URL with the shared route helper on a subpath deployment', async () => {
+    // The login reader used to rebuild `/v1/me` by its own string surgery. It
+    // now shares `hostedApiUrl`, so it must agree with the API client on the
+    // deployment subpath, a trailing `/v1`, and a trailing slash.
+    const urls: string[] = []
+    for (const apiOrigin of [
+      'https://api.test/deploy',
+      'https://api.test/deploy/v1',
+      'https://api.test/deploy/v1/',
+    ]) {
+      const reader = createLoginSubjectReader({
+        apiOrigin,
+        fetch: (input) => {
+          urls.push(String(input))
+          return Promise.resolve(jsonResponse({ actor: { userId: 'user-from-login' } }))
+        },
+        timeoutMilliseconds: 1_000,
+      })
+      await reader.readSubject('t'.repeat(48))
+    }
+    expect(urls).toEqual([
+      'https://api.test/deploy/v1/me',
+      'https://api.test/deploy/v1/me',
+      'https://api.test/deploy/v1/me',
+    ])
+  })
+
+  it('ends a hung login read at the API deadline, not the longer OAuth budget', async () => {
+    // `GET /v1/me` is a hosted API data call, so it takes the 10 s API
+    // deadline. The 30 s OAuth budget covers token exchange, refresh and
+    // revoke only; a login must not wait that long for an identity read.
+    vi.useFakeTimers()
+    try {
+      let abortedAt: number | undefined
+      const neverAnswers: FetchPort = (_input, init) => {
+        const startedAt = Date.now()
+        return new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            abortedAt = Date.now() - startedAt
+            reject(new Error('aborted'))
+          })
+        })
+      }
+      const reader = createLoginSubjectReader({
+        apiOrigin: 'https://api.test',
+        fetch: neverAnswers,
+      })
+      const read = reader.readSubject('t'.repeat(48)).then(
+        () => 'resolved',
+        (error: unknown) => error,
+      )
+      await vi.advanceTimersByTimeAsync(DEFAULT_API_TIMEOUT_MILLISECONDS - 1)
+      let settled = false
+      void read.then(() => {
+        settled = true
+      })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(settled).toBe(false)
+      // One more millisecond trips the API deadline, not the 30 s OAuth one.
+      await vi.advanceTimersByTimeAsync(1)
+      await expect(read).resolves.toMatchObject({ code: 'PROVIDER_TIMEOUT' })
+      expect(abortedAt).toBe(DEFAULT_API_TIMEOUT_MILLISECONDS)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('gives the login identity body the API body budget, not the request deadline', async () => {
+    // The identity body is read under its own budget. A body that trickles
+    // past the request deadline must still be readable, exactly like every
+    // other API response body.
+    const requestDeadline = 250
+    const chunkGap = 60
+    const chunks = [
+      '{"actor":{"userId":"user-from-login",',
+      '"scopes":["product:read"]',
+      '}',
+      '}',
+      '',
+      '',
+      '',
+      '',
+    ]
+    let chunksSent = 0
+    const server = await localApi((_request, response) => {
+      response.writeHead(200, { 'content-type': 'application/json' })
+      response.write(chunks[0] as string)
+      response.flushHeaders()
+      chunksSent = 1
+      let index = 1
+      const tick = (): void => {
+        if (index === chunks.length) {
+          response.end()
+          return
+        }
+        response.write(chunks[index] as string)
+        index += 1
+        chunksSent = index
+        setTimeout(tick, chunkGap)
+      }
+      setTimeout(tick, chunkGap)
+    })
+    const reader = createLoginSubjectReader({
+      apiOrigin: server.origin,
+      fetch: fetch,
+      timeoutMilliseconds: requestDeadline,
+    })
+    const started = performance.now()
+    const subject = await reader.readSubject('t'.repeat(48))
+    expect(subject).toBe('user-from-login')
+    expect(chunksSent).toBe(chunks.length)
+    // The body demonstrably took longer than the whole request deadline.
+    expect(performance.now() - started).toBeGreaterThan(requestDeadline)
+  })
+
   it('ends a hung login read at its deadline and reports no subject', async () => {
     const started = Date.now()
     const reader = createLoginSubjectReader({

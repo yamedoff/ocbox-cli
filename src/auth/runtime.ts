@@ -170,11 +170,11 @@ export interface CreateAuthSessionServiceOptions {
   readonly credentialStore?: CredentialStore
   readonly listenerFactory?: LoopbackListenerFactory
   /**
-   * Deadline for the login's one `/v1/me` read, defaulting to the shared
-   * hosted-request deadline. Tests pass a small value instead of waiting for
-   * the production 30 s.
+   * Deadline for the login's one `/v1/me` read until its response headers
+   * arrive, defaulting to the hosted API deadline. Tests pass a small value
+   * instead of waiting for the production 10 s.
    */
-  readonly httpTimeoutMilliseconds?: number
+  readonly identityTimeoutMilliseconds?: number
   /** Response-size ceiling for that read, defaulting to the hosted ceiling. */
   readonly maxResponseBytes?: number
 }
@@ -200,7 +200,7 @@ export function createAuthSessionService(
     // One `/v1/me` read with the fresh token records the subject in `auth.json`
     // at login, so the very next command can pick the account directory
     // offline. The read travels through the same authenticated transport every
-    // other call uses (origin binding, no redirects, user agent, the standard
+    // other call uses (origin binding, no redirects, user agent, the API
     // deadline, the response-size ceiling), carries the login's cancellation
     // signal, and never refreshes or touches the credential store. Any failure
     // or timeout leaves the metadata subjectless rather than failing the login.
@@ -210,9 +210,9 @@ export function createAuthSessionService(
         : (accessToken, signal) =>
             createLoginSubjectReader({
               fetch: fetchPort,
-              ...(options.httpTimeoutMilliseconds === undefined
+              ...(options.identityTimeoutMilliseconds === undefined
                 ? {}
-                : { timeoutMilliseconds: options.httpTimeoutMilliseconds }),
+                : { timeoutMilliseconds: options.identityTimeoutMilliseconds }),
               apiOrigin: endpoints.issuer,
               ...(options.maxResponseBytes === undefined
                 ? {}

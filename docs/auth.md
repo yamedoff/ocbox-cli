@@ -73,7 +73,9 @@ as every other call, and never through the credential store) to record
 other failure leaves the metadata without a subject and does not fail the
 login. Ctrl+C during the read cancels the login, and nothing is saved. A subject the
 metadata guards would refuse (for example a path-shaped user id) is dropped,
-so the login still commits.
+so the login still commits. In both those cases the login succeeded but the
+account is unconfirmed: the human output prints one line on stderr saying the
+next command needs the network (structured output stays one clean envelope).
 `--no-browser` forces the manual-open path, which prints the same safe
 authorization URL and keeps the listener active. `status` reports only
 logged-in/expiry/scope facts; when the access token has expired it
@@ -221,10 +223,16 @@ answers within an 8 second provisioning budget (`openapi/openapi.yaml:378`) and
 `createExecution` with `wait: true` answers within its 8000 ms completion
 window (`openapi/openapi.yaml:4086`). There is no environment variable or CLI
 flag that raises the 10 s header deadline: the value is a compile-time constant,
-and every production caller (`src/api/client/client.ts:112`,
-`src/auth/hosted-client.ts:251`, `src/auth/runtime.ts:308`) falls back to it
-without an override, so a caller that needs a longer wait must change the code
-and rebuild.
+and every production caller (`src/api/client/client.ts:130`,
+`src/auth/hosted-client.ts:280`, `src/auth/hosted-client.ts:366`,
+`src/auth/runtime.ts:339`) falls back to it without an override, so a caller
+that needs a longer wait must change the code and rebuild.
+
+The login's one `GET /v1/me` read is a hosted API data call, so it takes the
+same 10 s deadline and the same 30 s body budget
+(`src/auth/hosted-client.ts:366`). The longer 30 s OAuth budget
+(`DEFAULT_HTTP_TIMEOUT_MILLISECONDS`) covers the protocol exchanges only: token
+exchange, refresh and revoke.
 
 ## Integration gate
 
