@@ -123,10 +123,17 @@ describe('the four classifiers agree on a shared corpus', () => {
     { value: '~_svc/x', hostLocal: true },
     { value: 'Two boxes cost ~5 EUR a month.', hostLocal: false },
     { value: 'That is ~5/6 of the total.', hostLocal: false },
-    // A nested URL in a hosted URL's query or fragment stays visible; only the
-    // outer URL's path is read.
+    // A nested hosted URL in a query or fragment stays visible; a local path in
+    // a query or fragment value is host-local (fix round 5).
     { value: 'https://example.com/view?u=https://other.example/x', hostLocal: false },
     { value: 'https://example.com/view#u=https://other.example/x', hostLocal: false },
+    { value: 'https://host/x?path=C:\\Users\\Ada', hostLocal: true },
+    { value: 'https://host/v1/sizes#aC:\\Users\\Ada', hostLocal: true },
+    { value: 'https://host/a?b=C:/Users/Ada', hostLocal: true },
+    { value: 'https://example.com/view?next=/home/ada', hostLocal: true },
+    // The builder's next step from the re-check: an `=` in the path after an
+    // authority carries a drive-less POSIX path.
+    { value: '9_:aws k8s\uFEFFhttps+git://views.ws=/flowssh2', hostLocal: true },
     // A Unicode whitespace character separates a token exactly as a space does.
     { value: '\u00a0/Users/Ada/.ssh/id_rsa', hostLocal: true },
     { value: '\u3000/home/ada', hostLocal: true },
@@ -183,6 +190,11 @@ describe('the four classifiers agree on a shared corpus', () => {
       '`',
       '(',
       '=',
+      // Query and fragment separators: a path behind them is read by the
+      // query-value rule, which must agree with the other three classifiers.
+      '?',
+      '#',
+      '&',
       'file',
       'smb',
       'ftp',
@@ -299,6 +311,36 @@ describe('the scanner stays linear on the adversarial shapes', () => {
     // One scheme run of the body's length ending in a credential URL: the
     // shape an unbounded scheme run in a regular expression backtracks over.
     ['credential URL', (size) => `${'a'.repeat(Math.max(0, size - 19))}://user:pass@host/x`],
+    // Fix round 5 reads each query and fragment value, so the shapes that
+    // stress that walk are guarded too: a long query of `=`s, of `&`-separated
+    // parameters, of `=`-separated nested hosted URLs (the recursion), and a
+    // long fragment that never closes.
+    [
+      'query of equals',
+      (size) => `https://host/a?${'x='.repeat(Math.ceil(size / 2)).slice(0, size)}`,
+    ],
+    [
+      'query of parameters',
+      (size) => `https://host/a?${'x&'.repeat(Math.ceil(size / 2)).slice(0, size)}`,
+    ],
+    [
+      'nested hosted URLs',
+      (size) => `https://host/a?${'u=https://b?'.repeat(Math.ceil(size / 11)).slice(0, size)}`,
+    ],
+    [
+      'fragment of equals',
+      (size) => `https://host/a#${'x='.repeat(Math.ceil(size / 2)).slice(0, size)}`,
+    ],
+    ['path of equals', (size) => `https://host/${'x='.repeat(Math.ceil(size / 2)).slice(0, size)}`],
+    // A long run of `&`s before a single `=`: the shape a walk that rescans
+    // from each parameter's start would turn quadratic.
+    ['path ampersands then equals', (size) => `https://host/a${'&'.repeat(size - 13)}=/home/ada`],
+    ['query amp then equals', (size) => `https://host/a?x${'&'.repeat(size - 17)}=/home/ada`],
+    // The deepest nesting the rule follows, then stops.
+    [
+      'deep nesting',
+      (size) => `https://a?u=${'https://b?u='.repeat(Math.ceil(size / 12)).slice(0, size - 14)}`,
+    ],
   ]
 
   const SMALL = 65_536

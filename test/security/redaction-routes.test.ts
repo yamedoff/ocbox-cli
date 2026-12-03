@@ -246,6 +246,50 @@ describe('file and non-http URL schemes in a next step', () => {
 })
 
 /**
+ * The owner's fix-round-5 decision on over-redaction: a URL under a non-hosted
+ * scheme names a disk somewhere, and hiding more is the safe direction, so it
+ * stays `[LOCAL_PATH]`. That holds wherever the scheme is written — a bare
+ * next step, a query value, a fragment value or a path segment — and the
+ * hosted schemes (`http`, `https`, `ssh`, `git`, `ws`, `wss`) are the only
+ * ones that stay visible.
+ */
+describe('a non-hosted scheme is hidden as a local path', () => {
+  it.each([
+    'file:///home/ada/.ssh/id_rsa',
+    'smb://host/share/ada',
+    's3://bucket/key',
+    'gs://bucket/key',
+    'ftp://files.example.com/pub/ada',
+    'nfs://host/export/ada',
+    'vscode://file/home/ada/x',
+    'ssh2://host/share',
+    'https://host/x?u=file:///home/ada',
+    'https://host/x?u=smb://host/share',
+    'https://host/x?u=ftp://files/x',
+    'https://host/x#u=s3://bucket/key',
+    'https://host/x?next=gs://bucket/key',
+  ])('hides a URL under a non-hosted scheme: %s', (value) => {
+    expect(hasHostLocalPath(value)).toBe(true)
+    const redacted = redactForOutput(value)
+    expect(redacted).toContain('[LOCAL_PATH]')
+    for (const marker of ['file:', 'smb:', 's3:', 'gs:', 'ftp:', 'nfs:', 'vscode:', 'ssh2:']) {
+      expect(redacted).not.toContain(marker)
+    }
+    expect(findSensitiveMaterial(value)).toEqual([{ kind: 'local-path', path: [] }])
+    expect(RedactedDetailsSchema.safeParse({ nextStep: value }).success).toBe(false)
+  })
+
+  it.each(['http', 'https', 'ssh', 'git', 'ws', 'wss'])(
+    'keeps a URL under the hosted %s scheme visible when it names no local path',
+    (scheme) => {
+      const value = `${scheme}://host.example/a/b`
+      expect(hasHostLocalPath(value)).toBe(false)
+      expect(redactForOutput(value)).toBe(value)
+    },
+  )
+})
+
+/**
  * The review's decision 2: `ssh://`, `git://`, `ws://` and `wss://` name
  * hosted places, exactly as http(s) does, so a git remote survives whichever
  * way it is spelled. Only disk schemes are host-local.
@@ -541,27 +585,47 @@ describe('server routes with one trailing slash', () => {
 })
 
 /**
- * The re-check's decision: only a hosted URL's *path* is read for a local path
- * form, never its query or its fragment. A nested URL in a query is a hosted
- * place's link — `?u=https://other.example/x` names a page on another service,
- * not the caller's disk — and the `s://` inside it is never read as the drive
- * letter `s`. Every rule-B case (a path form in the outer URL's path) stays
- * redacted.
+ * Fix round 5's rule: a hosted URL's path is read for a local path form, and so
+ * is each *value* in its query and fragment. Round 3 read the path only, so
+ * `https://host/x?path=C:\Users\Ada` printed the path; main redacted it.
+ *
+ * A query value that is another hosted page is still not a place on this
+ * disk — `?u=https://other.example/x` names a page on another service — but a
+ * value that is a drive path, a UNC path, a rooted POSIX path, a home path, or
+ * a URL under a disk scheme (see decision 2 in the PR body) is host-local.
  */
-describe('only the URL path is read, never the query or fragment', () => {
+describe('the URL path and each query and fragment value are read', () => {
   it.each([
     'https://example.com/view?u=https://other.example/x',
     'https://example.com/login?redirect_uri=https://app.example.com/cb',
     'https://example.com/view#https://other.example/x',
-    'https://example.com/view?next=/home/ada',
     'https://example.com/view#/home/ada',
-    'https://host/a?b=C:/Users/Ada',
-    'https://host?x=ftp://files/x',
-  ])('keeps a nested URL or path in a query or fragment visible: %s', (value) => {
+    'https://host/a?path=docs&next=%2Fapp%2Fbilling',
+    'https://host/a?q=c::',
+    'https://host/a?q=x:y',
+  ])('keeps a nested hosted URL or a query label visible: %s', (value) => {
     expect(hasHostLocalPath(value)).toBe(false)
     expect(redactForOutput(value)).toBe(value)
     expect(findSensitiveMaterial(value)).toEqual([])
     expect(RedactedDetailsSchema.safeParse({ nextStep: value }).success).toBe(true)
+  })
+
+  it.each([
+    { value: 'https://host/x?path=C:\\Users\\Ada', leaked: 'C:\\Users\\Ada' },
+    { value: 'https://host/v1/sizes#aC:\\Users\\Ada', leaked: 'C:\\Users\\Ada' },
+    { value: 'https://host/a?b=C:/Users/Ada', leaked: 'C:/Users/Ada' },
+    { value: 'https://example.com/view?next=/home/ada', leaked: '/home/ada' },
+    { value: 'https://host/x?next=%2Fhome%2Fada&to=/home/ada', leaked: '/home/ada' },
+    { value: 'https://host/x?dir=~/.ssh/id_rsa', leaked: '~/.ssh/id_rsa' },
+    { value: 'https://host/x?share=//server/share/file', leaked: '//server/share/file' },
+    { value: 'https://host/x?share=\\\\server\\share\\x', leaked: '\\\\server\\share' },
+    { value: 'https://host/x?u=ftp://files/x', leaked: 'ftp://files/x' },
+  ])('redacts a path form in a query or fragment value: $value', ({ value, leaked }) => {
+    expect(hasHostLocalPath(value)).toBe(true)
+    expect(redactForOutput(value)).not.toContain(leaked)
+    expect(redactForOutput(value)).toContain('[LOCAL_PATH]')
+    expect(findSensitiveMaterial(value)).toEqual([{ kind: 'local-path', path: [] }])
+    expect(RedactedDetailsSchema.safeParse({ nextStep: value }).success).toBe(false)
   })
 
   it.each([

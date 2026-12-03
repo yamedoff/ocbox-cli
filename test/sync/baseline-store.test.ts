@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -9,7 +9,12 @@ import {
   SessionIdSchema,
   UtcTimestampSchema,
 } from '../../src/contracts.js'
-import { createVerifiedBaseline } from '../../src/sync/baseline.js'
+import {
+  canonicalSnapshotJsonl,
+  createVerifiedBaseline,
+  SyncSnapshotEntrySchema,
+  VerifiedSyncBaselineSchema,
+} from '../../src/sync/baseline.js'
 import { SyncBaselineStore, SyncBaselineStoreError } from '../../src/sync/baseline-store.js'
 import { scanSourceManifest } from '../../src/sync/manifest.js'
 
@@ -137,6 +142,47 @@ describe('sync baseline store', () => {
     await store.clearPending()
     expect(await store.loadPending()).toBeNull()
     expect(await store.load()).toEqual(baseline)
+  })
+
+  /**
+   * Fix round 5: a host path in a URL's query or fragment is a host path, and
+   * the baseline guard must refuse a document carrying one. A manifest path
+   * may not hold a colon, so the shape a baseline can carry is the home path
+   * `?q=~/.ssh/id_rsa`; before the round the guard read only the URL's path and
+   * let it through.
+   */
+  it('refuses a baseline whose path hides a home path in a query value', async () => {
+    const state = await root()
+    const source = await root()
+    const entries = [
+      SyncSnapshotEntrySchema.parse({
+        path: 'view?q=~/.ssh/id_rsa',
+        type: 'file',
+        size: 1,
+        sha256: 'a'.repeat(64),
+        mode: 0o644,
+        linkTarget: null,
+      }),
+    ]
+    const document = {
+      schemaVersion: 1 as const,
+      verified: true as const,
+      verifiedAt: TIMESTAMP,
+      snapshotSha256: createHash('sha256').update(canonicalSnapshotJsonl(entries)).digest('hex'),
+      entries,
+    }
+    // The document is well-formed for the schema; only the safety guard
+    // refuses it. That is what makes the refusal the guard's and not the
+    // schema's.
+    const parsed = VerifiedSyncBaselineSchema.parse(document)
+    const store = new SyncBaselineStore(state, PROJECT_ID, SESSION_ID, source)
+    await expect(store.save(parsed)).rejects.toMatchObject({ code: 'UNSAFE_BASELINE' })
+
+    // A hand-written document is refused on load the same way.
+    const path = baselinePath(state, source)
+    await mkdir(join(path, '..'), { recursive: true })
+    await writeFile(path, `${JSON.stringify(document)}\n`, 'utf8')
+    await expect(store.load()).rejects.toMatchObject({ code: 'UNSAFE_BASELINE' })
   })
 
   it('fails closed on a corrupt pending document', async () => {

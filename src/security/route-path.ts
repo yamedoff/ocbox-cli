@@ -43,11 +43,15 @@ export function isClassifiableLength(value: string): boolean {
  *   hosted scheme may still carry a path on the caller's own disk — a drive
  *   path (`https://C:/Users/Ada`, `https://host/C:/Users/Ada`), a UNC path
  *   (`https://\\server\share`) or a home path (`https://~/x`) — so the part
- *   after the `://` is read for a local path form. Only the URL's *path* is
- *   read: what follows an authority (`https://host/home/ada`) is a path on that
- *   host, and the query and fragment are never read at all, so a nested URL
- *   (`https://example.com/view?u=https://other.example/x`) keeps its target
- *   visible and a `scheme://` inside the rest is never read as a drive letter.
+ *   after the `://` is read for a local path form, and so is each *value* in
+ *   its query and fragment. What follows an authority (`https://host/home/ada`)
+ *   is a path on that host and stays visible; a query value that is another
+ *   hosted page (`https://example.com/view?u=https://other.example/x`) keeps
+ *   its target visible too. But a query or fragment value that is a local path
+ *   is a place on this disk: `https://host/x?path=C:\Users\Ada` and
+ *   `https://host/v1/sizes#aC:\Users\Ada` are host-local. A value is read by
+ *   the same rule a bare token is, so a `scheme://` in it is never read as a
+ *   drive letter.
  * - Any other scheme (`file:`, `smb:`, `ftp:`, `vscode:`, `nfs:` and every
  *   unknown one) names a disk somewhere, so the URL is a token with or without
  *   a path: `smb://host` and `smb://host/` are both redacted. `file:` with a
@@ -240,6 +244,9 @@ const UNC_WINDOWS_ANYWHERE = /\\\\[^\\]+\\/
  * word character (`https://host/a/https://b`), where the `s` is the last letter
  * of the inner scheme and not a drive letter. A single-slash `letter:/` is
  * never a scheme tail (a drive path with one separator is main's `C:/`).
+ *
+ * The run is read once, left to right, so the caller pays for it once per
+ * string.
  */
 function hasDriveOrUncPath(path: string): boolean {
   if (UNC_WINDOWS_ANYWHERE.test(path)) return true
@@ -248,7 +255,7 @@ function hasDriveOrUncPath(path: string): boolean {
     if (path.charCodeAt(index + 1) !== 0x3a) continue
     const next = path.charCodeAt(index + 2)
     if (next !== 0x2f && next !== 0x5c) continue
-    const doubled = next === 0x2f && path.charCodeAt(index + 3) === 0x2f
+    const doubled = next === 0x2f && index + 3 < path.length && path.charCodeAt(index + 3) === 0x2f
     if (doubled && index > 0 && isAsciiAlphanumeric(path.charCodeAt(index - 1))) continue
     return true
   }
@@ -256,10 +263,9 @@ function hasDriveOrUncPath(path: string): boolean {
 }
 
 /**
- * The end of the path part of a URL written after `scheme://`: the first `?`
- * (query) or `#` (fragment), if any, before the token's end. A URL's query and
- * fragment name parameters and anchors, not places on a disk — `?u=https://…`
- * is a nested URL, not the drive path `s://…` — so the rule reads neither.
+ * The end of the URL's path: the first `?` (query) or `#` (fragment), if any,
+ * or the whole string. What follows is the query or fragment, which is read
+ * separately (see `hasLocalPathInValues`).
  */
 function urlPathEnd(rest: string): number {
   const query = rest.indexOf('?')
@@ -270,27 +276,189 @@ function urlPathEnd(rest: string): number {
   return Math.min(query, fragment)
 }
 
+/** The deepest query the rule follows before it stops; see `MAX_NESTED_URL_DEPTH`. */
+const MAX_NESTED_URL_DEPTH = 16
+
 /**
- * True when the part of a URL after its `://` names a place on the caller's
- * disk. Only the URL's path is read, never its query or fragment; and when the
- * URL has an authority (`//host/…`), the path starts after that host, so
- * `https://host/C:/Users/Ada` (a drive path as a first path segment) is caught
- * while `https://host/home/ada` (a path on the host) is not. A URL with an
- * empty authority (`ssh:///home/ada`, `https://~/x`) has its path right after
- * the `//`, as a POSIX root or a home path.
+ * True when a URL's path, or a query or fragment *value*, names a place on the
+ * caller's disk. `text` is the path part of a URL whose `scheme://` (and, at a
+ * query value, the value's own scheme and authority) has been taken off.
+ *
+ * The path's authority rules still apply: a path that starts with `/` or `~`
+ * was written without an authority (`ssh:///home/ada`, `https://~/x`), so it
+ * is read as a bare token's path; otherwise the first segment is an authority
+ * (`host`, `user@host:port`) and a drive or UNC path anywhere in what follows
+ * names the caller's disk.
+ *
+ * A query or fragment is split into its `&`-separated parameters, and each
+ * parameter into a name and a value at its first `=`; only the *values* are
+ * read, because a parameter's name is a label (`?path=…`) and never a
+ * location. A value is read by the same rule, so a nested URL is read as a URL
+ * (`?u=https://other.example/x` stays visible) and a nested query is followed
+ * (`?u=https://b?x=/c` is host-local) up to `MAX_NESTED_URL_DEPTH` levels.
+ *
+ * Every character belongs to one piece and is looked at a constant number of
+ * times, so the cost is linear in the string.
  */
-function isLocalPathInUrl(rest: string): boolean {
-  const end = urlPathEnd(rest)
-  if (end === 0) return false
-  const head = rest.slice(0, end)
-  // An empty authority: the path starts right after the `//`, so it is read
-  // as a bare token's path — a rooted POSIX path (`ssh:///home/ada`), a UNC
-  // path (`ssh:////server/share`) or a home path (`https://~/x`).
-  if (head.startsWith('/') || head.startsWith('~')) return isLocalPathForm(head)
-  // An authority (`host`, `user@host:port`) or a drive path written in its
-  // place (`https://C:/Users/Ada`). A drive or UNC path anywhere in what
-  // follows names the caller's disk, a drive path as a path segment included.
-  return hasDriveOrUncPath(head)
+function isLocalPathInUrl(text: string, depth = 0): boolean {
+  if (text === '') return false
+  const pathEnd = urlPathEnd(text)
+  const path = text.slice(0, pathEnd)
+  if (path !== '') {
+    if (path.startsWith('/') || path.startsWith('~')) {
+      if (isLocalPathForm(path)) return true
+    } else if (hasDriveOrUncPath(path)) {
+      return true
+    } else if (hasLocalPathAfterEquals(path, depth)) {
+      // A drive path on the far side of an `=` in the path is a path too:
+      // `https+git://views.ws=/flowssh2` has one after the authority. The
+      // path is never read as a bare value: `localhost:8080` is an authority,
+      // and the `localhost:` in it is not a scheme.
+      return true
+    }
+  }
+  if (pathEnd === text.length) return false
+  // The query or fragment, without the `?` or `#` that opens it.
+  return hasLocalPathInValues(text.slice(pathEnd + 1), depth)
+}
+
+/**
+ * True when a URL path holds an `=` whose value names a place on the caller's
+ * disk (`https+git://views.ws=/flowssh2`). Only the value side of an `=` is
+ * read: the authority before it (`views.ws`, `host:443`) is a host name, and a
+ * host name is never a scheme or a drive path. A path with no `=` costs one
+ * pass.
+ */
+function hasLocalPathAfterEquals(path: string, depth: number): boolean {
+  // One forward walk over the path; `indexOf` from each parameter's start
+  // would rescan a long run of `&`s up to a distant `=`, which is quadratic.
+  let cursor = 0
+  let equals = -1
+  while (cursor <= path.length) {
+    const code = cursor < path.length ? path.charCodeAt(cursor) : 0x26
+    if (code === 0x26) {
+      if (equals !== -1 && isLocalPathValue(path, equals + 1, cursor, depth)) return true
+      equals = -1
+    } else if (equals === -1 && code === 0x3d) {
+      equals = cursor
+    }
+    cursor += 1
+  }
+  return false
+}
+
+/**
+ * True when a query, fragment, or URL path's text holds a parameter whose
+ * value names a place on the caller's disk. The text is split at each `&` into
+ * parameters, and each parameter at its first `=` into a name and a value;
+ * names are not read, because a parameter's name is a label (`?path=…`) and
+ * never a location.
+ *
+ * A value after `=` is read by the full value rule — every local-path form
+ * counts there, `=` being main's separator (`?next=/home/ada` is a place on
+ * this disk). A parameter with no `=` is a bare piece, and there the rule
+ * mirrors main exactly: main's token rule sees a rooted POSIX path only after
+ * one of its separators (`=`, a space, a quote, `(`), and neither `#` nor `&`
+ * is one, so `#/home/ada` names no place on this disk and stays visible. A
+ * drive path in the same fragment (`#aC:\\Users\\Ada`) is caught, because
+ * main's drive form needs no separator; a piece that is a whole URL is read as
+ * a URL (`#https://other.example/x` is another page).
+ *
+ * Each parameter is found by one forward walk — `indexOf` from the current
+ * position would rescan the whole string on every parameter, which is
+ * quadratic in the number of parameters — and each character is looked at a
+ * constant number of times.
+ */
+function hasLocalPathInValues(text: string, depth: number): boolean {
+  let parameterStart = 0
+  while (parameterStart <= text.length) {
+    // Read the parameter up to its `&`, noting the first `=`.
+    let parameterEnd = parameterStart
+    let equals = -1
+    while (parameterEnd < text.length) {
+      const code = text.charCodeAt(parameterEnd)
+      if (code === 0x26) break
+      if (equals === -1 && code === 0x3d) equals = parameterEnd
+      parameterEnd += 1
+    }
+    if (equals !== -1) {
+      if (isLocalPathValue(text, equals + 1, parameterEnd, depth)) return true
+    } else if (parameterStart < parameterEnd) {
+      if (isLocalPathInBarePiece(text, parameterStart, parameterEnd, depth)) return true
+    }
+    parameterStart = parameterEnd + 1
+  }
+  return false
+}
+
+/**
+ * True when a query or fragment parameter with no `=` names a place on the
+ * caller's disk. Main's token rule saw such a piece as part of one run, so:
+ *
+ * - a drive path (`#aC:\Users\Ada`) or a UNC path (`#\\server\share`) is
+ *   caught anywhere in the piece, both forms needing no separator;
+ * - a rooted POSIX path is caught only when it opens the piece after the `?`
+ *   or `#` — neither `#` nor `&` is a separator main's rule accepts, and a
+ *   `/` after another character has no separator before it (`#/home/ada`
+ *   stays visible, as it did on main);
+ * - a home path and a URL are read from the piece's start, a home path
+ *   needing the separator main required.
+ */
+function isLocalPathInBarePiece(text: string, start: number, end: number, depth: number): boolean {
+  const first = text.charCodeAt(start)
+  const rooted = first === 0x2f && text.charCodeAt(start + 1) !== 0x2f
+  if (!rooted && isLocalPathValue(text, start, end, depth)) return true
+  return hasDriveOrUncPath(text.slice(start, end))
+}
+
+/**
+ * True when the value `text[start, end)` names a place on the caller's disk.
+ * `start` is just after the `=` between a parameter's name and its value, or
+ * the start of a bare query or fragment piece.
+ *
+ * A value that is a URL — hosted or not — is read by the URL rule: another
+ * hosted page stays visible, while a disk scheme (`ftp://`) is host-local. The
+ * scheme run is read from this value's start only, so a `host:port` in the
+ * middle is never a scheme. A drive path (`C:\\Users\\Ada`, `aC:\\Users\\Ada`)
+ * or a UNC path is host-local anywhere in the value; a rooted POSIX path or a
+ * home path counts at the value's start, where main's separator rule would
+ * have seen it.
+ */
+function isLocalPathValue(text: string, start: number, end: number, depth: number): boolean {
+  if (start >= end) return false
+  const length = end - start
+  const scheme = valueScheme(text, start, end)
+  // A one-letter "scheme" is a drive letter (`C:/…`), exactly as on the token
+  // rule: only a run of two or more characters names a scheme at all.
+  if (scheme !== null && scheme.length > 1) {
+    const schemeEnd = start + scheme.length + 3
+    if (!NETWORK_SCHEMES.has(schemeFamily(scheme))) return true
+    return depth < MAX_NESTED_URL_DEPTH && isLocalPathInUrl(text.slice(schemeEnd, end), depth + 1)
+  }
+  const first = text.charCodeAt(start)
+  // A value that starts with `//` is the POSIX UNC spelling; one that starts
+  // with a single `/` is a rooted POSIX path. A bare `/` names nothing, as it
+  // does not at the end of text.
+  if (first === 0x2f) {
+    if (length > 1 && text.charCodeAt(start + 1) === 0x2f) return true
+    return length > 1 && isLocalPathForm(text.slice(start, end))
+  }
+  if (first === 0x7e && HOME_RELATIVE.test(text.slice(start, end))) return true
+  return hasDriveOrUncPath(text.slice(start, end))
+}
+
+/**
+ * The scheme run `[A-Za-z][A-Za-z0-9+.-]{0,31}:` that starts at `start` and
+ * ends before `end`, lowercased and without the colon, or null. It applies the
+ * same bound `schemeOf` does, without allocating a string for the whole value.
+ */
+function valueScheme(text: string, start: number, end: number): string | null {
+  if (!isAsciiLetter(text.charCodeAt(start))) return null
+  const limit = Math.min(end, start + MAX_SCHEME_LENGTH)
+  let cursor = start + 1
+  while (cursor < limit && isSchemeCharacter(text.charCodeAt(cursor))) cursor += 1
+  if (text.charCodeAt(cursor) !== 0x3a) return null
+  return text.slice(start, cursor).toLowerCase()
 }
 
 /**
