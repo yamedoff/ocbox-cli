@@ -63,6 +63,13 @@ allowedHosts = []
 directInbound = "blocked"
 previews = "authenticated_only"
 
+# This CLI sends no telemetry. The only background work it can start is an
+# optional local warm-session daemon; set background = false to start none.
+# DO_NOT_TRACK=1 or OCBOX_TELEMETRY=0 in the environment turns it off too, and
+# a variable that says "on" wins over this table.
+[privacy]
+# background = true
+
 # A hosted box stops after 15 minutes with no command running; the service
 # sets that. Without a maximum runtime a box lives as long as its size allows
 # (\`ocbox sizes\`). Set one to ask for a shorter lifetime; it is sent when the
@@ -356,13 +363,14 @@ export async function createLifecycleService(
     options.warmSessions === true &&
     config.provider.name === 'ocbox' &&
     hostedProjectId !== undefined &&
-    warmSessionsEnabled(process.env)
+    warmSessionsEnabled(process.env, config.privacy)
       ? createWarmSessionCache({
           // Environment is an index signature; bracket access is required by TypeScript.
           // biome-ignore lint/complexity/useLiteralKeys: see explanation above
           apiUrl: flags['api-url'] ?? process.env['OCBOX_API_URL'] ?? DEFAULT_API_URL,
           environment: process.env,
           projectId: hostedProjectId,
+          privacy: config.privacy,
           stateDirectory,
         })
       : undefined

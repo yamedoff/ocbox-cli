@@ -384,6 +384,12 @@ export class WarmSessionServer {
 
   async #dispatch(request: WarmRequest): Promise<WarmResponse> {
     if (request.op === 'ping') return { ok: true, v: 1 }
+    if (request.op === 'shutdown') {
+      // A later command has background work switched off; this daemon must not
+      // outlive that choice. The reply is written before the socket closes.
+      setImmediate(() => void this.close().then(() => this.#onIdle?.()))
+      return { ok: true, v: 1 }
+    }
     if (request.op === 'remember') {
       this.#remember(request.hostedSessionId, request.session)
       return { ok: true, v: 1 }
