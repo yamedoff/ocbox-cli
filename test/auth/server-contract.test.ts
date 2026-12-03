@@ -16,7 +16,7 @@ import { OcboxError } from '../../src/errors/index.js'
  * (the `test/s12-oauth.test.ts` assertions and the `scripts/probes/s12-cli-oauth.mjs`
  * probe in the product repo), including the fields the CLI does not use. A
  * future server change that breaks the CLI now breaks these tests first, in the
- * repository, instead of breaking a user's sign-in on staging.
+ * repository, instead of breaking a user's sign-in against the hosted API.
  */
 
 /** The token answer the server sends for `grant_type=authorization_code` (and for refresh). */
