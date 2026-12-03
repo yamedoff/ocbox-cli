@@ -11,5 +11,8 @@ aa16461b71844f47196c34be577f1bb7d406223b:test/lifecycle/session-ref-and-refusals
 # Synthetic OAuth token fixture in the server contract test (commit 8d78bb8), replaced with plain placeholders since.
 8d78bb893d76e184cd155cd067354ca0319ac760:test/auth/server-contract.test.ts:generic-api-key:24
 8d78bb893d76e184cd155cd067354ca0319ac760:test/auth/server-contract.test.ts:generic-api-key:28
-# The pinned contract's own SHA-256 in the generated client (public by design; it names a public file).
+# Two public identifiers the generated client must embed for its drift gate: the pinned
+# product commit (line 12) and the vendored contract's SHA-256 (line 13). Neither is a
+# credential; the Gitleaks generic-api-key rule reads the 40- and 64-hex values as keys.
+ac922be7d3075bca8ca7138c73076b2f9a13508d:src/api/generated/client.ts:generic-api-key:12
 ac922be7d3075bca8ca7138c73076b2f9a13508d:src/api/generated/client.ts:generic-api-key:13
