@@ -16,6 +16,7 @@ import {
 } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { homedir, tmpdir } from 'node:os'
+import { PassThrough } from 'node:stream'
 import { basename, delimiter, dirname, join } from 'node:path'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { newRequestId } from '../../src/auth/errors.js'
@@ -1204,6 +1205,50 @@ describe('ocbox update', () => {
     expect((error as OcboxError).message).not.toContain('supersecret')
   })
 
+  it('quotes a POSIX restore path so a copy-paste in sh restores it literally', async () => {
+    // Each name holds what an unquoted (or double-quoted) `mv` would break on:
+    // a quote, a backtick, a `$(...)` substitution, a `$VAR` reference and a
+    // space. The printed command is run in a real `/bin/sh` and must move the
+    // directory to exactly that name, with nothing expanded on the way.
+    const hostile = ['with"quote', 'with`tick', 'with$(id)', 'with$HOME', 'with space']
+    for (const name of hostile) {
+      const directory = join(root, `restore-quote-${++installCounter}`)
+      const backup = join(directory, `${name}-backup`)
+      const target = join(directory, `${name}-target`)
+      await mkdir(backup, { recursive: true })
+      await writeFile(join(backup, 'marker'), name)
+      const command = restoreCommand(backup, target)
+      // POSIX form is single-quoted with '\'' escaping, never double quotes
+      // around the path.
+      expect(command).toBe(`mv '${backup.replaceAll("'", "'\\''")}' '${target}'`)
+      expect(command.startsWith("mv '")).toBe(true)
+      execFileSync('/bin/sh', ['-c', command], { stdio: 'pipe' })
+      // The restore landed at exactly the target path, and the backup is gone.
+      expect(await readFile(join(target, 'marker'), 'utf8')).toBe(name)
+      await expect(stat(backup)).rejects.toThrow()
+      // No substitution ran: no `id` output or expanded HOME turned up in the
+      // directory listing, and the two names are the only entries.
+      expect((await readdir(directory)).sort()).toEqual([`${name}-target`])
+    }
+  })
+
+  it('prints a PowerShell restore as a single-quoted -LiteralPath command', () => {
+    // A string-level check of the Windows form: single-quoted literals are
+    // what keep `$`, backticks and `"` literal, `''` is the escape for one
+    // quote, and `-LiteralPath` keeps `[`/`]` from wildcard expansion.
+    const backup = "C:\\Users\\Ada O'Brien\\opencloudbox.ocbox-old-42"
+    const target = "C:\\Users\\Ada O'Brien\\opencloudbox"
+    const command = restoreCommand(backup, target, 'win32')
+    expect(command).toBe(
+      "Move-Item -LiteralPath 'C:\\Users\\Ada O''Brien\\opencloudbox.ocbox-old-42' " +
+        "'C:\\Users\\Ada O''Brien\\opencloudbox'",
+    )
+    expect(command).not.toContain('"')
+    // A metacharacter-heavy path stays inside one pair of single quotes.
+    const dollars = restoreCommand('C:\\a $HOME `id` "q"\\b', 'C:\\c', 'win32')
+    expect(dollars).toBe("Move-Item -LiteralPath 'C:\\a $HOME `id` \"q\"\\b' 'C:\\c'")
+  })
+
   it('maps the double-failure restore command into the command error without paths', () => {
     const backup = join(root, 'prefix', 'lib', 'node_modules', 'opencloudbox.ocbox-old-4242')
     const target = join(root, 'prefix', 'lib', 'node_modules', 'opencloudbox')
@@ -1601,11 +1646,33 @@ describe('ocbox update command', () => {
       restoreHome()
     }
 
-    const lines = output
-      .split('\n')
-      .filter(Boolean)
-      .map((line) => JSON.parse(line) as Record<string, unknown>)
+    const rawLines = output.split('\n').filter(Boolean)
+    const lines = rawLines.map((line) => JSON.parse(line) as Record<string, unknown>)
     expect(lines.map((envelope) => envelope['name'])).toEqual(['update.backup', 'update.installed'])
+    // The event is the writer's sorted-key envelope, not a hand-built
+    // `JSON.stringify`: its keys come out alphabetically like every other
+    // envelope's, so `data` precedes `kind` precedes `name` and so on.
+    expect(Object.keys(lines[0] ?? {})).toEqual([
+      'data',
+      'kind',
+      'name',
+      'schemaVersion',
+      'timestamp',
+    ])
+    expect(Object.keys((lines[0]?.['data'] ?? {}) as Record<string, unknown>)).toEqual([
+      'backupPath',
+      'reason',
+      'restoreCommand',
+      'targetPath',
+    ])
+    // The result envelope on the next line has the same sorted key order.
+    expect(Object.keys(lines[1] ?? {})).toEqual([
+      'data',
+      'kind',
+      'name',
+      'schemaVersion',
+      'timestamp',
+    ])
     // The event line keeps its own one-line envelope with the real paths, and
     // the result envelope carries the currentVersion data only.
     const event = lines[0]?.['data'] as Record<string, unknown>
@@ -1620,9 +1687,115 @@ describe('ocbox update command', () => {
     )
   })
 
-  it('reports a lone backup beside an npm-global prefix the running copy cannot resolve', async () => {
+  it('delivers a deferred signal after the run, and the result line survives a pipe', async () => {
+    // The command must hand back a SIGINT it deferred mid-swap: if
+    // `deliverDeferredSignal()` is removed from `run`, the queued signal is
+    // simply dropped and the process would exit 0 with no signal at all, so
+    // this asserts the death by SIGINT. stdout is a real pipe with a reader
+    // that pauses, so the result line is still queued in this process when
+    // the signal is delivered: without the flush the pipe would lose it.
+    const { packageRoot, prefix } = await makeInstalled('0.1.0')
+    fakeRunningPackage.root = packageRoot
+    saved['npm_config_prefix'] = process.env['npm_config_prefix']
+    process.env['npm_config_prefix'] = prefix
+    const newer = join(root, `release-command-deferred-${++installCounter}`)
+    await mkdir(newer, { recursive: true })
+    await makeTarball('99.0.6', newer)
+    process.env['OCBOX_RELEASE_BASE'] = newer
+    // The real install step, with one seam: SIGINT this process at the
+    // swap-in rename, exactly where a Ctrl-C during an update lands. The
+    // replacement is a real staged package, so the swap completes.
+    const staged = join(root, `deferred-staged-${++installCounter}`)
+    await mkdir(join(staged, 'dist'), { recursive: true })
+    await writeFile(
+      join(staged, 'package.json'),
+      JSON.stringify({ name: 'opencloudbox', version: '99.0.6' }),
+    )
+    fakeRunningPackage.install = async (_tarball, layout) => {
+      await replaceInstalledPackage(layout.packageRoot, staged, async (from, to) => {
+        if (to === layout.packageRoot) process.emit('SIGINT', 'SIGINT')
+        await rename(from, to)
+      })
+    }
+    const events: string[] = []
+    // The command's delivery is `process.kill(process.pid, signal)`: record it
+    // instead of killing the test runner, and note where it fell in the
+    // sequence of writes.
+    const savedKill = process.kill
+    process.kill = ((pid: number, signal?: NodeJS.Signals | number) => {
+      if (pid === process.pid && typeof signal === 'string' && signal !== 'SIGKILL') {
+        events.push(`deliver:${signal}`)
+        return true
+      }
+      return savedKill(pid, signal)
+    }) as typeof process.kill
+    // The result line goes to a paused pipe, whose one-byte high-water mark
+    // says every real write was backpressured. The zero-length write the
+    // flush adds is the only one whose callback is queued behind a reader
+    // that has not run yet: the pipe is never read, so that callback is the
+    // flush finishing, and the signal must be delivered only after it.
+    const pipe = new PassThrough({ highWaterMark: 1 })
+    const written: string[] = []
+    const received: string[] = []
+    const savedWrite = process.stdout.write
+    process.stdout.write = ((chunk: string, callback?: unknown) => {
+      written.push(String(chunk))
+      const accepted = pipe.write(chunk)
+      if (typeof callback === 'function') {
+        // The flush write: only now does a reader start, so everything
+        // queued above drains in order, and the callback — the flush
+        // finishing — fires once the queue is empty.
+        pipe.on('data', (queued: Buffer) => received.push(String(queued)))
+        const settle = (): void => {
+          if (pipe.readableLength > 0) {
+            setImmediate(settle)
+            return
+          }
+          events.push('flushed')
+          ;(callback as (error?: Error | null) => void)(null)
+        }
+        setImmediate(settle)
+      }
+      return accepted
+    }) as typeof process.stdout.write
+    // The flush reads `writableLength` off the stream it is given, so the
+    // shim has to report the pipe's queue, not the real stdout's.
+    Object.defineProperty(process.stdout, 'writableLength', {
+      configurable: true,
+      get: () => pipe.writableLength,
+    })
+    let output = ''
+    try {
+      await Update.run(['--json'], { root: process.cwd() })
+      // Everything the run wrote came through the paused pipe, in order.
+      output = received.join('')
+    } finally {
+      process.stdout.write = savedWrite
+      delete (process.stdout as { writableLength?: number }).writableLength
+      process.kill = savedKill
+      fakeRunningPackage.install = undefined
+      fakeRunningPackage.root = ''
+    }
+
+    // The flush finished before the signal was handed back, and the deferred
+    // SIGINT was delivered exactly once: without `deliverDeferredSignal()` in
+    // `run` it is dropped, and without the flush it fires first.
+    expect(events).toEqual(['flushed', 'deliver:SIGINT'])
+    // The result line survived the pipe whole, and the swap happened.
+    const envelope = JSON.parse(output) as Record<string, unknown>
+    expect(envelope['name']).toBe('update.installed')
+    expect((envelope['data'] as Record<string, unknown>)['updated']).toBe(true)
+    expect(JSON.parse(await readFile(join(packageRoot, 'package.json'), 'utf8')).version).toBe(
+      '99.0.6',
+    )
+    expect(written.join('')).toContain('"updated": true')
+  })
+
+  it('reports a lone backup beside an npm-global prefix on a real update', async () => {
     // The running copy is gone (an interrupted swap), so the only way to find
-    // its backup is the `npm prefix -g` list, not `currentPackageRoot()`.
+    // its backup is the `npm prefix -g` list, not `currentPackageRoot()`. A
+    // real update (not `--check`) needs that list for the swap too, so it is
+    // the mode that scans it.
     const prefix = join(root, `npm-global-${++installCounter}`)
     const target = join(prefix, 'lib', 'node_modules', 'opencloudbox')
     const backup = `${target}.ocbox-old-4242`
@@ -1634,9 +1807,15 @@ describe('ocbox update command', () => {
     const savedHome = process.env['HOME']
     process.env['HOME'] = join(root, `lone-home-${++installCounter}`)
     delete process.env['LOCALAPPDATA']
+    const older = join(root, `release-command-lone-npm-${++installCounter}`)
+    await mkdir(older, { recursive: true })
+    // An older release: the run reports the backup and then finds nothing to
+    // install, so no swap touches the fixture.
+    await makeTarball('0.0.1', older)
+    process.env['OCBOX_RELEASE_BASE'] = older
     let stderr = ''
     try {
-      await Update.run(['--check'], { root: process.cwd() })
+      await Update.run([], { root: process.cwd() })
     } finally {
       stderr = stderrText()
       if (savedHome === undefined) delete process.env['HOME']
@@ -1645,6 +1824,58 @@ describe('ocbox update command', () => {
 
     expect(stderr).toContain(`An interrupted update left the previous copy at ${backup}`)
     expect(stderr).toContain(`Restore it with: ${restoreCommand(backup, target)}`)
+  })
+
+  it('does not spawn npm on --check, so a lone backup beside the npm prefix waits for the update', async () => {
+    // `--check` reports a release; it never swaps a package, so it must not
+    // pay for the `npm prefix -g` process the wider scan needs. The install
+    // script's prefix is still scanned, and a backup beside an npm-global
+    // prefix is reported by the run that can actually replace it.
+    const { packageRoot } = await makeInstalled('0.1.0')
+    fakeRunningPackage.root = packageRoot
+    const prefix = join(root, `npm-global-check-${++installCounter}`)
+    const target = join(prefix, 'lib', 'node_modules', 'opencloudbox')
+    const backup = `${target}.ocbox-old-4242`
+    await mkdir(backup, { recursive: true })
+    await writeFile(join(backup, 'package.json'), JSON.stringify({ version: '0.1.0' }))
+    // The release fixture needs npm, so it is made before PATH is emptied.
+    const real = join(root, `release-command-check-${++installCounter}`)
+    await mkdir(real, { recursive: true })
+    await makeTarball('99.0.5', real)
+    saved['npm_config_prefix'] = process.env['npm_config_prefix']
+    process.env['npm_config_prefix'] = prefix
+    // A PATH with no npm on it: `--check` has nothing to spawn, so the run
+    // still answers, and the scan never reaches the npm-prefix backup.
+    const emptyBin = join(root, `empty-bin-${++installCounter}`)
+    await mkdir(emptyBin, { recursive: true })
+    const savedPath = process.env['PATH']
+    const savedHome = process.env['HOME']
+    let stderr = ''
+    let output = ''
+    try {
+      process.env['PATH'] = emptyBin
+      process.env['HOME'] = join(root, `check-home-${++installCounter}`)
+      delete process.env['LOCALAPPDATA']
+      process.env['OCBOX_RELEASE_BASE'] = real
+      await Update.run(['--check', '--json'], { root: process.cwd() })
+    } finally {
+      stderr = stderrText()
+      output = stdoutText()
+      fakeRunningPackage.root = ''
+      if (savedHome === undefined) delete process.env['HOME']
+      else process.env['HOME'] = savedHome
+      if (savedPath === undefined) delete process.env['PATH']
+      else process.env['PATH'] = savedPath
+    }
+
+    expect(process.exitCode ?? 0).toBe(0)
+    // The release check answered on its own, and the npm-prefix backup was
+    // not reported: the scan never looked there.
+    const result = JSON.parse(output) as Record<string, unknown>
+    expect(result['name']).toBe('update.checked')
+    const data = result['data'] as Record<string, unknown>
+    expect(data['restore']).toBeUndefined()
+    expect(stderr).not.toContain(`An interrupted update left the previous copy at ${backup}`)
   })
 
   it('exits non-zero on a checksum mismatch and names the refusal', async () => {

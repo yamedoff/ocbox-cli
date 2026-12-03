@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { newRequestId } from '../auth/errors.js'
 import { OcboxError } from '../errors/index.js'
+import { powershellQuote, shellQuote } from '../platform/shell-quote.js'
 import { redactForOutput } from '../security/redaction.js'
 
 const execFileAsync = promisify(execFile)
@@ -209,18 +210,31 @@ export function installScriptPrefix(
   return join(homedir(), '.ocbox')
 }
 
+/** Options for {@link globalPackagePrefixes}. */
+export interface GlobalPrefixOptions {
+  /**
+   * Also ask `npm prefix -g`. It starts an npm process, so a caller that only
+   * needs the install script's prefix (`ocbox update --check`, which never
+   * swaps anything) passes `false` and spawns nothing.
+   */
+  readonly includeNpmPrefix?: boolean | undefined
+}
+
 /**
  * Every prefix that counts as a global install: the install script's own
- * prefix and whatever `npm prefix -g` reports (which is what `npm i -g` used;
- * it honours `npm_config_prefix`). A missing npm is not fatal: the install
- * script's prefix alone still identifies its install.
+ * prefix and, unless the caller opts out, whatever `npm prefix -g` reports
+ * (which is what `npm i -g` used; it honours `npm_config_prefix`). A missing
+ * npm is not fatal: the install script's prefix alone still identifies its
+ * install.
  */
 export async function globalPackagePrefixes(
   environment: NodeJS.ProcessEnv = process.env,
+  options: GlobalPrefixOptions = {},
 ): Promise<string[]> {
   const prefixes: string[] = []
   const scriptPrefix = installScriptPrefix(environment)
   if (scriptPrefix !== undefined) prefixes.push(scriptPrefix)
+  if (options.includeNpmPrefix === false) return prefixes
   const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm'
   try {
     const { stdout } = await execFileAsync(npm, ['prefix', '-g'], {
@@ -509,11 +523,22 @@ export class ReplaceFailedError extends Error {
   }
 }
 
-/** The exact rename that restores the backup. */
-export function restoreCommand(backupPath: string, targetPath: string): string {
-  return process.platform === 'win32'
-    ? `Move-Item -LiteralPath "${backupPath}" "${targetPath}"`
-    : `mv "${backupPath}" "${targetPath}"`
+/**
+ * The exact rename that restores the backup, quoted so a copy-paste runs it
+ * literally. A path can hold `"`, a backtick, `$(`, `$VAR` or a space — an
+ * unquoted (or double-quoted, in POSIX sh) command would break apart or run a
+ * substitution. POSIX gets single quotes with `'\''` escaping; PowerShell gets
+ * `-LiteralPath` with single-quoted literals (`'` doubled), and `-LiteralPath`
+ * keeps `[`/`]` from being read as wildcards.
+ */
+export function restoreCommand(
+  backupPath: string,
+  targetPath: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  return platform === 'win32'
+    ? `Move-Item -LiteralPath ${powershellQuote(backupPath)} ${powershellQuote(targetPath)}`
+    : `mv ${shellQuote(backupPath)} ${shellQuote(targetPath)}`
 }
 
 /**
