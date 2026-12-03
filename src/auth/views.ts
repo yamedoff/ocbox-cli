@@ -4,18 +4,35 @@ function scopesOf(view: AuthStatusView): string {
   return view.scopes.length === 0 ? 'none' : view.scopes.join(' ')
 }
 
+/**
+ * The next step every other unauthenticated command names
+ * (`NOT_LOGGED_IN_MESSAGE`), so a signed-out `auth status` answers the way
+ * `init`, `start` and `exec` do instead of being a dead end. It stays on its
+ * own `Next:` line so the state line itself keeps its exact wording.
+ */
+const SIGN_IN_NEXT_STEP = 'Next: Run `ocbox auth login` to sign in.'
+
+function loggedInLine(view: AuthStatusView): string {
+  return `Logged in issuer=${view.issuer} scopes=${scopesOf(view)} expires=${view.expiresAt ?? 'unknown'}`
+}
+
 /** Compact human summary; structured output retains the full view. */
 export function authStatusLine(view: AuthStatusView): string {
   if (!view.loggedIn) {
-    if (view.reasonCode !== undefined) return `Not logged in (Reason ${view.reasonCode})`
-    return view.expired ? 'Not logged in (stored credential has expired)' : 'Not logged in'
+    const state =
+      view.reasonCode !== undefined
+        ? `Not logged in (Reason ${view.reasonCode})`
+        : view.expired
+          ? 'Not logged in (stored credential has expired)'
+          : 'Not logged in'
+    return `${state}\n${SIGN_IN_NEXT_STEP}`
   }
-  return `Logged in issuer=${view.issuer} scopes=${scopesOf(view)} expires=${view.expiresAt ?? 'unknown'}`
+  return loggedInLine(view)
 }
 
 export function authLoginLine(view: AuthLoginView): string {
   const opened = view.browserOpened ? 'browser opened' : 'manual authorization URL printed'
-  return `${authStatusLine(view)} (${opened})`
+  return `${loggedInLine(view)} (${opened})`
 }
 
 export function authLogoutLine(view: AuthLogoutView): string {
