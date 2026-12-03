@@ -436,7 +436,11 @@ export class AuthenticatedHttpClient {
           !safe ||
           deterministic
         ) {
-          if (isConnectDeadline(error)) throw this.#deadlineError()
+          // A caller cancel that lands as the fetch rejects outranks the
+          // connect deadline: it is the caller's own abort, reported as
+          // OPERATION_CANCELLED exactly as main did, never as a retryable
+          // timeout the caller already refused to wait for.
+          if (isConnectDeadline(error) && !timeout.didCancel()) throw this.#deadlineError()
           throw this.#transportError(timeout, code ?? (blocked ? 'bad port' : null), attempt + 1)
         }
       } finally {

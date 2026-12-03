@@ -918,6 +918,25 @@ describe('authenticated HTTP client retries after a dropped connection', () => {
     expect(calls).toBe(1)
   })
 
+  it('reports a caller cancel even when the connect deadline fires in the same turn', async () => {
+    // `UND_ERR_CONNECT_TIMEOUT` is mapped to PROVIDER_TIMEOUT when it ends the
+    // attempts, but a cancel that lands as the fetch rejects is the caller's
+    // own abort: main reported OPERATION_CANCELLED for it, and a retryable
+    // timeout would invite a retry the caller already refused.
+    const controller = new AbortController()
+    let calls = 0
+    const fetchImpl: FetchPort = () => {
+      calls += 1
+      controller.abort()
+      return Promise.reject(dropped('UND_ERR_CONNECT_TIMEOUT'))
+    }
+    const client = await clientWith(fetchImpl)
+    await expect(
+      client.request({ method: 'GET', signal: controller.signal, url: API }),
+    ).rejects.toMatchObject({ code: 'OPERATION_CANCELLED' })
+    expect(calls).toBe(1)
+  })
+
   it('recognises the failure real fetch raises when nothing is listening and fails fast', async () => {
     const server = createServer()
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
