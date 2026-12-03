@@ -1,17 +1,57 @@
-import { existsSync } from 'node:fs'
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { existsSync, readFileSync } from 'node:fs'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join, relative, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import type { AuthStatusView } from '../../src/auth/service.js'
+import { authStatusLine } from '../../src/auth/views.js'
 import { parseFastAuthStatusArguments, runFastAuthStatus } from '../../src/cli/fast-auth-status.js'
 import {
   readOclifManifest,
   readPackageManifest,
   renderRootHelp,
-  rootHelpFromDisk,
   versionFromDisk,
   wrapText,
 } from '../../src/cli/fast-help.js'
+import { writeFastResult } from '../../src/cli/fast-output.js'
+import { OutputWriter } from '../../src/output/writer.js'
+
+const SOURCE_ROOT = join(import.meta.dirname, '..', '..', 'src')
+
+/**
+ * Follows every value import from one source module and returns the modules
+ * reachable from it inside `src/`. `import type`/`export type` statements are
+ * erased at build time, so they are not part of the runtime graph; every
+ * other static form (`export *` barrels included) and `import()` is.
+ */
+function moduleGraph(entry: string, seen = new Set<string>()): Set<string> {
+  if (seen.has(entry)) return seen
+  seen.add(entry)
+  const text = readFileSync(entry, 'utf8')
+  const specifiers = new Set<string>()
+  for (const match of text.matchAll(
+    /^\s*(?:import|export)\s+([^'"]*?)\s*from\s+['"]([^'"]+)['"]/gm,
+  )) {
+    // A leading `type` keyword marks the whole statement as erased.
+    if (!/^\s*type\b/.test(match[1] as string)) specifiers.add(match[2] as string)
+  }
+  for (const match of text.matchAll(/^\s*import\s+['"]([^'"]+)['"]/gm))
+    specifiers.add(match[1] as string)
+  for (const match of text.matchAll(/\bimport\(\s*['"]([^'"]+)['"]\s*\)/g))
+    specifiers.add(match[1] as string)
+  for (const source of specifiers) {
+    if (!source.startsWith('.')) continue
+    // ESM source names the emitted `.js`; the source file beside it is `.ts`.
+    const target = resolve(dirname(entry), source).replace(/\.js$/, '.ts')
+    if (!existsSync(target) || relative(SOURCE_ROOT, target).startsWith('..')) continue
+    moduleGraph(target, seen)
+  }
+  return seen
+}
+
+function relativeGraph(entry: string): string[] {
+  return [...moduleGraph(entry)].map((path) => relative(SOURCE_ROOT, path)).sort()
+}
 
 const roots: string[] = []
 let root: string
@@ -109,6 +149,68 @@ describe('fast help', () => {
   it('wraps long words into the remaining column', () => {
     expect(wrapText('one two three four', 9)).toBe('one two\nthree\nfour')
     expect(wrapText('   ', 10)).toBe('')
+  })
+})
+
+describe('fast auth status module graph', () => {
+  // The fast path exists to avoid the framework and schema cost. zod lives in
+  // the typed error model that `OutputWriter` imports, so an accidental static
+  // import of either would silently restore the load the path was meant to skip.
+  it('reaches no zod, @oclif/core, or typed-error module', () => {
+    const graph = relativeGraph(join(SOURCE_ROOT, 'cli', 'fast-auth-status.ts'))
+    expect(graph.length).toBeGreaterThan(0)
+    expect(graph).not.toContain(join('errors', 'ocbox-error.ts'))
+    expect(graph).not.toContain(join('output', 'writer.ts'))
+    expect(graph).not.toContain(join('cli', 'runtime.ts'))
+    expect(graph).not.toContain(join('cli', 'base-command.ts'))
+    for (const path of graph) {
+      const text = readFileSync(join(SOURCE_ROOT, path), 'utf8')
+      expect(text).not.toMatch(/from\s+['"]zod['"]/)
+      expect(text).not.toMatch(/from\s+['"]@oclif\/core['"]/)
+    }
+  })
+
+  it('keeps the local writer byte-identical to OutputWriter.result', () => {
+    const view: AuthStatusView = {
+      accessTokenExpiresAt: '2026-12-02T17:01:16.935Z',
+      expired: false,
+      expiresAt: '2026-12-02T17:01:16.935Z',
+      issuer: 'https://api.example.invalid',
+      loggedIn: true,
+      scopes: ['product:read', 'product:write'],
+    }
+    const notLoggedIn: AuthStatusView = {
+      accessTokenExpiresAt: null,
+      expired: false,
+      expiresAt: null,
+      issuer: null,
+      loggedIn: false,
+      scopes: [],
+    }
+    const fixedNow = () => new Date(1_700_000_000_000)
+    for (const mode of ['human', 'json', 'jsonl'] as const) {
+      for (const data of [view, notLoggedIn]) {
+        for (const humanMessage of [authStatusLine(data), undefined]) {
+          const expected = memoryStream()
+          new OutputWriter({
+            mode,
+            now: fixedNow,
+            stderr: memoryStream(),
+            stdout: expected,
+          }).result('auth.status', data, humanMessage === undefined ? {} : { humanMessage })
+          const actual = memoryStream()
+          writeFastResult({
+            data,
+            humanMessage,
+            mode,
+            name: 'auth.status',
+            now: fixedNow,
+            stdout: actual,
+          })
+          expect(actual.text()).toBe(expected.text())
+        }
+      }
+    }
   })
 })
 
