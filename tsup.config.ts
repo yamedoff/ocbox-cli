@@ -34,6 +34,7 @@ export default defineConfig({
     'commands/destroy': 'src/commands/destroy.ts',
     'commands/exec': 'src/commands/exec.ts',
     'commands/cancel': 'src/commands/cancel.ts',
+    'commands/execution/events': 'src/commands/execution/events.ts',
     'commands/execution/get': 'src/commands/execution/get.ts',
     'commands/gpu/check': 'src/commands/gpu/check.ts',
     'commands/init': 'src/commands/init.ts',
