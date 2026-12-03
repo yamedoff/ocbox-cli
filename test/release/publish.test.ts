@@ -127,7 +127,7 @@ describe('release workflow', () => {
     )
     expect(workflow).toMatch(/types:\s*\[\s*completed\s*\]/)
     expect(workflow).toMatch(/github\.event\.workflow_run\.conclusion\s*==\s*'success'/)
-    expect(workflow).toMatch(/ref:\s*\$\{\{[^}]*github\.event\.workflow_run\.head_sha\s*\}\}/)
+    expect(workflow).toMatch(/ref:\s*\$\{\{.*\|\|\s*github\.event\.workflow_run\.head_sha\s*\}\}/)
     // A direct tag trigger would race the smoke workflow instead of gating on it.
     expect(workflow).not.toMatch(/^\s*push:/m)
     expect(workflow).toContain('contents: write')
