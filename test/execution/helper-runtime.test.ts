@@ -9,10 +9,50 @@ import { HelperRequestSchema } from '../../src/execution/helper-protocol.js'
 import { runExecutionHelper } from '../../src/execution/helper-runtime.js'
 
 const temporaryDirectories: string[] = []
+// Descendants a test deliberately leaves running, with the pid file each one
+// writes. They are killed here rather than left for the heartbeat to stop on
+// its own: a live process still writing into a temp directory makes removing
+// that directory racy. The pid file is re-read so cleanup kills the pid this
+// descendant recorded, never one reused by an unrelated process.
+const survivingDescendants: Array<{ pidFile: string; pid: number }> = []
+
+async function waitForExit(pid: number, attempts = 500): Promise<void> {
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    try {
+      process.kill(pid, 0)
+    } catch {
+      return
+    }
+    await delay(10)
+  }
+}
+
+async function stopSurvivingDescendants(): Promise<void> {
+  for (const recorded of survivingDescendants.splice(0)) {
+    const fromFile = Number(await readFile(recorded.pidFile, 'utf8').catch(() => Number.NaN))
+    const pid = Number.isInteger(fromFile) ? fromFile : recorded.pid
+    // The process may have exited already, or something else may hold the pid
+    // after a reboot or a wrapped pid space; killing a missing pid is a no-op.
+    try {
+      process.kill(pid, 'SIGKILL')
+    } catch {}
+    await waitForExit(pid)
+  }
+}
 
 afterEach(async () => {
+  // Wait for every surviving descendant to exit before the cleanup below, so a
+  // heartbeat can't land in the directory between the last unlink and rmdir.
+  await stopSurvivingDescendants()
   for (const directory of temporaryDirectories.splice(0)) {
-    await rm(directory, { recursive: true, force: true })
+    await rm(directory, {
+      recursive: true,
+      force: true,
+      // The heartbeats are synchronous and stop before the rmdir; the retries
+      // cover a file whose write raced the termination on a loaded runner.
+      maxRetries: 10,
+      retryDelay: 50,
+    })
   }
 })
 
@@ -220,12 +260,18 @@ describe('execution helper runtime', () => {
       const directory = await mkdtemp(join(tmpdir(), 'ocbox-exec-detach-'))
       temporaryDirectories.push(directory)
       const marker = join(directory, 'survivor-marker')
+      const pidFile = join(directory, 'survivor-pid')
       // The heartbeat stops on its own after a few seconds: the test proves
       // the descendant outlives the run by that much, and a runtime that did
       // not kill it must not leave a process behind for the rest of the
       // suite. An escalation kills it before it would ever write again.
+      // It also records its pid first thing so the cleanup can kill exactly
+      // this descendant instead of whichever process holds its pid later.
       const childScript = [
         "const fs = require('node:fs')",
+        'try {',
+        '  fs.writeFileSync(process.argv[2], String(process.pid))',
+        '} catch {}',
         'const heartbeat = setInterval(() => {',
         '  try {',
         '    fs.writeFileSync(process.argv[1], String(Date.now()))',
@@ -234,10 +280,23 @@ describe('execution helper runtime', () => {
         'setTimeout(() => clearInterval(heartbeat), 5_000)',
       ].join('\n')
       const parentScript = [
-        "const child = require('node:child_process').spawn(process.execPath, ['-e', process.argv[1], process.argv[2]], { stdio: 'ignore' })",
+        "const child = require('node:child_process').spawn(process.execPath, ['-e', process.argv[1], process.argv[2], process.argv[3]], { stdio: 'ignore' })",
         'child.unref()',
       ].join('\n')
-      const { result } = await execute([process.execPath, '-e', parentScript, childScript, marker])
+      const { result } = await execute([
+        process.execPath,
+        '-e',
+        parentScript,
+        childScript,
+        marker,
+        pidFile,
+      ])
+      // Wait for the descendant to record its pid before any assertion can
+      // return early and skip the kill.
+      for (let attempt = 0; attempt < 300 && !existsSync(pidFile); attempt += 1) await delay(10)
+      const descendantPid = Number(await readFile(pidFile, 'utf8'))
+      expect(Number.isInteger(descendantPid)).toBe(true)
+      survivingDescendants.push({ pidFile, pid: descendantPid })
       expect(result).toMatchObject({ exitCode: 0, cancelled: false, timedOut: false })
       // The direct child is gone; a heartbeat from here on can only come from
       // the descendant, and a killed one would never write at all.
