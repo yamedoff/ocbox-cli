@@ -272,6 +272,62 @@ otherwise they generate a new UUID per invocation. Environment update accepts
 
 Use `--state-dir` consistently with login if you override the auth state root.
 
+## Privacy and telemetry
+
+This CLI sends no telemetry. It has no analytics, crash reporting, usage
+events, tracing export, or experience-improvement program, and it does not
+invent request identifiers: every request carries only the fields the API needs
+to serve it. The default build makes no network request that the command you
+typed does not need.
+
+The only requests the CLI can make are:
+
+| What | Where | When |
+| --- | --- | --- |
+| The commands you run | The hosted API you are signed in to, and its OAuth endpoints for login, refresh, and logout | While the command runs |
+| Login browser page | The authorization page of the API you are signing in to | Only for `ocbox auth login`, until you approve |
+| Version gate | `GET /v1/meta` on that same API | At most once every five minutes; it carries only the client version and never a credential |
+| Release check | The public GitHub release page and the GitHub API | Only for `ocbox update` and `ocbox update --check` |
+| Warm-session daemon | A local socket; the daemon itself reads the hosted Session from the same API | Started by `ocbox exec`, exits after ten idle minutes |
+
+There is no background update check: the CLI only asks about releases when you
+run `ocbox update`.
+
+### Turning background work off
+
+Set either variable, or both:
+
+```sh
+export DO_NOT_TRACK=1          # the cross-tool convention
+export OCBOX_TELEMETRY=0       # the CLI-specific spelling
+```
+
+You can also set it per project in `opencloudbox.toml`:
+
+```toml
+[privacy]
+background = false
+```
+
+With any of these set, the CLI starts no warm-session daemon and stops one left
+by an earlier command. It also skips the version gate for commands that are
+purely local (such as `ocbox sync diff`), so those invocations reach the
+network only for the work you asked for.
+
+The switch never turns off the command you ran. `DO_NOT_TRACK` and
+`OCBOX_TELEMETRY` describe background work, not the API call a command exists
+to make: `ocbox status` still reads your Session, and `ocbox update --check`
+still asks about releases because you asked it to. The version gate stays on
+the commands that talk to the service anyway, since it is the check that tells
+you when this CLI is too old to talk to your API.
+
+Precedence, highest first:
+
+1. `DO_NOT_TRACK` — any value except `0` or `false` turns background work off.
+2. `OCBOX_TELEMETRY` — `0`, `false`, `off`, or `no` turns it off.
+3. `[privacy] background = false` in `opencloudbox.toml`.
+4. Otherwise, background work is on.
+
 ## Toolchain
 
 - Node.js `24.20.0`

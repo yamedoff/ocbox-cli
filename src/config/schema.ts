@@ -118,6 +118,23 @@ export const NetworkConfigSchema = z
     }
   })
 
+/**
+ * Background work this CLI would otherwise start on its own. There is no
+ * telemetry event, report or trace export to switch off — the CLI sends none —
+ * so this table only governs the optional warm-session daemon.
+ */
+export const PrivacyConfigSchema = z
+  .strictObject({
+    /**
+     * False starts no warm-session daemon. Omit it to keep the default (on).
+     * `DO_NOT_TRACK=1` or `OCBOX_TELEMETRY=0` in the environment turns it off
+     * too; the environment wins because the project file travels with a
+     * checkout and the environment is the machine's own choice.
+     */
+    background: z.boolean().optional(),
+  })
+  .optional()
+
 const OptionalTimeoutSchema = z.number().int().positive().safe().nullable().optional()
 
 export const LifecycleConfigSchema = z
@@ -181,6 +198,7 @@ export const ProjectConfigSchema = z.strictObject({
   sandbox: SandboxConfigSchema,
   network: NetworkConfigSchema,
   lifecycle: LifecycleConfigSchema,
+  privacy: PrivacyConfigSchema,
   source: SandboxSourceSpecSchema,
   env: NonSecretEnvironmentSchema.default({}),
 })
