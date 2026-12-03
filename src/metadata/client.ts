@@ -4,11 +4,11 @@ import { createOcboxApiClient, type OcboxApiClient } from '../api/client/index.j
 import type { ApiResult } from '../api/generated/client.js'
 import { newRequestId } from '../auth/errors.js'
 import {
+  type AuthCommandFlags,
   createCredentialStore,
   createHostedTokenManager,
   resolveAuthEndpoints,
   resolveAuthStateDirectory,
-  type AuthCommandFlags,
 } from '../auth/runtime.js'
 import { IdempotencyKeySchema, RequestIdSchema } from '../domain/ids.js'
 import { OcboxError } from '../errors/index.js'
@@ -63,6 +63,10 @@ const querySchema = z.strictObject({
   cursor: z.string().min(1).optional(),
   limit: z.number().int().min(1).max(100).optional(),
 })
+/** `order` is the MCP listing direction; only the projects route publishes it. */
+const orderedQuerySchema = querySchema.extend({
+  order: z.enum(['newest', 'oldest']).optional(),
+})
 const namedSchema = z.strictObject({ name })
 const updateEnvironmentSchema = z
   .strictObject({ name: name.optional(), selected: z.boolean().optional() })
@@ -85,6 +89,8 @@ export interface MetadataInput {
   readonly selected?: boolean | undefined
   readonly cursor?: string | undefined
   readonly limit?: number | undefined
+  readonly order?: 'newest' | 'oldest' | undefined
+  readonly confirmInUse?: boolean | undefined
   readonly idempotencyKey?: string | undefined
 }
 
@@ -165,13 +171,29 @@ async function dispatchMetadataAction(
       ...(parsed.limit === undefined ? {} : { limit: parsed.limit }),
     }
   }
+  const orderedQuery = () => {
+    const parsed = inputOf(
+      orderedQuerySchema,
+      {
+        ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
+        ...(input.limit === undefined ? {} : { limit: input.limit }),
+        ...(input.order === undefined ? {} : { order: input.order }),
+      },
+      'pagination (limit 1–100, order newest or oldest)',
+    )
+    return {
+      ...(parsed.cursor === undefined ? {} : { cursor: parsed.cursor }),
+      ...(parsed.limit === undefined ? {} : { limit: parsed.limit }),
+      ...(parsed.order === undefined ? {} : { order: parsed.order }),
+    }
+  }
   const options = signal === undefined ? {} : { signal }
   let response: ApiResult<unknown>
   let schema: z.ZodType = action.startsWith('project.') ? ProjectSchema : EnvironmentSchema
   switch (action) {
     case 'project.list':
       schema = ProjectPageSchema
-      response = await api.generated.listProjects({ query: query(), ...options })
+      response = await api.generated.listProjects({ query: orderedQuery(), ...options })
       break
     case 'project.create':
       response = await api.generated.createProject({
@@ -195,6 +217,9 @@ async function dispatchMetadataAction(
       schema = HostedOperationSchema
       response = await api.generated.deleteProject({
         path: { projectId: projectId() },
+        // MCP `project_delete` takes `confirmInUse`; the REST route accepts it only
+        // for compatibility and refuses a live box either way.
+        ...(input.confirmInUse === undefined ? {} : { body: { confirmInUse: input.confirmInUse } }),
         idempotencyKey: key(),
         ...options,
       })

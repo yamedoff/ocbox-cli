@@ -30,6 +30,12 @@ export default class ProjectDelete extends OcboxCommand {
     'project-id': Flags.string({
       description: 'Hosted project ID; defaults to opencloudbox.toml',
     }),
+    // MCP's name for the same confirmation this command already asks for; the
+    // hosted route accepts it for compatibility and still refuses a live box.
+    'confirm-in-use': Flags.boolean({
+      description:
+        'Confirm deleting a project whose resources the API considers in use; equals answering yes at the prompt',
+    }),
     yes: Flags.boolean({ char: 'y', description: 'Confirm destructive deletion' }),
   }
 
@@ -68,6 +74,7 @@ export default class ProjectDelete extends OcboxCommand {
             {
               projectId,
               idempotencyKey: flags['idempotency-key'],
+              ...(flags['confirm-in-use'] === true ? { confirmInUse: true } : {}),
             },
             interrupt.signal,
           )

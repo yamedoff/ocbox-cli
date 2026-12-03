@@ -136,6 +136,22 @@ function detectWsl(environment: HostEnvironment): boolean {
   return environment['WSL_DISTRO_NAME'] !== undefined || environment['WSL_INTEROP'] !== undefined
 }
 
+/**
+ * The home directory a process with this environment would use. `homedir()`
+ * honours the live HOME (POSIX) or USERPROFILE (Windows) and otherwise falls
+ * back to the account database, so reading the same names from the supplied
+ * environment keeps this adapter consistent with `homedir()` in production
+ * (where the two are the same object) while letting a caller isolate paths.
+ */
+function homeDirectoryFor(
+  currentPlatform: SupportedHostPlatform,
+  environment: HostEnvironment,
+): string {
+  const candidate = environment[currentPlatform === 'win32' ? 'USERPROFILE' : 'HOME']
+  if (candidate !== undefined && candidate.length > 0) return candidate
+  return homedir()
+}
+
 /** Runtime adapter; tests should inject `PlatformPathContext` directly instead. */
 export function resolveCurrentPlatformPaths(
   environment: HostEnvironment = process.env,
@@ -146,7 +162,7 @@ export function resolveCurrentPlatformPaths(
   }
   return resolvePlatformPaths({
     platform: currentPlatform,
-    homeDirectory: homedir(),
+    homeDirectory: homeDirectoryFor(currentPlatform, environment),
     environment,
     isWsl: currentPlatform === 'linux' && detectWsl(environment),
   })
