@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_PROJECT_CONFIG } from '../../src/cli/runtime.js'
 import { parseProjectConfig, toSandboxSpec } from '../../src/config/index.js'
+import type { OcboxError } from '../../src/errors/index.js'
 import { parseExecArguments } from '../../src/execution/cli-arguments.js'
 import { MemoryOperationCheckpointStore } from '../../src/providers/ocbox/operations.js'
 import {
@@ -1333,6 +1334,59 @@ describe('hosted create request and admission', () => {
       expect(message).toContain('ocbox sizes')
     },
   )
+
+  it('keeps the limit and next step the server put on a size refusal', async () => {
+    // The size refusals are catalogue codes without a named limit today; a
+    // refusal that carries one must still reach the caller with it.
+    const route = routeFetch('happy')
+    const { api } = await seededApi((input, init) =>
+      String(input).endsWith('/sessions') && init?.method === 'POST'
+        ? Promise.resolve(
+            jsonResponse(
+              {
+                error: {
+                  code: 'VALIDATION_ERROR',
+                  message: 'The requested box lifetime is longer than your plan allows',
+                  reasonCode: 'lifetime_over_limit',
+                  nextStep:
+                    'Ask for a lifetime at most the maxLifetimeSeconds of the size you chose, then retry.',
+                  limitName: 'lifetime_seconds',
+                  limitValue: 43200,
+                },
+                requestId: '11111111-1111-4111-8111-111111111111',
+              },
+              422,
+            ),
+          )
+        : route(input, init),
+    )
+    const provider = new OcboxSandboxProvider({ api, hostedProjectId: HOSTED_PROJECT })
+    const refused = provider.create(
+      operationContext() as never,
+      {
+        projectId: LOCAL_IDS.project,
+        sessionId: LOCAL_IDS.session,
+        specification: testSpec(),
+      } as never,
+    )
+    const failure = await refused.then(
+      () => null,
+      (error: unknown) => error as OcboxError,
+    )
+    expect(failure).toMatchObject({
+      code: 'INVALID_SPEC',
+      providerCode: 'lifetime_over_limit',
+    })
+    expect(failure?.message).toContain(SIZE_REFUSAL_MESSAGES['lifetime_over_limit'])
+    expect(failure?.message).toContain('The lifetime_seconds limit is 43200.')
+    expect(failure?.details).toMatchObject({
+      reasonCode: 'lifetime_over_limit',
+      nextStep:
+        'Ask for a lifetime at most the maxLifetimeSeconds of the size you chose, then retry.',
+      limitName: 'lifetime_seconds',
+      limitValue: 43200,
+    })
+  })
 
   it.each(Object.entries(ADMISSION_MESSAGES))(
     'explains admission denial %s',

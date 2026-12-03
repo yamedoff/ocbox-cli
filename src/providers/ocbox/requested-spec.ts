@@ -1,4 +1,5 @@
 import { parse } from 'smol-toml'
+import { type RefusalEnvelope, withRefusalEnvelope } from '../../api/client/errors.js'
 import { newRequestId } from '../../auth/errors.js'
 import { parseProjectConfig } from '../../config/index.js'
 import type { RequestId } from '../../domain/ids.js'
@@ -147,15 +148,29 @@ export const SIZE_REFUSAL_MESSAGES: Readonly<Record<string, string>> = {
     'The requested lifetime is longer than this size allows; run `ocbox sizes` to see the maximum lifetime of each size, then retry with a shorter --lifetime.',
 }
 
+/**
+ * The refusal of a size or lifetime the plan does not allow. The catalogue
+ * message is the fallback; every refusal field the server sent (its reason
+ * code, next step, named limit and retry hint) rides along when the caller
+ * passes the envelope, so the human line and `--json` details read the same
+ * facts an admission refusal does.
+ */
 export function sizeRefusalError(
   reasonCode: string | undefined,
   requestId: RequestId,
+  envelope?: RefusalEnvelope,
 ): OcboxError | undefined {
   if (reasonCode === undefined || !Object.hasOwn(SIZE_REFUSAL_MESSAGES, reasonCode))
     return undefined
   const message = SIZE_REFUSAL_MESSAGES[reasonCode]
   if (message === undefined) return undefined
-  return new OcboxError({ code: 'INVALID_SPEC', message, providerCode: reasonCode, requestId })
+  const error = new OcboxError({
+    code: 'INVALID_SPEC',
+    message,
+    providerCode: reasonCode,
+    requestId,
+  })
+  return envelope === undefined ? error : withRefusalEnvelope(error, { ...envelope, reasonCode })
 }
 
 export function friendlyAdmissionFailure(error: unknown): never {
