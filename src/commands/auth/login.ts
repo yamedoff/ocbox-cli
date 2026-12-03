@@ -1,5 +1,6 @@
 import { Flags } from '@oclif/core'
 import { createAuthSessionService, resolveAuthEndpoints } from '../../auth/runtime.js'
+import { unconfirmedAccountNotice } from '../../auth/service.js'
 import { authLoginLine } from '../../auth/views.js'
 import { OcboxCommand, runtimeFlags } from '../../cli/base-command.js'
 
@@ -49,6 +50,12 @@ export default class AuthLogin extends OcboxCommand {
         },
       })
       writer.result('auth.logged_in', result, { humanMessage: authLoginLine(result) })
+      // Structured modes keep stderr for error envelopes; the notice is human
+      // guidance, so it is printed only in the human mode.
+      if (flags.json !== true && flags.jsonl !== true) {
+        const notice = unconfirmedAccountNotice(result)
+        if (notice !== null) process.stderr.write(`${notice}\n`)
+      }
     } catch (error) {
       writer.error(error)
       process.exitCode = 1

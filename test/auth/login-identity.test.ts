@@ -130,7 +130,7 @@ afterEach(async () => {
 
 async function harness(
   identity: (signal: AbortSignal | null) => Promise<Response>,
-  options: { httpTimeoutMilliseconds?: number } = {},
+  options: { identityTimeoutMilliseconds?: number } = {},
 ): Promise<LoginHarness> {
   const stateDirectory = await mkdtemp(join(tmpdir(), 'ocbox-login-identity-'))
   directories.push(stateDirectory)
@@ -169,7 +169,7 @@ async function storedMetadata(stateDirectory: string): Promise<{ subject?: strin
 describe('the login identity read', () => {
   it('ends within the deadline when /v1/me never answers, and logs in without a subject', async () => {
     const h = await harness((signal) => hungUntilAborted(signal), {
-      httpTimeoutMilliseconds: 150,
+      identityTimeoutMilliseconds: 150,
     })
     const started = Date.now()
     const result = await within(
@@ -179,7 +179,7 @@ describe('the login identity read', () => {
     )
     const elapsed = Date.now() - started
     expect(result.loggedIn).toBe(true)
-    // Far below the production 30 s transport deadline: the read has its own.
+    // Far below the production API deadline: the read has its own.
     expect(elapsed).toBeLessThan(3_000)
     expect(h.identityRequests).toHaveLength(1)
     // The read carried a deadline signal, so a hung socket cannot outlive it.
@@ -188,6 +188,9 @@ describe('the login identity read', () => {
     expect(h.credentials.sets).toHaveLength(1)
     expect(h.credentials.sets[0]?.accessToken).toBe(ACCESS_TOKEN)
     expect((await storedMetadata(h.stateDirectory)).subject).toBeUndefined()
+    // The view says so, so `ocbox auth login` can print its one-line notice
+    // that the next command will need the network.
+    expect(result.accountUnconfirmed).toBe(true)
   })
 
   it('cancels the login when Ctrl+C arrives during the identity read', async () => {
@@ -240,6 +243,7 @@ describe('the login identity read', () => {
         `login hung for subject ${subject}`,
       )
       expect(result.loggedIn, subject).toBe(true)
+      expect(result.accountUnconfirmed, subject).toBe(true)
       expect(h.credentials.sets, subject).toHaveLength(1)
       expect((await storedMetadata(h.stateDirectory)).subject, subject).toBeUndefined()
     }
@@ -255,6 +259,7 @@ describe('the login identity read', () => {
       'login hung for a relative-path subject',
     )
     expect(result.loggedIn).toBe(true)
+    expect(result.accountUnconfirmed).toBe(false)
     expect((await storedMetadata(h.stateDirectory)).subject).toBe('user/42')
   })
 })

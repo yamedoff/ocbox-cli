@@ -191,7 +191,7 @@ describe('auth session service', () => {
         return 'user-a'
       },
     })
-    await h.service.login({
+    const loginResult = await h.service.login({
       signal: controller.signal,
       onAuthorizationUrl: (url) => {
         const redirectUri = new URL(url).searchParams.get('redirect_uri') ?? ''
@@ -203,6 +203,8 @@ describe('auth session service', () => {
     // The read carries the login's own cancellation signal, so Ctrl+C stops it.
     expect(signals).toEqual([controller.signal])
     expect(h.metadata.value?.subject).toBe('user-a')
+    // The view tells the command the account was confirmed, so no notice is due.
+    expect(loginResult.accountUnconfirmed).toBe(false)
     // The subject read happens before the commit, so a listener-visible login
     // never returns with metadata a later command would have to re-resolve.
     expect(JSON.stringify(h.metadata.value)).not.toContain('a'.repeat(48))
@@ -231,6 +233,9 @@ describe('auth session service', () => {
       })
       expect(result.loggedIn).toBe(true)
       expect(h.metadata.value?.subject).toBeUndefined()
+      // The view reports the unconfirmed account, which the command turns
+      // into one stderr notice; the login itself still succeeded.
+      expect(result.accountUnconfirmed).toBe(true)
       // The credential is committed exactly as before.
       expect(h.credentials.sets).toHaveLength(1)
     }

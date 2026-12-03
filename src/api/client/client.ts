@@ -7,7 +7,9 @@ import {
 import { createAuthenticatedTransport } from '../../auth/hosted-client.js'
 import {
   DEFAULT_API_TIMEOUT_MILLISECONDS,
+  HOSTED_IDENTITY_PATH,
   type HostedProtocolEndpoints,
+  hostedApiUrl,
 } from '../../auth/config.js'
 import type { FetchPort } from '../../auth/ports.js'
 import type { HostedTokenManager } from '../../auth/token-manager.js'
@@ -177,12 +179,14 @@ export class OcboxApiClient {
    * same failure mapping as `listSizes`.
    */
   async getMe(signal?: AbortSignal): Promise<ApiResult<unknown>> {
-    const base = this.#protocol.issuer.replace(/\/v1\/?$/, '').replace(/\/$/, '')
-    const response = await this.#transport.fetch(new URL(`${base}/v1/me`), {
-      method: 'GET',
-      headers: { accept: 'application/json', 'user-agent': OCBOX_CLI_USER_AGENT },
-      ...(signal === undefined ? {} : { signal }),
-    })
+    const response = await this.#transport.fetch(
+      hostedApiUrl(this.#protocol.issuer, HOSTED_IDENTITY_PATH),
+      {
+        method: 'GET',
+        headers: { accept: 'application/json', 'user-agent': OCBOX_CLI_USER_AGENT },
+        ...(signal === undefined ? {} : { signal }),
+      },
+    )
     const text = await response.text()
     let body: unknown = null
     try {
