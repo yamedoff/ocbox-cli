@@ -4,6 +4,7 @@ import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { newRequestId } from '../auth/errors.js'
 import { UtcTimestampSchema } from '../domain/timestamps.js'
 import { OcboxError, type RedactedDetails, RedactedDetailsSchema } from '../errors/index.js'
+import { shellQuote } from '../platform/shell-quote.js'
 import { CasPlanRefused } from '../providers/ocbox/cas.js'
 import { isCliOutdatedError } from '../version/gate.js'
 import {
@@ -214,9 +215,7 @@ export interface SyncConflictReport {
 }
 
 /** Quotes one manifest path for a copy-pasteable `ocbox sync ...` next step. */
-export function shellQuote(value: string): string {
-  return `'${value.replaceAll("'", "'\\''")}'`
-}
+export { shellQuote }
 
 export function listConflictPaths(paths: readonly string[], limit = 10): string {
   const shown = paths.slice(0, limit).join(', ')

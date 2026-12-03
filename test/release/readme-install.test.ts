@@ -172,6 +172,45 @@ describe('README install path', () => {
     }
   })
 
+  it('documents ocbox update and its --check flag', async () => {
+    const readme = await readRepoFile('README.md')
+    const update = section(readme, 'Update')
+
+    expect(update).toContain('ocbox update --check')
+    expect(update).toContain('ocbox update')
+    expect(update).toMatch(/same source the install script uses/i)
+    expect(update).toMatch(/SHA-256|SHA256SUMS/)
+    expect(update).toMatch(/checksum mismatch/i)
+    // The install script is the documented install; update never offers a
+    // registry install of the unpublished package.
+    expect(update).not.toMatch(REGISTRY_CLI_INSTALL)
+  })
+
+  it('says in the README that the checksum covers only the release tarball', async () => {
+    const readme = await readRepoFile('README.md')
+    const update = section(readme, 'Update')
+
+    // npm installs the package's dependencies from the npm registry after the
+    // verified tarball; the README must not let the checksum sentence imply
+    // more than it proves. It names the registry, says those packages are not
+    // checked against SHA256SUMS, and names the dependencies npm fetches.
+    expect(update).toMatch(/checksum covers the release tarball only/i)
+    expect(update).toMatch(/npm registry/i)
+    expect(update).toMatch(/not check(?:ed)? them against `?SHA256SUMS/i)
+    for (const dependency of ['@oclif/core', 'smol-toml', 'zod']) {
+      expect(update).toContain(dependency)
+    }
+  })
+
+  it('says the same in the update command help', async () => {
+    const Update = (await import('../../src/commands/update.js')).default
+    const help = Update.description
+
+    expect(help).toMatch(/checksum covers the tarball only/i)
+    expect(help).toMatch(/npm registry/i)
+    expect(help).toMatch(/not checked against SHA256SUMS/i)
+  })
+
   it('reads stored logs between exec and stop in the first-box journey', async () => {
     const readme = await readRepoFile('README.md')
     const journey = section(readme, 'Your first box')

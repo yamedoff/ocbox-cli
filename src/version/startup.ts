@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { resolveCurrentPlatformPaths } from '../platform/paths.js'
 import { doNotTrackRequested } from '../privacy/do-not-track.js'
-import { apiUrlFromArgv, checkCliVersionGateCached } from './gate.js'
+import { apiUrlFromArgv, checkCliVersionGateCached, gateNotice } from './gate.js'
 
 const INFORMATIONAL_FLAGS = new Set(['--help', '-h', '--version', '-v'])
 
@@ -172,15 +172,23 @@ export async function stopWarmDaemon(
 /**
  * Prints the gate notice for a completed check. Split out so the entry point
  * can start the request alongside the command and print only if it answers.
+ * The sentence is rebuilt from the running version, never printed from the
+ * `message` the check produced: `ocbox update` can replace the package while
+ * the check is in flight, and the notice must name the copy that is installed
+ * now. When the fresh version clears the minimum, nothing is printed, because
+ * the copy the user has is no longer the one the answer was about.
  */
 export async function printOutdatedNotice(
-  check: Promise<{ readonly status: string; readonly message?: string | undefined }>,
+  check: Promise<{
+    readonly status: string
+    readonly minimumVersion?: string | undefined
+    readonly message?: string | undefined
+  }>,
 ): Promise<void> {
   try {
     const gate = await check
-    if (gate.status === 'outdated' && gate.message !== undefined) {
-      process.stderr.write(`${gate.message}\n`)
-    }
+    const notice = gateNotice(gate)
+    if (notice !== undefined) process.stderr.write(`${notice}\n`)
   } catch {
     /* A version check must never change a command's outcome. */
   }
@@ -194,8 +202,12 @@ export async function printOutdatedNotice(
  * is available through the returned controller.
  */
 export interface StartupVersionGate {
-  /** The check, resolved to a printable notice card. */
-  readonly check: Promise<{ readonly status: string; readonly message?: string | undefined }>
+  /** The check, resolved to the card the notice is built from. */
+  readonly check: Promise<{
+    readonly status: string
+    readonly minimumVersion?: string | undefined
+    readonly message?: string | undefined
+  }>
   /** Stops the meta request early, e.g. once the command no longer needs it. */
   readonly abort: () => void
 }

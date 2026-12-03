@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -6,6 +6,7 @@ import { newRequestId } from '../../src/auth/errors.js'
 import { CliOAuthClient } from '../../src/auth/oauth-client.js'
 import { DEFAULT_PROJECT_CONFIG } from '../../src/cli/runtime.js'
 import AuthLogout from '../../src/commands/auth/logout.js'
+import Providers from '../../src/commands/providers.js'
 import Sizes from '../../src/commands/sizes.js'
 import { ProjectIdSchema, SessionIdSchema } from '../../src/domain/ids.js'
 import { OcboxError } from '../../src/errors/index.js'
@@ -19,7 +20,10 @@ import {
   assertCliVersionSupported,
   checkCliVersionGate,
   checkCliVersionGateCached,
+  gateNotice,
+  installedVersion,
   isCliOutdatedError,
+  noteInstalledVersion,
   outdatedVersionMessage,
   parseApiMeta,
   resetVersionGate,
@@ -300,6 +304,33 @@ describe('API minimum version gate cache', () => {
       await checkCliVersionGateCached(options)
       expect(fetch).toHaveBeenCalledTimes(2)
     }
+  })
+
+  it('does not create the cache file for a no-store answer', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ocbox-gate-cache-'))
+    roots.push(root)
+    const cacheDirectory = join(root, 'cache')
+    const cacheFile = join(cacheDirectory, 'version-gate.json')
+    const fetch = vi.fn(async () => metaResponse('0.2.0', { 'cache-control': 'no-store' }))
+
+    const result = await checkCliVersionGateCached({
+      apiUrl: 'https://api.example.test',
+      cacheFile,
+      currentVersion: '0.1.0',
+      fetch,
+    })
+
+    expect(result.status).toBe('outdated')
+    // Neither the file nor its directory is created: a lifetime of zero means
+    // there is nothing to remember, so a later command asks again.
+    await expect(stat(cacheDirectory)).rejects.toThrow()
+    await checkCliVersionGateCached({
+      apiUrl: 'https://api.example.test',
+      cacheFile,
+      currentVersion: '0.1.0',
+      fetch,
+    })
+    expect(fetch).toHaveBeenCalledTimes(2)
   })
 
   it('never caches a 401, 403, 404, 5xx, dropped connection or corrupt cache file', async () => {
@@ -605,5 +636,116 @@ describe('API minimum version gate cache', () => {
     expect(apiUrlFromArgv(['status'], { OCBOX_API_URL: 'https://env.example.test' })).toBe(
       'https://env.example.test',
     )
+  })
+
+  it('leaves a local command working when the meta request cannot reach the API', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ocbox-gate-offline-'))
+    roots.push(root)
+    const config = join(root, 'opencloudbox.toml')
+    await writeFile(config, DEFAULT_PROJECT_CONFIG)
+    const runtimeFlags = ['--config', config, '--state-dir', join(root, 'state')]
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new TypeError('fetch failed')
+      }),
+    )
+    process.env['OCBOX_API_URL'] = 'https://api.example.test'
+
+    // The startup gate never rejects; the answer only ever arms a printed notice.
+    await runStartupVersionGate(['providers'])
+    expect(output(stderrSpy)).toBe('')
+    await Providers.run(runtimeFlags, { root: process.cwd() })
+    expect(process.exitCode ?? 0).toBe(0)
+    expect(output(stderrSpy)).not.toContain('run: ocbox update')
+    expect(output(stdoutSpy)).toContain('fake available=true')
+  })
+
+  it('never blocks a local command on a meta answer that looks outdated mid-flight', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ocbox-gate-late-'))
+    roots.push(root)
+    const config = join(root, 'opencloudbox.toml')
+    await writeFile(config, DEFAULT_PROJECT_CONFIG)
+    const runtimeFlags = ['--config', config, '--state-dir', join(root, 'state')]
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => jsonResponse({ minCliVersion: '9.0.0' })),
+    )
+    process.env['OCBOX_API_URL'] = 'https://api.example.test'
+
+    // A fake-provider workspace never sends an API request, so even an outdated
+    // verdict only prints its one line and the command's own outcome stands.
+    await runStartupVersionGate(['providers'])
+    stderrSpy.mockClear()
+    await Providers.run(runtimeFlags, { root: process.cwd() })
+    expect(process.exitCode ?? 0).toBe(0)
+    expect(output(stderrSpy)).toBe('')
+    expect(output(stdoutSpy)).toContain('fake available=true')
+  })
+})
+
+/**
+ * After `ocbox update` replaced the package, the startup gate's answer (and
+ * its sentence) describe a version that no longer exists. The notice is
+ * rebuilt from the installed one, and an answer the new copy already clears
+ * prints nothing at all.
+ */
+describe('the gate notice after a successful update', () => {
+  it('names the installed version, not the one the process started with', async () => {
+    // The startup check ran against the old copy: 0.1.0 is below the minimum.
+    const answer = await checkCliVersionGate({
+      apiUrl: 'https://api.example.test',
+      currentVersion: '0.1.0',
+      fetch: vi.fn(async () => jsonResponse({ minCliVersion: '0.4.0' })),
+    })
+    expect(gateNotice(answer, '0.1.0')).toBe(
+      'ocbox 0.1.0 is older than the minimum supported version 0.4.0; run: ocbox update',
+    )
+
+    // `ocbox update` installs 0.5.0 and records it. The notice built from the
+    // same answer now names the new version (and, past the minimum, is gone).
+    noteInstalledVersion('0.5.0')
+    expect(installedVersion()).toBe('0.5.0')
+    expect(gateNotice(answer)).toBeUndefined()
+    expect(gateNotice({ ...answer, status: 'outdated' }, '0.3.0')).toBe(
+      'ocbox 0.3.0 is older than the minimum supported version 0.4.0; run: ocbox update',
+    )
+  })
+
+  it('keeps the notice when the installed version still needs the update', () => {
+    noteInstalledVersion('0.3.0')
+    expect(gateNotice({ status: 'outdated', minimumVersion: '0.4.0' })).toBe(
+      'ocbox 0.3.0 is older than the minimum supported version 0.4.0; run: ocbox update',
+    )
+  })
+
+  it('suppresses a stale answer once a command replaced the package', async () => {
+    // The startup check answers "outdated 0.1.0" and the printer would have
+    // printed it; the command then installs 0.5.0 before the notice is due.
+    const check = checkCliVersionGate({
+      apiUrl: 'https://api.example.test',
+      currentVersion: '0.1.0',
+      fetch: vi.fn(async () => jsonResponse({ minCliVersion: '0.4.0' })),
+    })
+    noteInstalledVersion('0.5.0')
+    const answer = await check
+    // The answer landing after the replacement carries status "outdated", but
+    // its sentence is rebuilt from the installed version, so nothing stale can
+    // print: the new copy clears the minimum.
+    expect(answer.status).toBe('outdated')
+    expect(gateNotice(answer)).toBeUndefined()
+  })
+
+  it('clears the API refusal for the new version', async () => {
+    await checkCliVersionGate({
+      apiUrl: 'https://api.example.test',
+      currentVersion: '0.1.0',
+      fetch: vi.fn(async () => jsonResponse({ minCliVersion: '0.4.0' })),
+    })
+    expect(() => assertCliVersionSupported()).toThrow(/run: ocbox update/)
+    noteInstalledVersion('0.5.0')
+    expect(() => assertCliVersionSupported()).not.toThrow()
   })
 })
