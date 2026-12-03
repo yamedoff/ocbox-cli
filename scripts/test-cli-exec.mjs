@@ -215,18 +215,22 @@ try {
   assert.equal(missingEnvelope.error.code, 'ENVIRONMENT_NOT_FOUND')
 
   // 8. A terminal/non-active Session is rejected with a typed error and is not
-  // replaced.
-  await run(['pause', ...runtimeFlags, '--json'], { cwd: projectDirectory })
-  const paused = await run(
+  // replaced. `pause` is an alias of `stop`, so both leave the box stopped.
+  const aliasedPause = parseEnvelope(
+    (await run(['pause', ...runtimeFlags, '--json'], { cwd: projectDirectory })).stdout,
+  )
+  assert.equal(aliasedPause.name, 'session.stopped')
+  assert.equal(aliasedPause.data.session.state, 'stopped')
+  const stopped = await run(
     ['exec', '--json', ...runtimeFlags, '--', process.execPath, '-e', 'process.exit(0)'],
     { cwd: projectDirectory },
   )
-  assert.equal(paused.code, 125)
-  assert.equal(parseEnvelope(paused.stdout).error.code, 'INVALID_STATE')
+  assert.equal(stopped.code, 125)
+  assert.equal(parseEnvelope(stopped.stdout).error.code, 'INVALID_STATE')
   const afterPause = parseEnvelope(
     (await run(['status', ...runtimeFlags, '--json'], { cwd: projectDirectory })).stdout,
   )
-  assert.equal(afterPause.data.session.state, 'paused')
+  assert.equal(afterPause.data.session.state, 'stopped')
   await run(['start', ...runtimeFlags, '--json'], { cwd: projectDirectory })
 
   // 9. `--shell` is explicit and mutually exclusive with structured argv.

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_PROJECT_CONFIG } from '../../src/cli/runtime.js'
 import { parseProjectConfig, toSandboxSpec } from '../../src/config/index.js'
+import type { OcboxError } from '../../src/errors/index.js'
 import { parseExecArguments } from '../../src/execution/cli-arguments.js'
 import { MemoryOperationCheckpointStore } from '../../src/providers/ocbox/operations.js'
 import {
@@ -9,6 +10,8 @@ import {
 } from '../../src/providers/ocbox/provider.js'
 import {
   ADMISSION_MESSAGES,
+  assertHostedMemoryMib,
+  hostedMemoryMib,
   requestedSpecFromConfig,
   requestedSpecFromFlags,
   SIZE_REFUSAL_MESSAGES,
@@ -1045,7 +1048,7 @@ describe('hosted create request and admission', () => {
   it('maps only explicit workspace fields to the five closed hosted names', () => {
     expect(requestedSpecFromConfig(DEFAULT_PROJECT_CONFIG)).toEqual({
       cpu: 1,
-      memory: 2147483648,
+      memory: 2048,
       image: 'fake-node-24',
       region: 'local',
       runtime: 'container',
@@ -1176,6 +1179,107 @@ describe('hosted create request and admission', () => {
     expect(requestedSpecFromFlags({})).toEqual({})
   })
 
+  it('sends the flags memory as whole MiB, the contract unit', () => {
+    // 4 GiB is 4096 MiB, and 512 MiB stays 512: the server reads the field as MiB.
+    expect(requestedSpecFromFlags({ memory: 4 * 2 ** 30 })).toEqual({ memory: 4096 })
+    expect(requestedSpecFromFlags({ memory: 512 * 2 ** 20 })).toEqual({ memory: 512 })
+  })
+
+  it('rounds a byte count up to the next whole MiB and never throws', () => {
+    // Building the spec never refuses: commands that only read the config
+    // (ls, stop, destroy) must work whatever the memory setting is.
+    expect(hostedMemoryMib(2 ** 20)).toBe(1)
+    expect(hostedMemoryMib(4 * 2 ** 30)).toBe(4096)
+    expect(hostedMemoryMib(2 ** 20 + 1)).toBe(2)
+    expect(hostedMemoryMib(4096)).toBe(1)
+    expect(requestedSpecFromFlags({ memory: 2 ** 20 + 1 })).toEqual({ memory: 2 })
+    expect(
+      requestedSpecFromConfig(
+        DEFAULT_PROJECT_CONFIG.replace('memoryBytes = 2147483648', 'memoryBytes = 4096'),
+      ).memory,
+    ).toBe(1)
+  })
+
+  it('accepts only a whole number of GiB, the hosted create rule', () => {
+    for (const mib of [1024, 2048, 4096]) expect(() => assertHostedMemoryMib(mib)).not.toThrow()
+    for (const mib of [0, 1, 512, 1023, 1536, 4097])
+      expect(() => assertHostedMemoryMib(mib)).toThrow(
+        `Requested memory must be a whole number of GiB, at least 1 GiB; got ${mib} MiB.`,
+      )
+  })
+
+  it('refuses a create with a memory that is not whole GiB before calling the API', async () => {
+    let posted = false
+    const route = routeFetch('happy')
+    const { api } = await seededApi((input, init) => {
+      if (String(input).endsWith('/sessions') && init?.method === 'POST') posted = true
+      return route(input, init)
+    })
+    const provider = new OcboxSandboxProvider({
+      api,
+      hostedProjectId: HOSTED_PROJECT,
+      requestedSpec: requestedSpecFromFlags({ memory: 512 * 2 ** 20 }),
+    })
+    await expect(
+      provider.create(
+        operationContext() as never,
+        {
+          projectId: LOCAL_IDS.project,
+          sessionId: LOCAL_IDS.session,
+          specification: testSpec(),
+        } as never,
+      ),
+    ).rejects.toMatchObject({ code: 'INVALID_SPEC' })
+    expect(posted).toBe(false)
+  })
+
+  it('sends the config memory as whole MiB, the contract unit', () => {
+    const gib = (amount: number) =>
+      DEFAULT_PROJECT_CONFIG.replace(
+        'memoryBytes = 2147483648',
+        `memoryBytes = ${amount * 2 ** 30}`,
+      )
+    expect(requestedSpecFromConfig(gib(4)).memory).toBe(4096)
+    expect(
+      requestedSpecFromConfig(
+        DEFAULT_PROJECT_CONFIG.replace(
+          'memoryBytes = 2147483648',
+          `memoryBytes = ${512 * 2 ** 20}`,
+        ),
+      ).memory,
+    ).toBe(512)
+    // The create body carries the MiB value as a string.
+    expect(
+      requestedSpecFromConfig(
+        DEFAULT_PROJECT_CONFIG.replace('memoryBytes = 2147483648', 'memoryBytes = 4294967296'),
+      ),
+    ).toMatchObject({ cpu: 1, memory: 4096 })
+  })
+
+  it('sends a 4 GiB box create the contract value "4096"', async () => {
+    let body: unknown
+    const route = routeFetch('happy')
+    const { api } = await seededApi((input, init) => {
+      if (String(input).endsWith('/sessions') && init?.method === 'POST')
+        body = JSON.parse(String(init.body))
+      return route(input, init)
+    })
+    const provider = new OcboxSandboxProvider({
+      api,
+      hostedProjectId: HOSTED_PROJECT,
+      requestedSpec: requestedSpecFromFlags({ memory: 4 * 2 ** 30 }),
+    })
+    await provider.create(
+      operationContext() as never,
+      {
+        projectId: LOCAL_IDS.project,
+        sessionId: LOCAL_IDS.session,
+        specification: testSpec(),
+      } as never,
+    )
+    expect(body).toEqual({ requestedSpec: { memory: '4096' } })
+  })
+
   it('sends the size and lifetime the customer asked for', async () => {
     let body: unknown
     const route = routeFetch('happy')
@@ -1231,6 +1335,59 @@ describe('hosted create request and admission', () => {
     },
   )
 
+  it('keeps the limit and next step the server put on a size refusal', async () => {
+    // The size refusals are catalogue codes without a named limit today; a
+    // refusal that carries one must still reach the caller with it.
+    const route = routeFetch('happy')
+    const { api } = await seededApi((input, init) =>
+      String(input).endsWith('/sessions') && init?.method === 'POST'
+        ? Promise.resolve(
+            jsonResponse(
+              {
+                error: {
+                  code: 'VALIDATION_ERROR',
+                  message: 'The requested box lifetime is longer than your plan allows',
+                  reasonCode: 'lifetime_over_limit',
+                  nextStep:
+                    'Ask for a lifetime at most the maxLifetimeSeconds of the size you chose, then retry.',
+                  limitName: 'lifetime_seconds',
+                  limitValue: 43200,
+                },
+                requestId: '11111111-1111-4111-8111-111111111111',
+              },
+              422,
+            ),
+          )
+        : route(input, init),
+    )
+    const provider = new OcboxSandboxProvider({ api, hostedProjectId: HOSTED_PROJECT })
+    const refused = provider.create(
+      operationContext() as never,
+      {
+        projectId: LOCAL_IDS.project,
+        sessionId: LOCAL_IDS.session,
+        specification: testSpec(),
+      } as never,
+    )
+    const failure = await refused.then(
+      () => null,
+      (error: unknown) => error as OcboxError,
+    )
+    expect(failure).toMatchObject({
+      code: 'INVALID_SPEC',
+      providerCode: 'lifetime_over_limit',
+    })
+    expect(failure?.message).toContain(SIZE_REFUSAL_MESSAGES['lifetime_over_limit'])
+    expect(failure?.message).toContain('The lifetime_seconds limit is 43200.')
+    expect(failure?.details).toMatchObject({
+      reasonCode: 'lifetime_over_limit',
+      nextStep:
+        'Ask for a lifetime at most the maxLifetimeSeconds of the size you chose, then retry.',
+      limitName: 'lifetime_seconds',
+      limitValue: 43200,
+    })
+  })
+
   it.each(Object.entries(ADMISSION_MESSAGES))(
     'explains admission denial %s',
     async (code, message) => {
@@ -1253,6 +1410,110 @@ describe('hosted create request and admission', () => {
       ).rejects.toMatchObject({ message, providerCode: code })
     },
   )
+})
+
+describe('hosted ocbox provider route surface', () => {
+  const seededProvider = async (): Promise<{
+    provider: OcboxSandboxProvider
+    requests: string[]
+  }> => {
+    const requests: string[] = []
+    let hostedOperationId = 'op_hosted_1'
+    const { api } = await seededApi((input, init) => {
+      const url = new URL(String(input))
+      requests.push(`${(init?.method ?? 'GET').toUpperCase()} ${url.pathname}`)
+      if (url.pathname === `/v1/projects/${HOSTED_PROJECT}`)
+        return Promise.resolve(jsonResponse(projectFixture()))
+      const verb = /\/sessions\/[^/]+\/(start|stop)$/.exec(url.pathname)?.[1]
+      if (verb !== undefined) {
+        hostedOperationId = `op_${verb}_1`
+        return Promise.resolve(
+          jsonResponse(
+            hostedOperationFixture({ id: hostedOperationId, kind: `session_${verb}` }),
+            202,
+          ),
+        )
+      }
+      if (url.pathname.includes('/operations/'))
+        return Promise.resolve(jsonResponse(hostedOperationFixture({ id: hostedOperationId })))
+      if (url.pathname.endsWith(`/sessions/${HOSTED_SESSION}`))
+        return Promise.resolve(jsonResponse(hostedSessionFixture()))
+      return Promise.resolve(jsonResponse({}))
+    })
+    const provider = new OcboxSandboxProvider({ api, hostedProjectId: HOSTED_PROJECT })
+    provider.seedForTests({
+      hostedSandboxId: HOSTED_SANDBOX,
+      hostedSessionId: HOSTED_SESSION,
+      localId: LOCAL_IDS.sandbox,
+      localProjectId: LOCAL_IDS.project,
+      localSessionId: LOCAL_IDS.session,
+      spec: testSpec() as never,
+    })
+    return { provider, requests }
+  }
+
+  it('never sends pauseSession, createPreview or deletePreview', async () => {
+    // Guard the whole reachable surface: the pause port, both preview ports,
+    // and every lifecycle verb. A route the hosted service stopped publishing
+    // must not reappear because a call site was added.
+    const { provider, requests } = await seededProvider()
+    const context = operationContext()
+    const request = { sandboxId: LOCAL_IDS.sandbox }
+
+    for (const verb of ['start', 'pause', 'resume', 'stop'] as const) {
+      await provider[verb](context as never, request as never)
+    }
+    const previewRequest = {
+      expiresInMilliseconds: 60_000,
+      port: 3_000,
+      protocol: 'http',
+      sandboxId: LOCAL_IDS.sandbox,
+    }
+    await expect(
+      provider.previews.create(context as never, previewRequest as never),
+    ).rejects.toMatchObject({ code: 'CAPABILITY_UNSUPPORTED' })
+    await expect(
+      provider.previews.revoke(
+        context as never,
+        {
+          sandboxId: LOCAL_IDS.sandbox,
+          url: 'https://preview.example.test/',
+        } as never,
+      ),
+    ).rejects.toMatchObject({ code: 'CAPABILITY_UNSUPPORTED' })
+
+    expect(requests.filter((route) => /pause|preview/i.test(route))).toEqual([])
+    for (const verb of ['start', 'stop']) {
+      expect(requests).toContain(`POST /v1/sessions/${HOSTED_SESSION}/${verb}`)
+    }
+  })
+
+  it('maps pause onto the stop operation', async () => {
+    const { provider, requests } = await seededProvider()
+    const result = await provider.pause(
+      operationContext() as never,
+      {
+        sandboxId: LOCAL_IDS.sandbox,
+      } as never,
+    )
+    expect(result.sandbox.lifecycle.normalizedState).toBe('stopped')
+    expect(requests).toContain(`POST /v1/sessions/${HOSTED_SESSION}/stop`)
+    expect(requests.filter((route) => route.includes('/pause'))).toEqual([])
+  })
+
+  it('advertises no preview capability', async () => {
+    const { provider } = await seededProvider()
+    const capabilities = await provider.capabilities({
+      issuedAt: operationContext().issuedAt,
+      requestId: operationContext().requestId,
+    } as never)
+    expect(capabilities.previews).toEqual({
+      authenticated: false,
+      http: false,
+      supported: false,
+      websocket: false,
+    })
+  })
 })
 
 describe('OcboxSandboxProvider source sync', () => {

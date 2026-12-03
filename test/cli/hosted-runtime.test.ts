@@ -56,6 +56,9 @@ it('uses the default API for init and start, saves the project, and honors proje
     scopes: credential.scopes,
     expiresAt: credential.expiresAt,
     identity: key,
+    // `auth login` records the account subject; without it an offline
+    // resolver fails closed instead of choosing a state directory.
+    subject: 'fixture-subject',
     updatedAt: UtcTimestampSchema.parse(new Date().toISOString()),
   })
   const calls: { path: string; body: unknown }[] = []

@@ -86,6 +86,7 @@ import {
 } from './operations.js'
 import {
   admissionError,
+  assertHostedMemoryMib,
   friendlyAdmissionFailure,
   requestedSpecMatches,
   sizeRefusalError,
@@ -916,10 +917,18 @@ export class OcboxSandboxProvider implements SandboxProvider {
 
   /** The hosted contract publishes no preview operation; every call is refused locally. */
   readonly previews: ProviderPreviews = {
-    create: (context: OperationContext, _request: CreatePreviewRequest): Promise<Preview> =>
-      Promise.reject(unsupported(context.requestId, 'preview')),
-    revoke: (context: OperationContext, _request: RevokePreviewRequest): Promise<Operation> =>
-      Promise.reject(unsupported(context.requestId, 'preview')),
+    create: (context: OperationContext, request: CreatePreviewRequest): Promise<Preview> =>
+      this.#unsupportedPreview(context, request),
+    revoke: (context: OperationContext, request: RevokePreviewRequest): Promise<Operation> =>
+      this.#unsupportedPreview(context, request),
+  }
+
+  /** The hosted contract publishes no preview operation; every call is refused locally. */
+  #unsupportedPreview(
+    context: OperationContext,
+    _request: CreatePreviewRequest | RevokePreviewRequest,
+  ): Promise<never> {
+    return Promise.reject(unsupported(context.requestId, 'preview'))
   }
 
   capabilities(_context: RequestContext): Promise<ProviderCapabilities> {
@@ -933,6 +942,7 @@ export class OcboxSandboxProvider implements SandboxProvider {
     await this.#records()
     await this.#assertProject(context.requestId)
     const secretReferenceIds = hostedSecretReferenceIds(request.specification)
+    if (this.#requestedSpec?.memory !== undefined) assertHostedMemoryMib(this.#requestedSpec.memory)
     const requestedSpec =
       this.#requestedSpec === undefined || Object.keys(this.#requestedSpec).length === 0
         ? {}
@@ -971,12 +981,20 @@ export class OcboxSandboxProvider implements SandboxProvider {
     })
     if (created.status >= 400) {
       const envelope = envelopeOf(created.body)
+      // `reasonCode` is the product catalogue's closed cause; `reason` only
+      // carries the subset the provider enum shares. A denial the admission
+      // table knows is answered from either, so its limit and next step are
+      // never lost to the field the server chose.
       const denial = admissionError(
-        envelope.reason ?? envelope.code,
+        envelope.reasonCode ?? envelope.reason ?? envelope.code,
         toRequestId(created.requestId),
       )
       if (denial) throw withRefusalEnvelope(denial, envelope)
-      const refusal = sizeRefusalError(envelope.reasonCode, toRequestId(created.requestId))
+      const refusal = sizeRefusalError(
+        envelope.reasonCode,
+        toRequestId(created.requestId),
+        envelope,
+      )
       if (refusal) throw refusal
     }
     const started = this.#assertSuccess('createSession', created, [200, 201, 202])
@@ -1147,7 +1165,7 @@ export class OcboxSandboxProvider implements SandboxProvider {
     context: OperationContext,
     request: LifecycleMutationRequest,
   ): Promise<SandboxMutationResult> {
-    // The hosted contract no longer publishes pauseSession; stopping keeps the
+    // The hosted contract publishes no pauseSession route; stopping keeps the
     // box's filesystem, which is what a pause meant here.
     return this.#mutate(context, request, 'stop', 'stopped')
   }
@@ -1231,7 +1249,11 @@ export class OcboxSandboxProvider implements SandboxProvider {
         retryAfterSeconds,
         serverCode: envelope.code,
         serverMessage: envelope.message,
+        reason: envelope.reason,
+        reasonCode: envelope.reasonCode,
         nextStep: envelope.nextStep,
+        limitName: envelope.limitName,
+        limitValue: envelope.limitValue,
         status: result.status,
       })
       if (result.status === 429) {

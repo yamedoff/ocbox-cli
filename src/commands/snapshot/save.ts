@@ -7,9 +7,9 @@ import {
   appearedSnapshotIds,
   createSnapshotOperation,
   listSnapshots,
+  resolveSnapshotSession,
   type SavedSnapshot,
   savedSnapshotText,
-  resolveSnapshotSession,
   snapshotFlags,
   waitForSnapshotOperation,
 } from './index.js'
@@ -79,9 +79,10 @@ export default class SnapshotSave extends OcboxCommand {
         async () => {
           const api = createMetadataClient(flags)
           const sessionId = await resolveSnapshotSession(flags, args.box, interrupt.signal)
-          // The Operation does not return the new snapshot id, so record the
-          // box's list first and diff it against the list after the wait. The
-          // id is a set difference, never the first row: a save can finish
+          // The published create answers with the Operation and the Operation
+          // carries no snapshot id (openapi.yaml:504-521, 3085-3132), so record
+          // the box's list first and diff it against the list after the wait.
+          // The id is a set difference, never the first row: a save can finish
           // after another save started later but written first.
           const before = noWait ? null : await snapshotIds(api, sessionId, interrupt.signal)
           const operation = await createSnapshotOperation(

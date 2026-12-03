@@ -16,8 +16,8 @@ import { DEFAULT_API_URL } from '../../src/providers/ocbox/defaults.js'
 const NOT_LOGGED_IN_MESSAGE =
   'Not logged in. Run `ocbox auth login`, or pass --provider fake to use the local test harness (nothing runs remotely).'
 const FAKE_PROVIDER_NOTICE = 'Using the local fake provider; nothing runs remotely.'
-const HOSTED_STAGING_NOTICE =
-  'Using the hosted OpenCloudBox provider (staging at https://api.staging.opencloudbox.dev).'
+const HOSTED_DEFAULT_NOTICE =
+  'Using the hosted OpenCloudBox provider (https://api.opencloudbox.dev).'
 
 const originalExitCode = process.exitCode
 const originalEnvironment = { ...process.env }
@@ -149,7 +149,7 @@ describe('init command', () => {
     expect(output(stdoutSpy)).toBe(
       'Created project prj_cold_demo ("cold-demo") and wrote opencloudbox.toml\n',
     )
-    expect(output(stderrSpy)).toBe(`${HOSTED_STAGING_NOTICE}\n`)
+    expect(output(stderrSpy)).toBe(`${HOSTED_DEFAULT_NOTICE}\n`)
     expect(output(stderrSpy)).not.toContain(FAKE_PROVIDER_NOTICE)
     expect(calls).toEqual(['GET /v1/projects', 'POST /v1/projects'])
     expect(await readFile(config, 'utf8')).toContain('projectId = "prj_cold_demo"')
@@ -232,7 +232,7 @@ describe('init command', () => {
 
     expect(process.exitCode ?? 0).toBe(0)
     expect(output(stdoutSpy)).toBe('Validated opencloudbox.toml\n')
-    expect(output(stderrSpy)).toBe(`${HOSTED_STAGING_NOTICE}\n`)
+    expect(output(stderrSpy)).toBe(`${HOSTED_DEFAULT_NOTICE}\n`)
     expect(output(stderrSpy)).not.toContain(FAKE_PROVIDER_NOTICE)
     expect(calls).toEqual(['GET /v1/projects/prj_existing'])
   })

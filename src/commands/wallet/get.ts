@@ -1,21 +1,26 @@
 import { OcboxCommand } from '../../cli/base-command.js'
-import { hostedFeatureUnavailable } from '../../hosted/unavailable.js'
+import { billingLine, getBillingState } from '../../hosted/billing.js'
+import { createMetadataClient } from '../../metadata/client.js'
 import { hostedFlags } from '../../metadata/command.js'
 
-/** The derived hosted billing wallet. */
+/** The account's billing: plan, credit and box-hours this month. */
 export default class WalletGet extends OcboxCommand {
-  /** Hidden until the hosted service serves it (see hostedFeatureUnavailable). */
-  static override hidden = true
-  static override description = 'Show the derived hosted billing wallet'
+  static override description =
+    'Show the account billing state: plan, credit and box-hours this month'
   static override flags = hostedFlags
 
   async run(): Promise<void> {
     const { flags } = await this.parse(WalletGet)
-    await this.emitResult(
-      flags,
-      'wallet.inspected',
-      () => '',
-      async () => hostedFeatureUnavailable('The billing wallet'),
-    )
+    const interrupt = this.abortOnInterrupt()
+    try {
+      await this.emitResult(
+        flags,
+        'wallet.inspected',
+        (result) => billingLine(result.billing),
+        () => getBillingState(createMetadataClient(flags), interrupt.signal),
+      )
+    } finally {
+      interrupt.dispose()
+    }
   }
 }

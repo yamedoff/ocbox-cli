@@ -7,6 +7,8 @@
 9d1fc577f339c83d623f701c94069784d1fb8eaf:.gitleaksignore:aws-access-token:1
 664552dae93c61dca446d1c8cf9498340d437f07:test/commands/snapshot.test.ts:generic-api-key:209
 664552dae93c61dca446d1c8cf9498340d437f07:test/commands/snapshot.test.ts:generic-api-key:219
+d0c6809ae73e1bd9917b5739315e9ccfb8a2484f:test/commands/snapshot.test.ts:generic-api-key:234
+d0c6809ae73e1bd9917b5739315e9ccfb8a2484f:test/commands/snapshot.test.ts:generic-api-key:244
 aa16461b71844f47196c34be577f1bb7d406223b:test/lifecycle/session-ref-and-refusals.test.ts:generic-api-key:398
 # Synthetic OAuth token fixture in the server contract test (commit 8d78bb8), replaced with plain placeholders since.
 8d78bb893d76e184cd155cd067354ca0319ac760:test/auth/server-contract.test.ts:generic-api-key:24

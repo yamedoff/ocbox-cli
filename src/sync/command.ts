@@ -10,7 +10,7 @@ import {
 } from '../cli/runtime.js'
 import { RequestIdSchema } from '../domain/ids.js'
 import { OcboxError } from '../errors/index.js'
-import { LifecycleStore } from '../lifecycle/index.js'
+import { type LifecycleService, LifecycleStore, type SessionView } from '../lifecycle/index.js'
 import { createOcboxProvider } from '../providers/ocbox/factory.js'
 import { type IgnoreRule, InvalidIgnoreRuleError } from './exclusions.js'
 import { cliRules } from './ignore-rules.js'
@@ -22,6 +22,32 @@ export interface SyncCommandFlags extends RuntimeFlags {
   readonly 'remote-dir'?: string | undefined
   readonly exclude?: readonly string[] | undefined
   readonly include?: readonly string[] | undefined
+}
+
+/**
+ * The local Session view a hosted sync acts on, resolved without the hosted
+ * Session read `LifecycleService.status` performs. `status` validates through
+ * `provider.get`, and `sourceCasTransport` below reads the same hosted
+ * Session again for its own validation, so taking the view from `status`
+ * made every hosted sync read one Session twice. Everything the sync context
+ * needs — the local Session and project ids and the primary Sandbox id — is
+ * local lifecycle state; the host's current state is still checked, once, by
+ * the transport's own read.
+ */
+async function hostedSyncView(
+  service: LifecycleService,
+  sessionRef: string | undefined,
+): Promise<SessionView> {
+  if (sessionRef === undefined) {
+    const selected = (await service.list(true)).find((view) => view.selected)
+    // No selected Session: let `status` raise its own actionable error.
+    return selected ?? (await service.status(undefined))
+  }
+  const sessionId = await service.resolveSessionForExecution(sessionRef)
+  const view = (await service.list(true)).find((candidate) => candidate.session.id === sessionId)
+  // A Session that vanished between resolution and the listing: let `status`
+  // raise its own not-found error.
+  return view ?? (await service.status(sessionRef))
 }
 
 /**
@@ -41,9 +67,11 @@ export async function resolveSyncContext(
     config.provider.name === 'ocbox',
     signal,
   )
-  const view = await (await createLifecycleService(flags, signal, lifecycleStateDirectory)).status(
-    flags.session,
-  )
+  const lifecycle = await createLifecycleService(flags, signal, lifecycleStateDirectory)
+  const view =
+    config.provider.name === 'ocbox'
+      ? await hostedSyncView(lifecycle, flags.session)
+      : await lifecycle.status(flags.session)
   const sessionId = view.session.id
   const projectId = view.session.projectId
   const localRoot = resolve(process.cwd(), flags['local-dir'] ?? '.')

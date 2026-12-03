@@ -3,7 +3,7 @@ import { open, readFile, writeFile } from 'node:fs/promises'
 import { basename, join, resolve } from 'node:path'
 import { Flags } from '@oclif/core'
 import { parse, stringify } from 'smol-toml'
-import { newRequestId } from '../auth/errors.js'
+import { LoginRequiredError, newRequestId, SAVED_LOGIN_REFUSED_MESSAGE } from '../auth/errors.js'
 import { readHostedIdentity } from '../auth/identity.js'
 import { AuthMetadataStore } from '../auth/metadata.js'
 import { createCredentialStore } from '../auth/runtime.js'
@@ -14,6 +14,11 @@ import {
 } from '../config/index.js'
 import { OcboxError } from '../errors/index.js'
 import { NOT_LOGGED_IN_MESSAGE } from '../errors/messages.js'
+import {
+  AccountStateClaimError,
+  claimSharedLifecycleState,
+  UnconfirmedAccountError,
+} from '../lifecycle/account-claim.js'
 import { LifecycleService, LifecycleStore, projectIdForPath } from '../lifecycle/index.js'
 import {
   createMetadataClient,
@@ -202,17 +207,57 @@ export function createRegistry(
     .register('ocbox', () => createOcboxProvider({ environment, stateDirectory, ...hostedOptions }))
 }
 
+function accountKey(subject: string): string {
+  return createHash('sha256').update(subject).digest('hex').slice(0, 32)
+}
+
 function accountDirectory(stateDirectory: string, subject: string): string {
-  const key = createHash('sha256').update(subject).digest('hex').slice(0, 32)
-  return join(stateDirectory, 'accounts', key)
+  return join(stateDirectory, 'accounts', accountKey(subject))
 }
 
 /**
  * Local session state is per account, keyed by the token's subject. The auth
  * metadata and credential stay at the shared state root so login is unchanged.
- * A server without `/auth/me`, or an offline token, keeps the legacy shared
- * directory instead of failing local commands.
+ *
+ * Before the identity read worked, every hosted command failed it and fell
+ * back to the shared root, so real users' sessions live in
+ * `<state>/lifecycle/<projectId>.json`. The first account that resolves after
+ * the fix claims that shared state once; see `claimSharedLifecycleState` for
+ * every entry that moves and every entry that stays shared.
+ *
+ * Once an account is known, the resolved directory is the only one a command
+ * may read or write. A claim that cannot complete therefore fails closed with
+ * {@link AccountStateClaimError} instead of redirecting to the shared root: a
+ * run that wrote there would strand the new box list outside every account
+ * directory (the account's `lifecycle/` exists, so no later claim would move
+ * it), and a partial claim can leave the shared root without the sessions.
+ *
+ * When the subject is unknown (no cached subject and `/v1/me` unreachable), the
+ * run fails closed with {@link UnconfirmedAccountError} and never falls back to
+ * the shared root, with or without a claim marker. Returning the shared root on
+ * a first-ever login would let an offline command write a box record there
+ * before any account has claimed the folder, and the next account to sign in
+ * would then claim the folder whole and inherit that record. Refusing the run
+ * is the one rule that closes that window for reads and writes alike without
+ * every command having to declare which it is; the next step names the two
+ * actions that can confirm the account, a reconnect and retry or a fresh login.
+ *
+ * `AUTH_REQUIRED` is not an unknown subject: nobody is signed in, or the saved
+ * login was presented and refused, and the refusal then names a fresh login.
  */
+/**
+ * Whether this workspace routes through the hosted provider, so its local
+ * session state is account-scoped. A missing or unreadable project file is not
+ * hosted; the command that needs the config reports that itself.
+ */
+export async function isHostedProject(flags: RuntimeFlags): Promise<boolean> {
+  try {
+    return (await loadProjectConfig(flags)).provider.name === 'ocbox'
+  } catch {
+    return false
+  }
+}
+
 export async function resolveAccountStateDirectory(
   flags: RuntimeFlags,
   stateDirectory: string,
@@ -223,16 +268,57 @@ export async function resolveAccountStateDirectory(
   const started = trace.enabled ? performance.now() : undefined
   try {
     const metadataStore = new AuthMetadataStore(join(stateDirectory, 'auth.json'))
-    try {
-      const metadata = await metadataStore.load(signal)
-      if (metadata?.subject !== undefined) return accountDirectory(stateDirectory, metadata.subject)
-      const identity = await readHostedIdentity(flags, process.env, signal)
-      if (metadata !== null)
-        await metadataStore.save({ ...metadata, subject: identity.subject }, signal).catch(() => {})
-      return accountDirectory(stateDirectory, identity.subject)
-    } catch {
-      return stateDirectory
+    const metadata = await metadataStore.load(signal)
+    let subject = metadata?.subject
+    if (subject === undefined) {
+      try {
+        const identity = await readHostedIdentity(flags, process.env, signal)
+        subject = identity.subject
+        if (metadata !== null)
+          await metadataStore.save({ ...metadata, subject }, signal).catch(() => {})
+      } catch (error) {
+        // A failed identity read says nothing about which account is signed
+        // in. There is no directory this run could attribute to the caller: the
+        // shared root may already belong to an account, and even before any
+        // account resolved there a box record written to it would be inherited
+        // by the next account that claims the folder. Refuse both reads and
+        // writes rather than open that window. Nobody is signed in
+        // (`AUTH_REQUIRED`) is not an unknown subject.
+        if (error instanceof OcboxError && error.code === 'AUTH_REQUIRED') {
+          // A 401 here means the stored bearer was presented and refused after
+          // the transport's one refresh-and-retry: this saved login is dead
+          // (expired, revoked, or its session ended), which is not the same as
+          // nobody being signed in. It keeps `AUTH_REQUIRED`, and the
+          // transport's compare-and-delete of the refused generation stands;
+          // only the wording says what actually happened. With no saved login
+          // on this machine nothing was presented, so the generic sign-in
+          // guidance is already exact and passes through unchanged.
+          if (metadata !== null)
+            throw new LoginRequiredError(error.requestId, SAVED_LOGIN_REFUSED_MESSAGE)
+          throw error
+        }
+        const reason = error instanceof OcboxError ? error.code : 'identity unavailable'
+        trace.phase('account-state', { claim: 'unconfirmed', reason })
+        throw new UnconfirmedAccountError()
+      }
     }
+    const directory = accountDirectory(stateDirectory, subject)
+    const outcome = await claimSharedLifecycleState({
+      stateDirectory,
+      accountDirectory: directory,
+      owner: accountKey(subject),
+    })
+    trace.phase('account-state', {
+      claim: outcome.kind,
+      ...(outcome.reason === undefined ? {} : { reason: outcome.reason }),
+    })
+    // A skip is the normal case (already claimed or the account has state).
+    // A failure means the account directory could not be made to hold this
+    // account's sessions; this run must not fall back to the shared root. The
+    // outcome's reason is already in the trace line above; the error carries
+    // its own fixed reasonCode.
+    if (outcome.kind === 'failed') throw new AccountStateClaimError()
+    return directory
   } finally {
     if (started !== undefined) {
       trace.phase('credentials', { durationMs: performance.now() - started })
