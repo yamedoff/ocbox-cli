@@ -32,14 +32,21 @@ function resultFields(result: ExecResult): Record<string, unknown> {
   }
 }
 
-function eventEnvelope(event: ExecEvent): object {
+/**
+ * The ID a JSONL event names. The stream carries the CLI-local execution ID,
+ * but the human line and `--json` both name the hosted ID the read and cancel
+ * commands accept, so every surface of one run names the same execution: once
+ * acceptance has resolved the hosted ID, it replaces the stream's local one.
+ */
+function eventEnvelope(event: ExecEvent, executionId: string | undefined): object {
+  const named = executionId ?? event.executionId
   if (event.type === 'stdout' || event.type === 'stderr') {
     return {
       schemaVersion: 1,
       kind: 'event',
       outcome: null,
       event: event.type,
-      executionId: event.executionId,
+      executionId: named,
       sequence: event.sequence,
       timestamp: event.timestamp,
       encoding: 'base64',
@@ -57,13 +64,21 @@ function eventEnvelope(event: ExecEvent): object {
       kind: 'event',
       outcome,
       event: event.type,
-      executionId: event.executionId,
+      executionId: named,
       sequence: event.sequence,
       timestamp: event.timestamp,
       result: resultFields(event.result),
     }
   }
-  return { schemaVersion: 1, kind: 'event', outcome: null, event: event.type, ...event }
+  return {
+    schemaVersion: 1,
+    kind: 'event',
+    outcome: null,
+    event: event.type,
+    executionId: named,
+    sequence: event.sequence,
+    timestamp: event.timestamp,
+  }
 }
 
 /** A human diagnostic that must never enter the command's stdout. */
@@ -113,6 +128,12 @@ export interface ExecutionEventSinkOptions {
    * returning, or the `started` event.
    */
   readonly accepted?: AcceptedExecutionAnnouncement | undefined
+  /**
+   * The hosted execution ID once acceptance resolved it. JSONL events carry
+   * the stream's CLI-local ID; this replaces it so the event stream names the
+   * same execution as the human line and the `--json` envelope.
+   */
+  readonly executionId?: (() => string | undefined) | undefined
 }
 
 /** Writes command output directly; it is never sent through logs or the general redactor. */
@@ -151,7 +172,7 @@ export function createExecutionEventSink(
   }
   return async (event) => {
     await accept(event)
-    await write(stdout, `${JSON.stringify(eventEnvelope(event))}\n`)
+    await write(stdout, `${JSON.stringify(eventEnvelope(event, options.executionId?.()))}\n`)
   }
 }
 

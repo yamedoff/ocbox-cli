@@ -46,7 +46,12 @@ names/values, and output mode are checked before execution.
 ## Streams, cancellation, and exit policy
 
 `started`, `stdout`, `stderr`, and `completed` events carry one execution ID,
-strictly increasing global sequence values, and nondecreasing UTC timestamps.
+strictly increasing global sequence values, and nondecreasing UTC timestamps. On
+the hosted provider the stream's own ID is the CLI-local one (the hosted service
+never sees it), so every JSONL event's `executionId` is replaced with the hosted
+ID once acceptance resolves it: all three output surfaces — the human line, the
+`--json` envelope and the `--jsonl` events — then name the same execution, the
+one `execution get` and `cancel` accept.
 Bytes remain bytes in memory. Human output writes them directly. JSONL emits each
 event in order with byte fields encoded as base64. JSON drains the complete stream
 while retaining a bounded prefix per stream, then emits total/retained byte counts
@@ -73,8 +78,10 @@ answers at acceptance, the `started` event follows only once the box adopts the
 command, and a launch that fails or is interrupted before it starts writes no
 `started` event. The line is still written, so the ID in the run's own error
 (`run \`ocbox cancel\` …`) is one the user has already seen. `--json` carries the
-same `executionId` as a result field instead of a line. On the hosted provider, the printed ID is the hosted execution ID
-that `execution get` and `cancel` accept for the same run; `exec` resolves it from
+same `executionId` as a result field instead of a line, and every `--jsonl`
+event carries it from acceptance onward instead of the stream's local ID. On the
+hosted provider, the printed ID is the hosted execution ID that
+`execution get` and `cancel` accept for the same run; `exec` resolves it from
 the provider's recorded mapping before writing the line. The fake provider prints
 its local execution ID. A cancellation observed through the event
 stream or Execution state is the `cancelled` outcome, not an infrastructure

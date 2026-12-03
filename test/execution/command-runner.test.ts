@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events'
 import { describe, expect, it, vi } from 'vitest'
 import type {
   ExecHandle,
@@ -33,6 +34,42 @@ class MemoryWritable implements ExecutionWritable {
   text(): string {
     return Buffer.concat(this.chunks).toString('utf8')
   }
+}
+
+/** A stderr that stays open but refuses the acceptance line once. */
+class RefusingWritable extends EventEmitter implements ExecutionWritable {
+  readonly chunks: Buffer[] = []
+  readonly #refuse: (chunk: string | Uint8Array) => boolean
+
+  constructor(refuse: (chunk: string | Uint8Array) => boolean) {
+    super()
+    this.#refuse = refuse
+  }
+
+  write(chunk: string | Uint8Array): boolean {
+    if (this.#refuse(chunk)) throw new Error('stderr is a closed pipe')
+    this.chunks.push(Buffer.from(chunk))
+    return true
+  }
+
+  text(): string {
+    return Buffer.concat(this.chunks).toString('utf8')
+  }
+}
+
+/** Terminal result for a command the box stopped before it wrote anything. */
+function cancelledResult() {
+  return {
+    exitCode: 130,
+    stdout: new Uint8Array(),
+    stderr: new Uint8Array(),
+    timedOut: false,
+    cancelled: true,
+    signal: null,
+    startedAt: session.createdAt,
+    completedAt: session.createdAt,
+    truncated: false,
+  } as const
 }
 
 class TestInterrupts implements ExecutionInterruptSource {
@@ -768,6 +805,167 @@ describe('execution command runner', () => {
         'Stopped waiting, but the command could not be cancelled on the box and may still be running; run `ocbox cancel` to try again.\n',
     )
     expect(output.stdout.text()).toBe('')
+  })
+
+  /**
+   * The acceptance line is the run's own handle on the remote command. A
+   * throwing stderr write must never report the run as never started: the
+   * start has returned, so the command runs on the box. The runner cancels
+   * that live run instead and still reports `started: true`, the honest
+   * answer for a hook that must not run the command a second time locally.
+   */
+  it('cancels the live run and keeps started true when the acceptance line throws', {
+    timeout: 3_000,
+  }, async () => {
+    const interrupts = new TestInterrupts()
+    const stderr = new RefusingWritable((chunk) =>
+      chunk.toString().startsWith('execution exec_hosted_123 accepted'),
+    )
+    const stdout = new MemoryWritable()
+    let rejectEvents!: (error: unknown) => void
+    const eventsEnd = new Promise<never>((_, reject) => {
+      rejectEvents = reject
+    })
+    let started = false
+    const cancel = vi.fn(async () => {
+      // The local wait is aborted, and the box confirms the cancel.
+      rejectEvents(new Error('aborted locally'))
+      return {} as Operation
+    })
+    const provider = {
+      exec: {
+        execute: async (context: OperationContext): Promise<ExecHandle> => {
+          started = true
+          async function* events() {
+            await eventsEnd
+            yield* []
+          }
+          return {
+            execution: {
+              id: ids.execution,
+              operationId: context.operationId,
+              sandboxId: ids.sandbox,
+              command: { mode: 'argv', argv: ['tool'] },
+              status: 'running',
+              result: null,
+              createdAt: session.createdAt,
+              startedAt: session.createdAt,
+              completedAt: null,
+            },
+            events: events(),
+            result: new Promise(() => {}),
+          }
+        },
+        cancel,
+      },
+    } as unknown as SandboxProvider
+    // The failed line cancels the live run rather than only exiting: without
+    // that cancel this call never returns, so the race names the failure.
+    const result = await Promise.race([
+      runExecutionCommandResult(
+        ['--', 'tool'],
+        () => ({ ...target(), provider }),
+        { stdout, stderr },
+        {
+          interrupts,
+          resolveExecutionId: async () => 'exec_hosted_123',
+        },
+      ),
+      new Promise<never>((_, reject) => {
+        setTimeout(() => reject(new Error('the live run was never cancelled')), 1_000).unref()
+      }),
+    ])
+    expect(started).toBe(true)
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(result.started).toBe(true)
+    expect(result.outcome.kind).toBe('cancelled')
+    expect(result.exitCode).toBe(130)
+    // The acceptance line itself never lands, and the run ends as the typed
+    // cancelled outcome with its usual diagnostic.
+    expect(stderr.text()).toBe('Execution cancelled\n')
+    expect(stdout.text()).toBe('')
+  })
+
+  /**
+   * The line is written when acceptance resolves, but the `started` event is
+   * emitted first on the stream. Both paths reach the same announcement, so
+   * the guard makes the second one silent; the next event's output still
+   * follows in order.
+   */
+  it('writes the human accepted line exactly once when the started event arrives before acceptance', async () => {
+    const one = target(
+      new FakeProviderExecution({
+        sessionIdForSandbox: () => ids.session,
+        // The start reply only returns once the stream emitted `started`, so
+        // the event is handled before the hosted ID is resolved.
+        queueCapacity: 8,
+      }),
+    )
+    const execute = one.provider.exec.execute.bind(one.provider.exec)
+    let sawStarted!: () => void
+    const startedWritten = new Promise<void>((resolve) => {
+      sawStarted = resolve
+    })
+    const gate = new Promise<void>((resolve) => setImmediate(resolve))
+    one.provider.exec.execute = async (context, request) => {
+      const handle = await execute(context, request)
+      const events = handle.events
+      let seen = false
+      Object.defineProperty(handle, 'events', {
+        value: {
+          [Symbol.asyncIterator]() {
+            const iterator = events[Symbol.asyncIterator]()
+            return {
+              next: async () => {
+                const next = await iterator.next()
+                if (!seen && next.done !== true && next.value.type === 'started') {
+                  seen = true
+                  sawStarted()
+                  await gate
+                }
+                return next
+              },
+            }
+          },
+        },
+      })
+      return handle
+    }
+    const output = io()
+    const running = runExecutionCommand(
+      ['--', process.execPath, '-e', 'process.stdout.write("program bytes")'],
+      () => one,
+      output,
+      {
+        resolveExecutionId: async () => {
+          await startedWritten
+          return 'exec_hosted_123'
+        },
+      },
+    )
+    expect(await running).toBe(0)
+    expect(output.stdout.text()).toBe('program bytes')
+    expect(output.stderr.text()).toBe('execution exec_hosted_123 accepted\n')
+  })
+
+  it('names the hosted execution ID in every JSONL event', async () => {
+    const output = io()
+    const exitCode = await runExecutionCommand(
+      ['--jsonl', '--', process.execPath, '-e', 'process.stdout.write("program bytes")'],
+      () => target(),
+      output,
+      { resolveExecutionId: async () => 'exec_hosted_123' },
+    )
+    expect(exitCode).toBe(0)
+    const events = output.stdout
+      .text()
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+    expect(events.map((event) => event['event'])).toEqual(['started', 'stdout', 'completed'])
+    for (const event of events) expect(event['executionId']).toBe('exec_hosted_123')
+    expect(events[1]?.['data']).toBe(Buffer.from('program bytes').toString('base64'))
+    expect(output.stderr.text()).toBe('')
   })
 
   it('writes the human accepted line exactly once when the started event arrives first', async () => {

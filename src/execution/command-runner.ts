@@ -249,6 +249,9 @@ export async function runExecutionCommandResult(
         gatedSink(
           createExecutionEventSink(mode, io.stdout, io.stderr, {
             accepted: announcement,
+            // Every surface of one run names the same execution: the stream's
+            // CLI-local ID is replaced by the hosted ID acceptance resolved.
+            executionId: () => acceptedExecutionId,
             onExecutionId: (id) => {
               executionId = id
             },
@@ -274,15 +277,8 @@ export async function runExecutionCommandResult(
         acceptedExecutionId = undefined
       }
       releaseAcceptedId()
-      // Acceptance, not the launch: human mode writes its one
-      // `execution <id> accepted` line now. The sink carries the same guard,
-      // so an event that already announced it is not repeated. A throw above is
-      // caught by the enclosing block and reported as the run's own failure.
       const acceptedId = acceptedExecutionId ?? executionId
-      if (acceptedId !== undefined) {
-        executionId = acceptedId
-        if (mode === 'human') await announcement.announce(io.stderr, acceptedId)
-      }
+      if (acceptedId !== undefined) executionId = acceptedId
     } catch (error) {
       releaseAcceptedId()
       const completion = beforeStartFailure(error)
@@ -297,6 +293,23 @@ export async function runExecutionCommandResult(
     liveRun = run
     // Replay interrupts that arrived while the start request was in flight.
     for (let index = 0; index < Math.min(pendingInterrupts, 2); index += 1) onInterrupt()
+    // Acceptance, not the launch: human mode writes its one
+    // `execution <id> accepted` line now, after the live run exists and the
+    // held interrupts are replayed. The announcement is deliberately outside
+    // the before-start `try`: the start has returned, so a throwing stderr
+    // write is never a run that did not begin. Reporting it as `started: false`
+    // would lie to a hook and leave the already-running remote command
+    // uncancelled; instead the failed write cancels that live run, because
+    // human mode can never show its output, and the run still reports
+    // `started: true`. The sink carries the same guard, so an event that
+    // announced the line first is not repeated.
+    if (executionId !== undefined && mode === 'human') {
+      try {
+        await announcement.announce(io.stderr, executionId)
+      } catch {
+        onInterrupt()
+      }
+    }
     const settled = await Promise.race([run.completion, repeatedInterrupt])
     const detail =
       settled.outcome.kind === 'infrastructure_error'
