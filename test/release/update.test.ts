@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
-import { readdirSync } from 'node:fs'
 import { createHash } from 'node:crypto'
+import { readdirSync } from 'node:fs'
 import {
   chmod,
   mkdir,
@@ -16,8 +16,8 @@ import {
 } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { homedir, tmpdir } from 'node:os'
-import { PassThrough } from 'node:stream'
 import { basename, delimiter, dirname, join } from 'node:path'
+import { PassThrough } from 'node:stream'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { newRequestId } from '../../src/auth/errors.js'
 import Update, { updateFailure } from '../../src/commands/update.js'
@@ -25,10 +25,10 @@ import { OcboxError } from '../../src/errors/index.js'
 import {
   deliverDeferredSignal,
   globalPackagePrefixes,
-  installScriptPrefix,
   installedLayout,
-  loneBackups,
   installReleaseTarball,
+  installScriptPrefix,
+  loneBackups,
   NotInstalledError,
   npmInstallCommand,
   ReplaceFailedError,
@@ -1609,6 +1609,16 @@ describe('ocbox update command', () => {
     const savedLocalAppData = process.env['LOCALAPPDATA']
     process.env['HOME'] = join(root, `json-home-${++installCounter}`)
     delete process.env['LOCALAPPDATA']
+    // The result envelope this case asserts on only exists if the release
+    // check succeeds; a live GitHub call would turn a network hiccup or a rate
+    // limit into a `PROVIDER_UNAVAILABLE` error on stderr and an empty stdout
+    // (the `JSON.parse` below would then throw "Unexpected end of JSON
+    // input"). Pin a local release directory the way the sibling cases do, so
+    // this test proves the one-document guarantee without the network.
+    const local = join(root, `release-command-interrupted-${++installCounter}`)
+    await mkdir(local, { recursive: true })
+    await makeTarball('99.0.1', local)
+    process.env['OCBOX_RELEASE_BASE'] = local
     let output = ''
     try {
       // `--check` reaches the startup notice and the release check, which is
@@ -1618,6 +1628,7 @@ describe('ocbox update command', () => {
       output = stdoutText()
       fakeRunningPackage.root = ''
       await rename(backup, packageRoot)
+      delete process.env['OCBOX_RELEASE_BASE']
       if (savedHome === undefined) delete process.env['HOME']
       else process.env['HOME'] = savedHome
       if (savedLocalAppData === undefined) delete process.env['LOCALAPPDATA']
