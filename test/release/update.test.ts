@@ -14,14 +14,17 @@ import {
   writeFile,
 } from 'node:fs/promises'
 import { createServer } from 'node:http'
-import { tmpdir } from 'node:os'
-import { delimiter, join } from 'node:path'
+import { homedir, tmpdir } from 'node:os'
+import { basename, delimiter, dirname, join } from 'node:path'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { newRequestId } from '../../src/auth/errors.js'
 import Update, { updateFailure } from '../../src/commands/update.js'
 import { OcboxError } from '../../src/errors/index.js'
 import {
+  globalPackagePrefixes,
+  installScriptPrefix,
   installedLayout,
+  loneBackups,
   installReleaseTarball,
   NotInstalledError,
   ReplaceFailedError,
@@ -29,7 +32,29 @@ import {
   restoreCommand,
   sweepStaleBackups,
 } from '../../src/release/install.js'
-import { runUpdate } from '../../src/release/update.js'
+import { runUpdate as runUpdateFromRelease } from '../../src/release/update.js'
+
+/**
+ * `runUpdate` behind the global-prefix gate these fixtures use: every
+ * `makeInstalled` install is `<prefix>/lib/node_modules/opencloudbox`, so its
+ * prefix is derived from it the way `installedLayout` documents. A test that
+ * wants the refusal passes `globalPrefixes` itself (an empty list is a copy
+ * outside every global prefix).
+ */
+function runUpdate(
+  options: Parameters<typeof runUpdateFromRelease>[0] = {},
+): ReturnType<typeof runUpdateFromRelease> {
+  const prefixes =
+    options.globalPrefixes ??
+    (options.packageRoot === undefined ? [] : globalPrefixesFor(options.packageRoot))
+  return runUpdateFromRelease({ ...options, globalPrefixes: prefixes })
+}
+
+function globalPrefixesFor(packageRoot: string): string[] {
+  const nodeModules = dirname(packageRoot)
+  const parent = dirname(nodeModules)
+  return [basename(parent) === 'lib' ? dirname(parent) : parent]
+}
 
 /**
  * The command resolves the running package from the checkout, which is not a
@@ -120,6 +145,12 @@ async function makeTarball(
     .digest('hex')
   await writeFile(join(directory, 'SHA256SUMS'), `${checksum}  ${name}\n`)
   await writeFile(join(directory, 'LATEST'), `${version}\n`)
+}
+
+/** A `prefix/lib/node_modules/opencloudbox` path, with nothing on disk. */
+function makeGlobalShaped(): { packageRoot: string; prefix: string } {
+  const prefix = join(root, 'global-prefix')
+  return { packageRoot: join(prefix, 'lib', 'node_modules', 'opencloudbox'), prefix }
 }
 
 async function makeInstalled(version: string): Promise<{ packageRoot: string; prefix: string }> {
@@ -317,7 +348,9 @@ describe('ocbox update', () => {
     await symlink(storePackage, link, 'dir')
     const resolved = await realpath(link)
 
-    expect(() => installedLayout(resolved)).toThrow(/can only replace an installed ocbox/)
+    await expect(installedLayout(resolved, [globalRoot])).rejects.toThrow(
+      /can only replace a global ocbox install/,
+    )
   })
 
   it('does not replace a newer CLI with an older release', async () => {
@@ -435,6 +468,52 @@ describe('ocbox update', () => {
     expect((error as OcboxError).message).not.toContain('supersecret')
   })
 
+  it('says the disk is full on npm ENOSPC and that the installed copy was not changed', async () => {
+    const { packageRoot, prefix } = await makeInstalled('0.1.0')
+    const bin = join(root, `fake-npm-enospc-${++installCounter}`)
+    await mkdir(bin, { recursive: true })
+    const body = 'npm error code ENOSPC\nnpm error nospc ENOSPC: no space left on device\n'
+    if (process.platform === 'win32') {
+      await writeFile(
+        join(bin, 'npm.cmd'),
+        `@echo off\r\n${body
+          .split('\n')
+          .filter(Boolean)
+          .map((line) => `echo ${line} 1>&2`)
+          .join('\r\n')}\r\nexit /b 1\r\n`,
+      )
+    } else {
+      const fakeNpm = join(bin, 'npm')
+      await writeFile(
+        fakeNpm,
+        `#!/bin/sh\n${body
+          .split('\n')
+          .filter(Boolean)
+          .map((line) => `echo '${line}' >&2`)
+          .join('\n')}\nexit 1\n`,
+      )
+      await chmod(fakeNpm, 0o755)
+    }
+    const environment = unixEnvironment({
+      PATH: `${bin}${delimiter}${process.env['PATH'] ?? ''}`,
+    })
+
+    const error = await installReleaseTarball(
+      join(root, 'unused.tgz'),
+      { packageRoot, prefix },
+      '0.2.0',
+      environment,
+    ).catch((failure: unknown) => failure)
+
+    expect(error).toBeInstanceOf(OcboxError)
+    expect((error as OcboxError).message).toContain('The disk is full')
+    expect((error as OcboxError).message).toContain('installed copy was not changed')
+    // The installed copy really is the old one: the fake npm never installs.
+    expect(JSON.parse(await readFile(join(packageRoot, 'package.json'), 'utf8')).version).toBe(
+      '0.1.0',
+    )
+  })
+
   it('reports an unreachable release source as a typed failure', async () => {
     const { packageRoot } = await makeInstalled('0.1.0')
     const error = await runUpdate({
@@ -475,35 +554,224 @@ describe('ocbox update', () => {
     }
   })
 
-  it('rejects a package directory that is not a global npm install', () => {
-    expect(() => installedLayout(join(root, 'checkout', 'opencloudbox'))).toThrow(
-      /can only replace an installed ocbox/,
+  it('refuses a planted project-local node_modules copy and leaves it untouched', async () => {
+    // A project that depends on opencloudbox: `<project>/node_modules/
+    // opencloudbox`. It looks exactly like a global layout except for one
+    // thing, the prefix it sits under is not a global one.
+    installCounter += 1
+    const project = join(root, `project-${installCounter}`)
+    const packageRoot = join(project, 'node_modules', 'opencloudbox')
+    await mkdir(join(packageRoot, 'dist'), { recursive: true })
+    await writeFile(
+      join(packageRoot, 'package.json'),
+      JSON.stringify({ name: 'opencloudbox', version: '0.1.0', bin: { ocbox: 'dist/index.js' } }),
+    )
+    await writeFile(
+      join(packageRoot, 'dist', 'index.js'),
+      "#!/usr/bin/env node\nconsole.log('0.1.0')\n",
+    )
+    const before = {
+      manifest: await readFile(join(packageRoot, 'package.json'), 'utf8'),
+      entry: await readFile(join(packageRoot, 'dist', 'index.js'), 'utf8'),
+      names: (await readdir(project)).sort(),
+    }
+    const mirror = await makeMirror(release)
+    try {
+      let installs = 0
+      const error = await runUpdate({
+        currentVersion: '0.1.0',
+        packageRoot,
+        environment: unixEnvironment({ OCBOX_RELEASE_BASE: mirror.origin }),
+        fetch: globalThis.fetch,
+        // The real gate: no global prefix names this project's node_modules.
+        globalPrefixes: [join(root, `prefix-${++installCounter}`)],
+        installTarball: async () => {
+          installs += 1
+        },
+      }).catch((failure: unknown) => failure)
+
+      expect(error).toBeInstanceOf(NotInstalledError)
+      expect((error as NotInstalledError).reason).toBe('project-local')
+      expect((error as NotInstalledError).latestVersion).toBe('0.2.0')
+      expect(installs).toBe(0)
+      // Nothing was downloaded, npm never ran, and the project's copy and its
+      // directory listing are byte-for-byte what they were.
+      expect(mirror.requests).toEqual(['/LATEST'])
+      expect(await readFile(join(packageRoot, 'package.json'), 'utf8')).toBe(before.manifest)
+      expect(await readFile(join(packageRoot, 'dist', 'index.js'), 'utf8')).toBe(before.entry)
+      expect((await readdir(project)).sort()).toEqual(before.names)
+
+      const mapped = updateFailure(error) as OcboxError
+      expect(mapped.code).toBe('CONFIG_INVALID')
+      expect(mapped.message).toContain('never replaces a project-local copy')
+      // The package is not on the npm registry, so the step names the release
+      // tarball; a mirror source cannot build one, so it points at the README.
+      expect(mapped.details?.['nextStep']).toBe(
+        "Update the project's dependency instead: point it at the release tarball (see the " +
+          'Install section of the ocbox-cli README; the latest release is 0.2.0).',
+      )
+    } finally {
+      await mirror.close()
+    }
+  })
+
+  it('names the exact release tarball a project should install from GitHub', async () => {
+    // With the canonical GitHub source, the refusal can name the very tarball
+    // this run would have installed, version and file name included.
+    installCounter += 1
+    const project = join(root, `project-github-${installCounter}`)
+    const packageRoot = join(project, 'node_modules', 'opencloudbox')
+    await mkdir(join(packageRoot, 'dist'), { recursive: true })
+    await writeFile(
+      join(packageRoot, 'package.json'),
+      JSON.stringify({ name: 'opencloudbox', version: '0.1.0' }),
+    )
+    const environment = unixEnvironment()
+    delete environment['OCBOX_RELEASE_BASE']
+    const tag = 'v0.2.0'
+    const fetch = vi.fn(async (input: string | URL | Request) => {
+      // The canonical base asks GitHub for the latest release; a tag URL would
+      // not, so this pins what latestReleaseVersion returns.
+      expect(String(input)).toBe('https://api.github.com/repos/yamedoff/ocbox-cli/releases/latest')
+      return new Response(JSON.stringify({ tag_name: tag }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    })
+    const error = await runUpdateFromRelease({
+      currentVersion: '0.1.0',
+      packageRoot,
+      environment,
+      fetch,
+      globalPrefixes: [join(root, `prefix-${++installCounter}`)],
+    }).catch((failure: unknown) => failure)
+
+    expect(error).toBeInstanceOf(NotInstalledError)
+    expect((error as NotInstalledError).reason).toBe('project-local')
+    const mapped = updateFailure(error) as OcboxError
+    expect(mapped.details?.['nextStep']).toBe(
+      "Update the project's dependency instead: npm install " +
+        'https://github.com/yamedoff/ocbox-cli/releases/download/v0.2.0/ocbox-0.2.0.tgz',
     )
   })
 
-  it('names the way out when the running copy cannot be replaced', async () => {
-    expect(() => installedLayout(join(root, 'checkout', 'opencloudbox'))).toThrow(NotInstalledError)
+  it('replaces an install that lives under a configured global prefix', async () => {
+    const { packageRoot, prefix } = await makeInstalled('0.1.0')
+    const mirror = await makeMirror(release)
+    try {
+      const result = await runUpdate({
+        currentVersion: '0.1.0',
+        packageRoot,
+        environment: unixEnvironment({ OCBOX_RELEASE_BASE: mirror.origin }),
+        fetch: globalThis.fetch,
+        globalPrefixes: [prefix],
+      })
+      expect(result.updated).toBe(true)
+      expect(JSON.parse(await readFile(join(packageRoot, 'package.json'), 'utf8')).version).toBe(
+        '0.2.0',
+      )
+    } finally {
+      await mirror.close()
+    }
+  })
+
+  it('reads the global prefixes from the install script and npm prefix -g', async () => {
+    // The install script prefix is derived from HOME (or LOCALAPPDATA on
+    // Windows), exactly as the scripts expand them.
+    const home = join(root, `home-${++installCounter}`)
+    if (process.platform === 'win32') {
+      expect(installScriptPrefix({ LOCALAPPDATA: home })).toBe(join(home, 'ocbox'))
+      expect(installScriptPrefix({})).toBeUndefined()
+    } else {
+      expect(installScriptPrefix({ HOME: home })).toBe(join(home, '.ocbox'))
+      expect(installScriptPrefix({})).toBe(join(homedir(), '.ocbox'))
+    }
+    // `npm prefix -g` honours npm_config_prefix, which is how a test (and a
+    // user) points npm at a prefix without touching the real one.
+    const fakeGlobal = join(root, `npm-global-${++installCounter}`)
+    const prefixes = await globalPackagePrefixes(unixEnvironment({ npm_config_prefix: fakeGlobal }))
+    expect(prefixes).toEqual([installScriptPrefix(unixEnvironment()), fakeGlobal])
+  })
+
+  it('rejects a package directory outside every global prefix', async () => {
+    const { packageRoot, prefix } = await makeInstalled('0.1.0')
+    // The layout is a node_modules/opencloudbox one, but not under a global
+    // prefix, so it is refused as a project's own copy.
+    await expect(installedLayout(packageRoot, [join(root, 'unrelated-prefix')])).rejects.toThrow(
+      NotInstalledError,
+    )
+    await expect(installedLayout(packageRoot, [prefix])).resolves.toEqual({ packageRoot, prefix })
+  })
+
+  it('accepts the install script prefix and npm prefix -g as global layouts', async () => {
+    const home = join(root, `script-home-${++installCounter}`)
+    const scriptPrefix = join(home, '.ocbox')
+    const scriptRoot = join(scriptPrefix, 'lib', 'node_modules', 'opencloudbox')
+    await mkdir(scriptRoot, { recursive: true })
+    expect(await installedLayout(scriptRoot, [scriptPrefix])).toEqual({
+      packageRoot: scriptRoot,
+      prefix: scriptPrefix,
+    })
+    // A Windows npm -g layout puts the package directly under the prefix.
+    const windowsPrefix = join(root, `win-prefix-${installCounter}`)
+    const windowsRoot = join(windowsPrefix, 'node_modules', 'opencloudbox')
+    await mkdir(windowsRoot, { recursive: true })
+    expect(await installedLayout(windowsRoot, [windowsPrefix])).toEqual({
+      packageRoot: windowsRoot,
+      prefix: windowsPrefix,
+    })
+    const { packageRoot, prefix } = await makeInstalled('0.1.0')
+    expect(await installedLayout(packageRoot, [prefix])).toEqual({ packageRoot, prefix })
+  })
+
+  it('matches a prefix that reaches the install through a symlink', async () => {
+    // npm's prefix can be a symlink (a Homebrew Cellar path); the running
+    // package root resolves through it, and the gate must still match.
+    const realPrefix = join(root, `real-prefix-${++installCounter}`)
+    const packageRoot = join(realPrefix, 'lib', 'node_modules', 'opencloudbox')
+    await mkdir(packageRoot, { recursive: true })
+    const linkedPrefix = join(root, `linked-prefix-${installCounter}`)
+    await symlink(realPrefix, linkedPrefix, 'dir')
+    expect(await installedLayout(packageRoot, [linkedPrefix])).toEqual({
+      packageRoot,
+      prefix: linkedPrefix,
+    })
+  })
+
+  it('names the way out, in the words the README Install section uses', async () => {
+    await expect(installedLayout(join(root, 'checkout', 'opencloudbox'))).rejects.toThrow(
+      NotInstalledError,
+    )
     const mapped = updateFailure(new NotInstalledError())
     expect(mapped).toBeInstanceOf(OcboxError)
     expect((mapped as OcboxError).code).toBe('CONFIG_INVALID')
-    expect((mapped as OcboxError).message).toContain('reinstall it with the install script')
-    // The README's Install section has no curl-pipe one-liner for an
-    // unpublished release, so the next step points at that section rather
-    // than promising a one-line command it does not contain. The next step is
-    // checked against the README itself, not just a list of forbidden words.
+    expect((mapped as OcboxError).message).toContain('global ocbox install')
+    // The next step is held to the README itself: whatever install command
+    // the Install section leads with is the command the refusal gives, so the
+    // two cannot drift apart when either side changes.
     const readme = await readFile(new URL('../../README.md', import.meta.url), 'utf8')
     const installHeading = readme.indexOf('## Install')
     const updateHeading = readme.indexOf('## Update')
     expect(installHeading).toBeGreaterThanOrEqual(0)
     expect(updateHeading).toBeGreaterThan(installHeading)
     const installSection = readme.slice(installHeading, updateHeading)
-    expect(installSection).toContain('install.sh')
-    expect(installSection).not.toMatch(/\b(?:curl|wget)\b[^\n]*\|\s*(?:ba)?sh\b/i)
+    const installCommand = installSection
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find(
+        (line) =>
+          /^(?:curl|wget)\b/.test(line) ||
+          /^irm\b/i.test(line) ||
+          /^npm\s+(?:i|install)\s+(?:-g|--global)\b/.test(line) ||
+          /^OCBOX_RELEASE_BASE=/.test(line),
+      )
+    expect(installCommand).toBeDefined()
     const nextStep = (mapped as OcboxError).details?.['nextStep']
+    expect(typeof nextStep).toBe('string')
+    expect(nextStep).toContain(installCommand as string)
     expect(nextStep).toContain('README')
     expect(nextStep).toContain('Install section')
     expect(nextStep).toContain('ocbox update')
-    expect(nextStep).not.toMatch(/one-line|shell script|curl|wget|\|\s*sh\b/i)
   })
 
   it('keeps the old install when only the swap-in rename fails', async () => {
@@ -565,6 +833,167 @@ describe('ocbox update', () => {
     // A later sweep must not delete the only remaining copy.
     await sweepStaleBackups(packageRoot)
     expect(JSON.parse(await readFile(join(backup, 'package.json'), 'utf8')).version).toBe('0.1.0')
+  })
+
+  it('finishes the swap when SIGINT arrives mid-rename, then delivers it', async () => {
+    const { packageRoot } = await makeInstalled('0.1.0')
+    const replacement = join(root, `staged-signal-${++installCounter}`)
+    await mkdir(join(replacement, 'dist'), { recursive: true })
+    await writeFile(
+      join(replacement, 'package.json'),
+      JSON.stringify({ name: 'opencloudbox', version: '0.2.0' }),
+    )
+    const delivered: NodeJS.Signals[] = []
+    let calls = 0
+    await replaceInstalledPackage(
+      packageRoot,
+      replacement,
+      async (from, to) => {
+        calls += 1
+        // The first rename (move-aside) is where a real Ctrl-C typically
+        // lands; the process must not exit here.
+        if (calls === 1) process.emit('SIGINT', 'SIGINT')
+        await rename(from, to)
+      },
+      (signal) => delivered.push(signal),
+    )
+    // The swap completed: the new copy is in place, no backup is left, and
+    // the signal was re-delivered only after it finished.
+    expect(calls).toBe(2)
+    expect(JSON.parse(await readFile(join(packageRoot, 'package.json'), 'utf8')).version).toBe(
+      '0.2.0',
+    )
+    await expect(stat(`${packageRoot}.ocbox-old-${process.pid}`)).rejects.toThrow()
+    expect(delivered).toEqual(['SIGINT'])
+  })
+
+  it('delivers only the first of several signals after the swap', async () => {
+    const { packageRoot } = await makeInstalled('0.1.0')
+    const replacement = join(root, `staged-signal-many-${++installCounter}`)
+    await mkdir(join(replacement, 'dist'), { recursive: true })
+    await writeFile(
+      join(replacement, 'package.json'),
+      JSON.stringify({ name: 'opencloudbox', version: '0.2.0' }),
+    )
+    const delivered: NodeJS.Signals[] = []
+    await replaceInstalledPackage(
+      packageRoot,
+      replacement,
+      async (from, to) => {
+        if (from === packageRoot) {
+          process.emit('SIGTERM', 'SIGTERM')
+          process.emit('SIGINT', 'SIGINT')
+          process.emit('SIGTERM', 'SIGTERM')
+        }
+        await rename(from, to)
+      },
+      (signal) => delivered.push(signal),
+    )
+    expect(delivered).toEqual(['SIGTERM'])
+    expect(JSON.parse(await readFile(join(packageRoot, 'package.json'), 'utf8')).version).toBe(
+      '0.2.0',
+    )
+  })
+
+  it('withholds a deferred signal when the rollback failed, so the restore line survives', async () => {
+    const { packageRoot } = await makeInstalled('0.1.0')
+    const replacement = join(root, `staged-signal-double-${++installCounter}`)
+    await mkdir(join(replacement, 'dist'), { recursive: true })
+    await writeFile(
+      join(replacement, 'package.json'),
+      JSON.stringify({ name: 'opencloudbox', version: '0.2.0' }),
+    )
+    const delivered: NodeJS.Signals[] = []
+    let calls = 0
+    const error = await replaceInstalledPackage(
+      packageRoot,
+      replacement,
+      async (from, to) => {
+        calls += 1
+        if (to === packageRoot) {
+          // Ctrl-C right as the swap-in is denied, then the rollback fails too.
+          process.emit('SIGINT', 'SIGINT')
+          throw new Error('EPERM: denied')
+        }
+        await rename(from, to)
+      },
+      (signal) => delivered.push(signal),
+    ).catch((failure: unknown) => failure)
+
+    expect(error).toBeInstanceOf(ReplaceFailedError)
+    // Exiting here would lose the backup path; the command prints it instead.
+    expect(delivered).toEqual([])
+    expect(calls).toBe(3)
+  })
+
+  it('keeps a backup it cannot safely delete when the target is missing before the move', async () => {
+    // A crashed run can leave `<target>.ocbox-old-<pid>` as the only copy. The
+    // pre-move cleanup must check the target before deleting that backup.
+    const { packageRoot } = await makeInstalled('0.1.0')
+    const replacement = join(root, `staged-guard-${++installCounter}`)
+    await mkdir(join(replacement, 'dist'), { recursive: true })
+    await writeFile(
+      join(replacement, 'package.json'),
+      JSON.stringify({ name: 'opencloudbox', version: '0.2.0' }),
+    )
+    const backup = `${packageRoot}.ocbox-old-${process.pid}`
+    await mkdir(backup, { recursive: true })
+    await writeFile(join(backup, 'package.json'), JSON.stringify({ version: '0.0.9' }))
+    // The target vanished after the backup was made: removing the old install
+    // is exactly what happened, and renaming a missing target fails.
+    await rm(packageRoot, { recursive: true, force: true })
+
+    const error = await replaceInstalledPackage(packageRoot, replacement).catch(
+      (failure: unknown) => failure,
+    )
+
+    expect(error).toBeInstanceOf(Error)
+    // The last copy is still there, untouched by the pre-move cleanup.
+    expect(JSON.parse(await readFile(join(backup, 'package.json'), 'utf8')).version).toBe('0.0.9')
+  })
+
+  it('reports the lone backup and its restore line at startup of ocbox update', async () => {
+    const { packageRoot } = await makeInstalled('0.1.0')
+    // A killed swap: the backup holds the old install and the target is gone.
+    const backup = `${packageRoot}.ocbox-old-${process.pid}`
+    await rename(packageRoot, backup)
+    fakeRunningPackage.root = packageRoot
+    const savedHome = process.env['HOME']
+    const savedLocalAppData = process.env['LOCALAPPDATA']
+    process.env['HOME'] = join(root, `lonely-home-${++installCounter}`)
+    delete process.env['LOCALAPPDATA']
+    const stderrSpy = vi.spyOn(process.stderr, 'write').mockReturnValue(true)
+    const stdoutSpy = vi.spyOn(process.stdout, 'write').mockReturnValue(true)
+    try {
+      // `--check` never installs, so the run reaches only the startup notice
+      // and the release check.
+      await Update.run(['--check'], { root: process.cwd() })
+      const stderr = stderrSpy.mock.calls.map((call: unknown[]) => String(call[0])).join('')
+      expect(stderr).toContain(`An interrupted update left the previous copy at ${backup}`)
+      expect(stderr).toContain(`Restore it with: ${restoreCommand(backup, packageRoot)}`)
+    } finally {
+      stderrSpy.mockRestore()
+      stdoutSpy.mockRestore()
+      fakeRunningPackage.root = ''
+      await rename(backup, packageRoot)
+      if (savedHome === undefined) delete process.env['HOME']
+      else process.env['HOME'] = savedHome
+      if (savedLocalAppData === undefined) delete process.env['LOCALAPPDATA']
+      else process.env['LOCALAPPDATA'] = savedLocalAppData
+    }
+  })
+
+  it('reports a lone backup that sits beside the install script prefix', async () => {
+    const home = join(root, `lonely-home-${++installCounter}`)
+    const prefix = join(home, '.ocbox')
+    const target = join(prefix, 'lib', 'node_modules', 'opencloudbox')
+    const backup = `${target}.ocbox-old-4242`
+    await mkdir(backup, { recursive: true })
+    await writeFile(join(backup, 'package.json'), JSON.stringify({ version: '0.1.0' }))
+    expect(await loneBackups(target)).toEqual([backup])
+    // A healthy target means the backup is a leftover, not the last copy.
+    await mkdir(join(target, 'dist'), { recursive: true })
+    expect(await loneBackups(target)).toEqual([])
   })
 
   it('sweeps a stale backup beside a healthy install but never a lone backup', async () => {
@@ -736,7 +1165,12 @@ describe('ocbox update command', () => {
   }
 
   beforeEach(() => {
-    for (const name of ['OCBOX_RELEASE_BASE', 'OCBOX_VERSION', 'OCBOX_DISABLE_VERSION_GATE']) {
+    for (const name of [
+      'OCBOX_RELEASE_BASE',
+      'OCBOX_VERSION',
+      'OCBOX_DISABLE_VERSION_GATE',
+      'npm_config_prefix',
+    ]) {
       saved[name] = process.env[name]
     }
     saved['exitCode'] = process.exitCode === undefined ? undefined : String(process.exitCode)
@@ -752,7 +1186,12 @@ describe('ocbox update command', () => {
     stderrSpy.mockRestore()
     stdoutSpy.mockRestore()
     process.exitCode = saved['exitCode'] === undefined ? 0 : Number(saved['exitCode'])
-    for (const name of ['OCBOX_RELEASE_BASE', 'OCBOX_VERSION', 'OCBOX_DISABLE_VERSION_GATE']) {
+    for (const name of [
+      'OCBOX_RELEASE_BASE',
+      'OCBOX_VERSION',
+      'OCBOX_DISABLE_VERSION_GATE',
+      'npm_config_prefix',
+    ]) {
       const value = saved[name]
       if (value === undefined) delete process.env[name]
       else process.env[name] = value
@@ -786,8 +1225,12 @@ describe('ocbox update command', () => {
   })
 
   it('prints the exact restore rename when the swap fails past the point of return', async () => {
-    const { packageRoot } = await makeInstalled('0.1.0')
+    const { packageRoot, prefix } = await makeInstalled('0.1.0')
     fakeRunningPackage.root = packageRoot
+    // The real global-prefix gate reads `npm prefix -g`, which honours
+    // npm_config_prefix; point it at the fixture so the swap is attempted.
+    saved['npm_config_prefix'] = process.env['npm_config_prefix']
+    process.env['npm_config_prefix'] = prefix
     const newer = join(root, `release-command-double-${++installCounter}`)
     await mkdir(newer, { recursive: true })
     await makeTarball('99.0.1', newer)
@@ -821,8 +1264,10 @@ describe('ocbox update command', () => {
   })
 
   it('exits non-zero on a checksum mismatch and names the refusal', async () => {
-    const { packageRoot } = await makeInstalled('0.1.0')
+    const { packageRoot, prefix } = await makeInstalled('0.1.0')
     fakeRunningPackage.root = packageRoot
+    saved['npm_config_prefix'] = process.env['npm_config_prefix']
+    process.env['npm_config_prefix'] = prefix
     const tampered = join(root, `release-command-tampered-${++installCounter}`)
     await mkdir(tampered, { recursive: true })
     // A real newer tarball, so the command reaches the checksum step.

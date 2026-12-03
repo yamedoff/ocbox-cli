@@ -51,6 +51,13 @@ async function isDirectory(path: string): Promise<boolean> {
 /**
  * Mirrors install.sh: a configured local directory wins, then a non-default
  * mirror, then the canonical GitHub release API.
+ *
+ * A GitHub release download URL configured as `OCBOX_RELEASE_BASE` is treated
+ * as the GitHub source too: one who installed from a tag URL
+ * (`.../releases/download/v0.1.0`) or the `latest/download` alias can update
+ * from it, and it is held to the same asset-host allowlist as the canonical
+ * base. Any other configured HTTP base is a mirror with the same-origin rule.
+ * A tag URL cannot list assets, so the version comes from the tag itself.
  */
 export async function resolveReleaseSource(
   environment: NodeJS.ProcessEnv = process.env,
@@ -62,7 +69,29 @@ export async function resolveReleaseSource(
     configured === undefined || configured === '' ? RELEASE_BASE_URL : configured
   ).replace(/\/+$/, '')
   if (await isDirectory(base)) return { base, kind: 'directory' }
-  return { base, kind: base === RELEASE_BASE_URL ? 'github' : 'mirror' }
+  if (base === RELEASE_BASE_URL || githubReleaseBase(base) !== undefined) {
+    return { base, kind: 'github' }
+  }
+  return { base, kind: 'mirror' }
+}
+
+/** The tag in a GitHub release download URL, when `base` is one. */
+const GITHUB_RELEASE_DOWNLOAD =
+  /^https:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/releases\/(?:latest\/download|download\/([^/?#\s]+))$/
+
+interface GithubReleaseBase {
+  readonly owner: string
+  readonly repository: string
+  /** `undefined` for the `latest/download` alias, which GitHub keeps current. */
+  readonly tag: string | undefined
+}
+
+export function githubReleaseBase(base: string): GithubReleaseBase | undefined {
+  const match = GITHUB_RELEASE_DOWNLOAD.exec(base)
+  if (match === null) return undefined
+  const [, owner, repository, tag] = match
+  if (owner === undefined || repository === undefined) return undefined
+  return { owner, repository, tag }
 }
 
 /** `OCBOX_VERSION` pins a release exactly as the install scripts allow. */
@@ -128,7 +157,18 @@ export async function latestReleaseVersion(
     }
     return version
   }
-  const response = await fetchImpl(LATEST_RELEASE_API_URL, {
+  // A tag URL names its release; only the canonical base and the
+  // `latest/download` alias need GitHub to say which release is current.
+  const pinnedTag = githubReleaseBase(source.base)?.tag
+  if (pinnedTag !== undefined) {
+    const version = normalizeVersion(pinnedTag)
+    if (version === '') {
+      throw releaseError('CONFIG_INVALID', 'Could not read the latest release version.')
+    }
+    return version
+  }
+  const apiUrl = apiForReleaseBase(source.base)
+  const response = await fetchImpl(apiUrl, {
     headers: { accept: 'application/vnd.github+json' },
     signal: AbortSignal.timeout(options.timeoutMilliseconds ?? ASSET_TIMEOUT_MILLISECONDS),
   })
@@ -147,6 +187,13 @@ export async function latestReleaseVersion(
     throw releaseError('CONFIG_INVALID', 'Could not read the latest release version.')
   }
   return normalizeVersion(tag)
+}
+
+/** The latest-release API for a `github` source's repository. */
+function apiForReleaseBase(base: string): string {
+  const parsed = githubReleaseBase(base)
+  if (parsed === undefined || base === RELEASE_BASE_URL) return LATEST_RELEASE_API_URL
+  return `https://api.github.com/repos/${parsed.owner}/${parsed.repository}/releases/latest`
 }
 
 function safeAssetName(name: string): boolean {

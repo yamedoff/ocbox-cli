@@ -1,7 +1,9 @@
 import { execFile } from 'node:child_process'
-import { mkdtemp, readdir, readFile, rename, rm, stat } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, realpath, rename, rm, stat } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { createRequire } from 'node:module'
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, join, sep } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { newRequestId } from '../auth/errors.js'
 import { OcboxError } from '../errors/index.js'
@@ -11,29 +13,55 @@ const execFileAsync = promisify(execFile)
 const PACKAGE_NAME = 'opencloudbox'
 const INSTALL_TIMEOUT_MILLISECONDS = 5 * 60_000
 const VERIFY_TIMEOUT_MILLISECONDS = 30_000
+const NPM_PREFIX_TIMEOUT_MILLISECONDS = 30_000
 
 export interface InstalledLayout {
   /** The `opencloudbox` package directory that holds `dist/`. */
   readonly packageRoot: string
-  /** npm's global prefix that owns `packageRoot`. */
+  /** The global npm prefix that owns `packageRoot`. */
   readonly prefix: string
 }
 
+export type NotInstalledReason = 'not-global' | 'project-local'
+
 /**
- * `ocbox update` only replaces an install the install script made (a global npm
- * prefix). A source checkout, a pnpm store and a missing package all get the
- * same way out: reinstall with the install script. The command adds the exact
- * next step, since this message is the error's stable summary.
+ * `ocbox update` only replaces the global install the install script or
+ * `npm i -g` made. A source checkout, a pnpm store, a missing package and a
+ * project's own `node_modules` copy all keep themselves; the command adds the
+ * way out, since the message is the error's stable summary.
  */
 const REINSTALL_GUIDANCE =
-  'ocbox update can only replace an installed ocbox; reinstall it with the install ' +
-  'script from the ocbox-cli repository (see the Install section of its README).'
+  'ocbox update can only replace a global ocbox install (the install script or npm -g); this ' +
+  'copy is not one. Reinstall it with the install script from the ocbox-cli repository (see ' +
+  'the Install section of its README).'
+
+/** A project's dependency is not this command's to replace. */
+const PROJECT_COPY_GUIDANCE =
+  "ocbox update never replaces a project-local copy in node_modules; update that project's " +
+  'dependency with npm instead.'
 
 /** Raised when the running copy is not the global npm install the update can replace. */
 export class NotInstalledError extends OcboxError {
-  constructor() {
-    super({ code: 'CONFIG_INVALID', message: REINSTALL_GUIDANCE, requestId: newRequestId() })
+  readonly reason: NotInstalledReason
+  /** The release this update would have installed, for the project's dependency step. */
+  readonly latestVersion: string | undefined
+  /** The release tarball's download URL, when the source has one. */
+  readonly tarballUrl: string | undefined
+
+  constructor(
+    reason: NotInstalledReason = 'not-global',
+    latestVersion?: string,
+    tarballUrl?: string,
+  ) {
+    super({
+      code: 'CONFIG_INVALID',
+      message: reason === 'project-local' ? PROJECT_COPY_GUIDANCE : REINSTALL_GUIDANCE,
+      requestId: newRequestId(),
+    })
     this.name = 'NotInstalledError'
+    this.reason = reason
+    this.latestVersion = latestVersion
+    this.tarballUrl = tarballUrl
   }
 }
 
@@ -51,15 +79,37 @@ function installError(message: string): OcboxError {
  */
 const NPM_ERROR_CODE_LINE = /^npm (?:error|ERR!) code ([A-Z0-9_]{2,64})$/
 
-function npmFailureCode(error: unknown): string {
+function npmStderrText(error: unknown): string {
   if (error === null || typeof error !== 'object' || !('stderr' in error)) return ''
   const stderr = (error as { stderr?: unknown }).stderr
-  if (typeof stderr !== 'string') return ''
-  for (const line of stderr.split(/\r?\n/)) {
+  return typeof stderr === 'string' ? stderr : ''
+}
+
+function npmReportedCode(error: unknown): string {
+  for (const line of npmStderrText(error).split(/\r?\n/)) {
     const match = NPM_ERROR_CODE_LINE.exec(line.trim())
-    if (match?.[1] !== undefined) return `: npm reported ${match[1]}`
+    if (match?.[1] !== undefined) return match[1]
   }
   return ''
+}
+
+function npmFailureCode(error: unknown): string {
+  const code = npmReportedCode(error)
+  return code === '' ? '' : `: npm reported ${code}`
+}
+
+/**
+ * npm's out-of-disk failure: `ENOSPC` is the exact code npm reports for a full
+ * filesystem. The temporary prefix is outside the installed copy, so a full
+ * disk at install time leaves the installed copy untouched, and the message
+ * says so.
+ */
+function outOfDiskMessage(error: unknown): string | undefined {
+  if (npmReportedCode(error) !== 'ENOSPC') return undefined
+  return (
+    'The disk is full: npm could not install the new version. The installed copy ' +
+    'was not changed. Free some disk space, then run `ocbox update` again.'
+  )
 }
 
 /**
@@ -101,17 +151,103 @@ function npmStderrTail(error: unknown): string {
 export function currentPackageRoot(): string {
   try {
     const localRequire = createRequire(import.meta.url)
-    return dirname(localRequire.resolve(`${PACKAGE_NAME}/package.json`))
+    const root = dirname(localRequire.resolve(`${PACKAGE_NAME}/package.json`))
+    // The running command must be the copy being replaced: a bin shim or a
+    // resolution that escapes the package is not an install this can swap.
+    if (!isInside(root, fileURLToPath(import.meta.url))) throw new Error('not inside package')
+    return root
   } catch {
     throw new NotInstalledError()
   }
 }
 
+function isInside(directory: string, path: string): boolean {
+  const root = directory.endsWith(sep) ? directory : `${directory}${sep}`
+  return process.platform === 'win32'
+    ? path.toLowerCase().startsWith(root.toLowerCase())
+    : path.startsWith(root)
+}
+
 /**
- * Only a global npm layout can be replaced in place. A checkout or a pnpm store
- * path is rejected rather than overwriting the wrong tree.
+ * Whether two paths name the same place. The running package root comes back
+ * from `require.resolve`, which has followed symlinks, so the prefix side is
+ * resolved too before comparing (npm's prefix can itself be a symlink, e.g. a
+ * Homebrew Cellar path). A prefix that does not exist cannot match.
  */
-export function installedLayout(packageRoot: string): InstalledLayout {
+async function samePath(left: string, right: string): Promise<boolean> {
+  const normalize = async (path: string): Promise<string | undefined> => {
+    try {
+      return await realpath(path)
+    } catch {
+      return undefined
+    }
+  }
+  const [a, b] = await Promise.all([normalize(left), normalize(right)])
+  if (a === undefined || b === undefined) return left === right
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
+}
+
+/**
+ * The global prefix the install script uses: `~/.ocbox` on macOS and Linux
+ * (`$HOME` there, exactly as install.sh expands it), `%LOCALAPPDATA%\ocbox` on
+ * Windows (install.ps1's `Join-Path $env:LOCALAPPDATA 'ocbox'`).
+ */
+export function installScriptPrefix(
+  environment: NodeJS.ProcessEnv = process.env,
+): string | undefined {
+  if (process.platform === 'win32') {
+    // Environment is an index signature; bracket access is required by TypeScript.
+    // biome-ignore lint/complexity/useLiteralKeys: see explanation above
+    const localAppData = environment['LOCALAPPDATA']?.trim()
+    return localAppData === undefined || localAppData === ''
+      ? undefined
+      : join(localAppData, 'ocbox')
+  }
+  // biome-ignore lint/complexity/useLiteralKeys: see explanation above
+  const home = environment['HOME']?.trim()
+  if (home !== undefined && home !== '') return join(home, '.ocbox')
+  return join(homedir(), '.ocbox')
+}
+
+/**
+ * Every prefix that counts as a global install: the install script's own
+ * prefix and whatever `npm prefix -g` reports (which is what `npm i -g` used;
+ * it honours `npm_config_prefix`). A missing npm is not fatal: the install
+ * script's prefix alone still identifies its install.
+ */
+export async function globalPackagePrefixes(
+  environment: NodeJS.ProcessEnv = process.env,
+): Promise<string[]> {
+  const prefixes: string[] = []
+  const scriptPrefix = installScriptPrefix(environment)
+  if (scriptPrefix !== undefined) prefixes.push(scriptPrefix)
+  const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm'
+  try {
+    const { stdout } = await execFileAsync(npm, ['prefix', '-g'], {
+      env: environment,
+      shell: process.platform === 'win32',
+      timeout: NPM_PREFIX_TIMEOUT_MILLISECONDS,
+      windowsHide: true,
+    })
+    const reported = stdout.trim()
+    if (reported !== '') prefixes.push(reported)
+  } catch {
+    /* npm is unavailable; the install-script prefix is the only candidate. */
+  }
+  return prefixes
+}
+
+/**
+ * Only a global npm layout can be replaced in place. The package directory must
+ * be exactly one global prefix's `opencloudbox` directory (`<prefix>/lib/
+ * node_modules/opencloudbox` on macOS and Linux, `<prefix>/node_modules/
+ * opencloudbox` on Windows); a project's own dependency is refused so an
+ * update never rewrites some project's `node_modules`.
+ */
+export async function installedLayout(
+  packageRoot: string,
+  globalPrefixes: readonly string[] = [],
+): Promise<InstalledLayout> {
   const nodeModules = dirname(packageRoot)
   // A pnpm global install resolves through its symlink into the virtual store
   // (`…/global/5/.pnpm/opencloudbox@0.1.0/node_modules/opencloudbox`). Renaming
@@ -122,11 +258,18 @@ export function installedLayout(packageRoot: string): InstalledLayout {
     basename(nodeModules) !== 'node_modules' ||
     basename(packageRoot) !== PACKAGE_NAME
   ) {
-    throw new NotInstalledError()
+    throw new NotInstalledError('not-global')
   }
-  const prefix =
-    basename(dirname(nodeModules)) === 'lib' ? dirname(dirname(nodeModules)) : dirname(nodeModules)
-  return { packageRoot, prefix }
+  for (const prefix of globalPrefixes) {
+    const candidates = [
+      join(prefix, 'lib', 'node_modules', PACKAGE_NAME),
+      join(prefix, 'node_modules', PACKAGE_NAME),
+    ]
+    for (const candidate of candidates) {
+      if (await samePath(candidate, packageRoot)) return { packageRoot, prefix }
+    }
+  }
+  throw new NotInstalledError('project-local')
 }
 
 export async function readPackageVersion(packageRoot: string): Promise<string> {
@@ -173,6 +316,10 @@ async function npmInstall(
       windowsHide: true,
     })
   } catch (error) {
+    // A full disk has a plain-language answer, and only the temporary prefix
+    // was touched, so the installed copy is provably unchanged.
+    const full = outOfDiskMessage(error)
+    if (full !== undefined) throw installError(full)
     throw installError(`npm install failed${npmFailureCode(error)}${npmStderrTail(error)}.`)
   }
 }
@@ -290,29 +437,123 @@ export function restoreCommand(backupPath: string, targetPath: string): string {
     : `mv "${backupPath}" "${targetPath}"`
 }
 
-/** The three-rename swap. Exported with an injectable rename so a failure can be tested. */
+/**
+ * The package directory exists and was renamed aside a moment ago, so deleting
+ * the backup now cannot lose the only copy. The previous update discarded a
+ * backup that could be the last copy when the target was missing (a crashed
+ * run leaves exactly that state); this check keeps the delete honest.
+ */
+async function removeBackupIfTargetExists(backup: string, target: string): Promise<void> {
+  try {
+    if (!(await stat(target)).isDirectory()) return
+  } catch {
+    return
+  }
+  await rm(backup, { recursive: true, force: true }).catch(() => undefined)
+}
+
+/** Hands a deferred signal back to the process, as if it had arrived now. */
+export type SignalDelivery = (signal: NodeJS.Signals) => void
+
+const deliverSignalToProcess: SignalDelivery = (signal) => {
+  // Re-raising is what lets the default disposition (exit) or a previously
+  // registered handler see the signal after the swap is complete.
+  process.kill(process.pid, signal)
+}
+
+/**
+ * Keeps SIGINT/SIGTERM from interrupting a swap half-done: the handlers are
+ * installed for the duration of the two renames, and a signal that arrives
+ * while they are queued lets them finish before it is re-delivered. A process
+ * that exits mid-swap is what leaves a lone backup beside a missing target.
+ */
+async function withSignalsDeferred<T>(
+  run: () => Promise<T>,
+  deliver: SignalDelivery,
+  restorePending: () => boolean,
+): Promise<T> {
+  const received: NodeJS.Signals[] = []
+  const defer = (signal: NodeJS.Signals): void => {
+    if (received.length === 0) received.push(signal)
+  }
+  const signals: NodeJS.Signals[] = ['SIGINT', 'SIGTERM']
+  for (const signal of signals) process.on(signal, defer)
+  try {
+    return await run()
+  } finally {
+    for (const signal of signals) process.off(signal, defer)
+    const signal = received[0]
+    // Both renames failed, so the only copy is the backup: exiting now would
+    // take the restore line to the grave with it. The error travels to the
+    // command, which prints the line before the process ends.
+    if (signal !== undefined && !restorePending()) {
+      try {
+        deliver(signal)
+      } catch {
+        /* Re-delivery is best effort; the swap itself already finished. */
+      }
+    }
+  }
+}
+
+/**
+ * The three-rename swap. Exported with an injectable rename so a failure can be
+ * tested. A SIGINT/SIGTERM arriving during the swap is deferred until both
+ * renames finish, so the target is never left missing by an interrupted
+ * process: either the new copy is in place or the old one is back.
+ */
 export async function replaceInstalledPackage(
   target: string,
   replacement: string,
   renamePackage: (from: string, to: string) => Promise<void> = rename,
+  deliverSignal: SignalDelivery = deliverSignalToProcess,
 ): Promise<void> {
   const backup = `${target}.ocbox-old-${process.pid}`
-  await rm(backup, { recursive: true, force: true }).catch(() => undefined)
-  await renamePackage(target, backup)
+  let restorePending = false
+  return withSignalsDeferred(
+    async () => {
+      await removeBackupIfTargetExists(backup, target)
+      await renamePackage(target, backup)
+      try {
+        await renamePackage(replacement, target)
+      } catch (error) {
+        try {
+          await renamePackage(backup, target)
+        } catch {
+          // Both renames failed: the package directory does not exist and the
+          // backup is the only copy. Leave it in place for the restore.
+          restorePending = true
+          throw new ReplaceFailedError(backup, target)
+        }
+        throw error
+      }
+      // Windows can keep the old running image locked until this process exits;
+      // leaving the backup behind is harmless and never blocks the new version.
+      await removeBackupIfTargetExists(backup, target)
+      await sweepStaleBackups(target)
+    },
+    deliverSignal,
+    () => restorePending,
+  )
+}
+
+/**
+ * The last copy an interrupted run can leave: a backup beside a target that
+ * does not exist. Named so the command can print the restore line before it
+ * does anything else. Returns every such backup in `target`'s directory.
+ */
+export async function loneBackups(target: string): Promise<string[]> {
   try {
-    await renamePackage(replacement, target)
-  } catch (error) {
-    try {
-      await renamePackage(backup, target)
-    } catch {
-      // Both renames failed: the package directory does not exist and the
-      // backup is the only copy. Leave it in place for the restore.
-      throw new ReplaceFailedError(backup, target)
-    }
-    throw error
+    if ((await stat(target)).isDirectory()) return []
+  } catch {
+    /* The target is missing, which is the case this finds. */
   }
-  // Windows can keep the old running image locked until this process exits;
-  // leaving the backup behind is harmless and never blocks the new version.
-  await rm(backup, { recursive: true, force: true }).catch(() => undefined)
-  await sweepStaleBackups(target)
+  let names: string[]
+  try {
+    names = await readdir(dirname(target))
+  } catch {
+    return []
+  }
+  const prefix = `${PACKAGE_NAME}.ocbox-old-`
+  return names.filter((name) => name.startsWith(prefix)).map((name) => join(dirname(target), name))
 }

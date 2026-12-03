@@ -124,9 +124,13 @@ up to date) and exits without touching the install. `--json` and `--jsonl`
 emit the shared result envelope. A checksum mismatch refuses to install and
 leaves the running copy in place.
 
-Only an install the install script made (a global npm prefix) can be replaced
-in place; from a source checkout or a pnpm store, `ocbox update` refuses and
-points back at the Install section above.
+Only a global install can be replaced in place: one the install script made
+into `~/.ocbox` (`%LOCALAPPDATA%\ocbox` on Windows), or one `npm install -g`
+made into npm's global prefix. A source checkout, a pnpm store, and a project's
+own `node_modules/opencloudbox` copy are never touched: `ocbox update` refuses
+and gives the step that applies instead (the Install section above for a
+checkout, and for a local dependency an `npm install` of the release tarball,
+which names the exact version).
 
 Library consumers import the side-effect-free contract entrypoint without
 starting the CLI:
