@@ -12,33 +12,351 @@
  */
 
 /**
- * A host-local token: a Windows drive path (`C:\x`, `C:/x`, `C://x`), a UNC
- * path (`\\host\share`), or a rooted POSIX path. The leading separator the rule
- * consumes (whitespace, `"`, `'`, the backtick that wraps a path in prose, `(`
- * or `=`) stays in the match, so a caller that keeps a token can keep it whole.
- * A bare `/` is a token too.
- *
- * Two URL shapes are tokens as well:
- *
- * - A non-http(s) URL with a scheme, `://` and a path (`file:///home/ada`,
- *   `ftp://host/pub/x`, `smb://host/share`) names a location outside the hosted
- *   service at best and the caller's own filesystem at worst, so it stays a
- *   host-local token. The scheme alternative requires two or more characters so
- *   `C://x` is read as a drive path, not as the one-letter scheme `C`, and a
- *   path so a scheme-only origin (`wss://gateway.example`) is not swept up. Plain
- *   `http://` and `https://` URLs are deliberately not tokens: the service
- *   links to its own pages over https, and K13 keeps those intact.
- * - `file:` with a single slash (`file:/home/ada`) is the same location spelled
- *   without an authority, so it is a token too.
- *
- * The single-slash drive form skips a following `/` so `https://x` is never
- * read as the drive path `s://x`; the `//` drive form has the same guard as a
- * lookbehind, which also keeps it out of every longer scheme. A drive path that
- * merely ends a longer word (`aC:\Users\Ada`) stays caught by the backslash
- * form, exactly as main had it.
+ * The longest string the public-error schemas accept in a string field. It is
+ * the cap `SafeJsonValueSchema` puts on a detail value, and the message and
+ * provider-code schemas are smaller still. Callers that take text from outside
+ * the process refuse a longer string before classifying it, so a server body of
+ * any size costs no more than the field it could end up in.
  */
-export const HOST_PATH_TOKEN =
-  /(?:(?<![A-Za-z0-9])(?!https?:\/\/)[A-Za-z][A-Za-z0-9+.-]+:\/\/[^\s"']*\/[^\s"']*|(?<![A-Za-z0-9])file:\/[^\s"']+|[A-Za-z]:\\[^\s"']*|[A-Za-z]:\/(?!\/)[^\s"']*|(?<![A-Za-z0-9])[A-Za-z]:\/\/[^\s"']*|\\\\[^\\]+\\[^\s"']*|(?:^|[\s"'`(=])\/(?!\/)(?:[^\s"']+|$))/gi
+export const MAX_CLASSIFIED_LENGTH = 4_096
+
+/** True when a string is short enough to be classified. */
+export function isClassifiableLength(value: string): boolean {
+  return value.length <= MAX_CLASSIFIED_LENGTH
+}
+
+/**
+ * A host-local token: a Windows drive path (`C:\x`, `C:/x`, `C://x`), a UNC
+ * path (`\\host\share` and the POSIX spelling `//host/share`), or a rooted
+ * POSIX path. The leading separator the rule consumes (whitespace, `"`, `'`,
+ * the backtick that wraps a path in prose, `(` or `=`) stays in the match, so a
+ * caller that keeps a token can keep it whole. A bare `/` is a token too.
+ *
+ * URLs are tokens too, and the scheme decides what they are:
+ *
+ * - A URL under a scheme that names a hosted place — `http(s):`, `ssh:`,
+ *   `git:`, `ws:`, `wss:` and a `+`-compound of one (`git+ssh:`) — is not a
+ *   host-local token. The service links to its own pages over https, and a git
+ *   remote names a repository on a server, not the caller's disk. A trailing
+ *   slash changes nothing: `ssh://git@host` and `ssh://git@host/` are the same
+ *   origin.
+ * - Any other scheme (`file:`, `smb:`, `ftp:`, `vscode:`, `nfs:` and every
+ *   unknown one) names a disk somewhere, so the URL is a token with or without
+ *   a path: `smb://host` and `smb://host/` are both redacted. `file:` with a
+ *   single slash (`file:/home/ada`) is the same location spelled without an
+ *   authority, so it is a token too. A scheme run past 32 characters is not one
+ *   any browser accepts; the token is then read by the drive/UNC forms, which
+ *   find nothing, exactly as the old single rule did.
+ *
+ * The matcher is a hand-written scanner rather than one regular expression. A
+ * scheme alternative whose run backtracks (`[A-Za-z][A-Za-z0-9+.-]+:\/\/`)
+ * retries at every `.` and `-` of a long `a.a.a…` string that never reaches
+ * `://`, which is quadratic: 200 KB cost seconds and 1 MiB minutes. The
+ * scanner advances at least one character per step and jumps over each token it
+ * finds, so its cost is linear in the input; the scheme run is also bounded to
+ * 32 characters, which no real scheme exceeds.
+ */
+export interface HostPathMatch {
+  /** The matched text, including a consumed leading separator. */
+  readonly token: string
+  readonly index: number
+}
+
+const ASCII_WHITESPACE = new Set([' ', '\t', '\n', '\r', '\f', '\v'])
+/** Matches the non-ASCII whitespace `\s` covers (`\u00a0`, `\u2028`, …). */
+const NON_ASCII_WHITESPACE = /^\s$/
+/** The separators a token may begin after, kept in the match. */
+const HOST_PATH_SEPARATORS = new Set([' ', '\t', '\n', '\r', '\f', '\v', '"', "'", '`', '(', '='])
+const LEADING_SEPARATOR = /^[\s"'`(=]+/
+const TRAILING_BACKTICK = /`$/
+
+function isWhitespace(character: string): boolean {
+  return ASCII_WHITESPACE.has(character) || NON_ASCII_WHITESPACE.test(character)
+}
+
+/** `[^\s"']`: a token body stops at whitespace or a quote, as before. */
+function isDelimiter(character: string): boolean {
+  return isQuote(character) || isWhitespace(character)
+}
+
+function isQuote(character: string): boolean {
+  return character === '"' || character === "'"
+}
+
+function isAsciiLetter(code: number): boolean {
+  return (code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a)
+}
+
+function isAsciiAlphanumeric(code: number): boolean {
+  return isAsciiLetter(code) || (code >= 0x30 && code <= 0x39)
+}
+
+/** `[A-Za-z0-9+.-]`, the continuation of a URL scheme. */
+function isSchemeCharacter(code: number): boolean {
+  return isAsciiAlphanumeric(code) || code === 0x2b || code === 0x2e || code === 0x2d
+}
+
+/** The longest scheme run the scanner reads, colon excluded. */
+const MAX_SCHEME_LENGTH = 32
+
+/**
+ * Schemes that name a hosted place rather than a disk. A URL under one of these
+ * is never a host-local token. A `+`-compound scheme (`git+ssh:`) is judged by
+ * its last segment.
+ *
+ * False positives are costly: `https://` may not contain a drive path like
+ * `s://` or a UNC path, so any letter sequence ending in a scheme name has to be
+ * set aside as a whole. The additions below are the ordinary English words and
+ * word fragments that end in `http`, `https`, `ssh` or `ws` — `auth`, `aws`,
+ * `flow`, `oauth`, `https` after `git` — because a word the list misses is read
+ * as the scheme-less run `http`, leaving `s://` (or similar) to be redacted as
+ * a drive path.
+ */
+const NETWORK_SCHEMES = new Set([
+  'http',
+  'https',
+  'ssh',
+  'git',
+  'ws',
+  'wss',
+  'auth',
+  'aws',
+  'ssh2',
+  'flow',
+  'oauth',
+  'docusaurus',
+  'news',
+  'views',
+  'k8s',
+  'websocket',
+])
+
+/**
+ * Reads the scheme run that starts at `index`: a letter followed by up to
+ * `MAX_SCHEME_LENGTH - 1` scheme characters, then `:`. Returns the colon's
+ * index, or null when the run does not end in a colon.
+ */
+function readScheme(text: string, index: number): number | null {
+  if (!isAsciiLetter(text.charCodeAt(index))) return null
+  const limit = Math.min(text.length, index + MAX_SCHEME_LENGTH)
+  let cursor = index + 1
+  while (cursor < limit && isSchemeCharacter(text.charCodeAt(cursor))) cursor += 1
+  return text.charCodeAt(cursor) === 0x3a ? cursor : null
+}
+
+/** Reads `[^\s"']*` from `start`, stopping at whitespace, `"` or `'`. */
+function readDelimited(text: string, start: number): number {
+  let cursor = start
+  while (cursor < text.length) {
+    if (isDelimiter(text[cursor] as string)) break
+    cursor += 1
+  }
+  return cursor
+}
+
+/**
+ * The scheme a token path starts with, lowercased and without the colon. The
+ * run is bounded exactly as the scanner bounds it, so the scanner and this rule
+ * cannot disagree about whether a token is a URL. A run past the bound is not a
+ * scheme any browser accepts; the token is then read by the drive/UNC/POSIX
+ * forms, which is also what the old single rule did with it.
+ */
+function schemeOf(path: string): string | null {
+  const match = /^([A-Za-z][A-Za-z0-9+.-]{0,31}):/.exec(path)
+  return match === null ? null : (match[1] as string).toLowerCase()
+}
+
+/** The last segment of a `+`-compound scheme (`git+ssh` -> `ssh`). */
+function schemeFamily(scheme: string): string {
+  const plus = scheme.lastIndexOf('+')
+  return plus === -1 ? scheme : scheme.slice(plus + 1)
+}
+
+/** A drive path or UNC path's leading form, for the base rule. */
+const DRIVE_PATH_ANYWHERE = /[A-Za-z]:[\\/]/
+const UNC_POSIX_PREFIX = /^\/\/[^/\s]+\//
+
+/**
+ * True when a token names a place on a disk. Every token the scanner emits is a
+ * candidate; this is the base rule, and it is shared by both definition sites so
+ * output and the schema cannot disagree.
+ */
+export function isHostLocalToken(token: string): boolean {
+  const path = token.replace(LEADING_SEPARATOR, '').replace(TRAILING_BACKTICK, '')
+  if (path === '') return false
+
+  const scheme = schemeOf(path)
+  if (scheme !== null && scheme.length > 1) return !NETWORK_SCHEMES.has(schemeFamily(scheme))
+
+  // Main's base rule, unchanged apart from the POSIX UNC spelling: a drive path
+  // anywhere (so `aC:\Users\Ada` is still caught), a UNC path, or a rooted
+  // POSIX token, a bare `/` included. The scheme check above already returned
+  // for any URL, so `s://` inside `https://` is never read as a drive path.
+  return (
+    DRIVE_PATH_ANYWHERE.test(path) ||
+    /^\\\\[^\\]+\\/.test(path) ||
+    UNC_POSIX_PREFIX.test(path) ||
+    /^\/(?!\/)/.test(path)
+  )
+}
+
+/**
+ * Finds the host-path candidates in `text`, left to right. Alternatives are
+ * tried in the order the old single rule used — a URL with a scheme before the
+ * drive-path forms that would read its `x://` — and the scanner jumps past each
+ * token, so no position is scanned twice.
+ */
+export function findHostPathMatches(text: string): HostPathMatch[] {
+  const matches: HostPathMatch[] = []
+  let index = 0
+  while (index < text.length) {
+    const match = matchAt(text, index)
+    if (match === null) {
+      index += 1
+      continue
+    }
+    matches.push(match)
+    index = match.index + match.token.length
+  }
+  return matches
+}
+
+function matchAt(text: string, index: number): HostPathMatch | null {
+  const code = text.charCodeAt(index)
+  const precededByWord = index > 0 && isAsciiAlphanumeric(text.charCodeAt(index - 1))
+
+  // Scheme token: `scheme://…`, read as one token whenever a path character
+  // follows the `//`. A drive path with a doubled separator (`C://x`) is left
+  // to the drive form below, as the old lookbehind did.
+  if (!precededByWord && isAsciiLetter(code)) {
+    const colon = readScheme(text, index)
+    if (colon !== null) {
+      const scheme = text.slice(index, colon).toLowerCase()
+      if (text.startsWith('//', colon + 1)) {
+        const afterSlashes = colon + 3
+        if (
+          colon - index > 0 &&
+          (afterSlashes >= text.length || !isDelimiter(text[afterSlashes] as string))
+        ) {
+          return { token: text.slice(index, readDelimited(text, afterSlashes)), index }
+        }
+      } else if (schemeFamily(scheme) === 'file' && text.charCodeAt(colon + 1) === 0x2f) {
+        // `file:/home/ada`: the same location spelled without an authority.
+        const end = readDelimited(text, colon + 1)
+        if (end > colon + 1) return { token: text.slice(index, end), index }
+      }
+    }
+  }
+
+  // Drive path, backslash form: `C:\…`, anywhere (a longer word may precede it).
+  if (
+    isAsciiLetter(code) &&
+    text.charCodeAt(index + 1) === 0x3a &&
+    text.charCodeAt(index + 2) === 0x5c
+  ) {
+    return { token: text.slice(index, readDelimited(text, index)), index }
+  }
+
+  // Drive path, forward-slash form: `C:/x`, skipping a doubled separator so
+  // `https://x` is never read as the drive path `s://x`.
+  if (
+    isAsciiLetter(code) &&
+    text.charCodeAt(index + 1) === 0x3a &&
+    text.charCodeAt(index + 2) === 0x2f &&
+    text.charCodeAt(index + 3) !== 0x2f
+  ) {
+    return { token: text.slice(index, readDelimited(text, index)), index }
+  }
+
+  // Drive path with a doubled separator: `C://x`. A leading word character
+  // rules it out, so the `s://` of an already-consumed `https://` is not read
+  // as a drive path.
+  if (
+    !precededByWord &&
+    isAsciiLetter(code) &&
+    text.charCodeAt(index + 1) === 0x3a &&
+    text.charCodeAt(index + 2) === 0x2f &&
+    text.charCodeAt(index + 3) === 0x2f
+  ) {
+    return { token: text.slice(index, readDelimited(text, index)), index }
+  }
+
+  // UNC path, backslash spelling: `\\host\share`. The host is `[^\\]+`, so a
+  // space in it is allowed (`\\MY FILESERVER\project`); only a quote stops it.
+  if (code === 0x5c && text.charCodeAt(index + 1) === 0x5c) {
+    // The host run is `[^\]+` and only quotes stop it, so a space or a `/` in
+    // the host name stays (`\\MY FILESERVER\project`). The share body is then
+    // delimited as a path body normally is.
+    let cursor = index + 2
+    while (
+      cursor < text.length &&
+      text.charCodeAt(cursor) !== 0x5c &&
+      !isQuote(text[cursor] as string)
+    ) {
+      cursor += 1
+    }
+    if (cursor > index + 2 && text.charCodeAt(cursor) === 0x5c) {
+      return { token: text.slice(index, readDelimited(text, cursor)), index }
+    }
+  }
+
+  // UNC path, POSIX spelling: `//server/share`. It starts a token, so the `//`
+  // of an allowed `scheme://` URL is never taken for one, and it needs a second
+  // segment, so a bare `//` or a `///` run stays alone.
+  if (
+    !precededByWord &&
+    code === 0x2f &&
+    text.charCodeAt(index + 1) === 0x2f &&
+    (index === 0 || HOST_PATH_SEPARATORS.has(text[index - 1] as string))
+  ) {
+    let cursor = index + 2
+    while (cursor < text.length && text[cursor] !== '/' && !isDelimiter(text[cursor] as string)) {
+      cursor += 1
+    }
+    if (cursor > index + 2 && text.charCodeAt(cursor) === 0x2f) {
+      return { token: text.slice(index, readDelimited(text, index)), index }
+    }
+  }
+
+  // Rooted POSIX path at a separator: `(?:^|[\s"'`(=])/(?!/)…`, with the
+  // separator kept in the match, as before. At index 0 there is no separator,
+  // so the slash must be the first character; elsewhere the separator is at
+  // `index - 1` and the slash at `index`. A bare `/` only counts at the end of
+  // the text, which is what main's `(?:\S|$)` amounted to.
+  const slash = index === 0 ? 0 : index
+  if (
+    (index === 0 || HOST_PATH_SEPARATORS.has(text[index - 1] as string)) &&
+    text.charCodeAt(slash) === 0x2f &&
+    text.charCodeAt(slash + 1) !== 0x2f
+  ) {
+    const end = readDelimited(text, slash + 1)
+    if (end > slash + 1 || end === text.length) {
+      const start = index === 0 ? 0 : index - 1
+      return { token: text.slice(start, end), index: start }
+    }
+  }
+
+  return null
+}
+
+/**
+ * Replaces every host-path token `replace` chooses to replace, leaving the rest
+ * of the text alone. The replacer gets the token exactly as matched, including
+ * a leading separator and any trailing backtick.
+ */
+export function replaceHostPathTokens(text: string, replace: (token: string) => string): string {
+  if (!text.includes('/') && !text.includes('\\') && !text.includes(':')) return text
+  const matches = findHostPathMatches(text)
+  if (matches.length === 0) return text
+  let output = ''
+  let cursor = 0
+  for (const match of matches) {
+    output += text.slice(cursor, match.index)
+    output += replace(match.token)
+    cursor = match.index + match.token.length
+  }
+  return output + text.slice(cursor)
+}
 
 /**
  * The route templates the hosted service names in next steps and messages,
@@ -148,9 +466,6 @@ const PARAMETER_SEGMENT = /^\{[A-Za-z][A-Za-z0-9]*\}$/
  */
 const IDENTIFIER_SEGMENT = /^[A-Za-z0-9_-]{1,128}$/
 const SENTENCE_END = /[)\].,;:!?`]+$/
-const LEADING_SEPARATOR = /^[\s"'`(=]+/
-/** A backtick closes the code span a path was wrapped in; the rule stopped at it. */
-const TRAILING_BACKTICK = /`$/
 
 /**
  * Removes the sentence punctuation a slash-path token carries because the rule
@@ -184,9 +499,9 @@ function matchesTemplate(path: string, template: string): boolean {
 }
 
 /**
- * True when `token` — a `HOST_PATH_TOKEN` match, which may still carry the
- * leading separator the rule consumed and the trailing sentence punctuation it
- * stopped at — names one of the server route templates. The comparison is
+ * True when `token` — a match from `findHostPathMatches`, which may still carry
+ * the leading separator the rule consumed and the trailing sentence punctuation
+ * it stopped at — names one of the server route templates. The comparison is
  * case-sensitive and segment-exact.
  */
 export function isServerRouteToken(token: string): boolean {
@@ -200,32 +515,16 @@ export function isServerRoutePath(path: string): boolean {
 }
 
 /**
- * The rule main applied to every candidate string, widened by the two shapes
- * K13's token rule used to let through: a drive path with a doubled separator
- * (`C://foo`) and any non-http(s) URL that carries a path (`file:///home/ada`,
- * `ftp://host/pub/x`). The rest is main's, unchanged: a drive path anywhere (so
- * a value that merely ends in one, like `aC:\Users\Ada`, is still caught), a UNC
- * path, or a rooted POSIX token at a separator, a bare `/` included.
- *
- * `https?://` must be set aside explicitly: `https://host/x` contains
- * `s://host/x`, and main's case-insensitive drive-path alternative reads that
- * as the drive path `s://…`. The token rule already excludes a `http(s)://`
- * that starts a token; a URL written mid-word (`abchttps://x`) is left to the
- * base rule, which does not match it either.
- */
-export const LOCAL_PATH_BASE =
-  /(?:(?<![A-Za-z0-9])(?!https?:\/\/)[A-Za-z][A-Za-z0-9+.-]+:\/\/|(?<![A-Za-z0-9])file:\/|[A-Za-z]:[\\/]|\\\\[^\\]+\\|(?:^|[\s"'`(=])\/(?!\/)(?:\S|$))/i
-
-/**
  * True when the value would leak a host-local path once server routes are set
  * aside. Both redaction definition sites go through this function (the schema
- * directly, output through the same token rule and `isServerRouteToken`), so a
- * path the schema refuses is exactly a path output redacts. The base rule runs
- * on each token, not on the raw text: a public URL is deliberately not a token,
- * so `https://…` is never read as the drive path `s:/…`.
+ * directly, output through the same matcher and `isHostLocalToken`), so a path
+ * the schema refuses is exactly a path output redacts. The base rule runs on
+ * each token, not on the raw text, so a hosted URL is never read as the drive
+ * path `s:/…`, and a URL under a network scheme (`http(s):`, `ssh:`, `git:`,
+ * `ws:`, `wss:`) is never a token at all.
  */
 export function hasHostLocalPath(value: string): boolean {
-  return [...value.matchAll(HOST_PATH_TOKEN)].some(
-    (match) => !isServerRouteToken(match[0]) && LOCAL_PATH_BASE.test(match[0]),
+  return findHostPathMatches(value).some(
+    (match) => !isServerRouteToken(match.token) && isHostLocalToken(match.token),
   )
 }

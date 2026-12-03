@@ -1,4 +1,10 @@
-import { HOST_PATH_TOKEN, hasHostLocalPath, isServerRouteToken } from './route-path.js'
+import {
+  hasHostLocalPath,
+  isClassifiableLength,
+  isHostLocalToken,
+  isServerRouteToken,
+  replaceHostPathTokens,
+} from './route-path.js'
 
 /** JSON values accepted by output, logging, and telemetry boundaries. */
 export type JsonValue =
@@ -25,8 +31,12 @@ const COMMAND_OUTPUT_KEY =
 const BASE64_STREAM_DATA = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/
 const PROVIDER_BYOK_NAME =
   /(?:^|_)(?:API_KEY|ACCESS_KEY|SECRET_KEY|TOKEN|PASSWORD|CREDENTIALS?)(?:$|_)/i
+// The scheme run is bounded to 32 characters, as the host-path scanner's is: an
+// unbounded `[a-z][a-z0-9+.-]*:\/\/` retries at every `.` and `-` of a long
+// `a.a.a…` string that never reaches `://`, which is quadratic. No real scheme
+// comes close to the bound.
 const SECRET_VALUE =
-  /(?:-----BEGIN [A-Z ]+PRIVATE KEY-----|\bsk-[A-Za-z0-9_-]{8,}|\bgh[pousr]_[A-Za-z0-9]{8,}|\bAKIA[A-Z0-9]{12,}|\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/-]+=*|(?:(?:proxy-)?authorization|(?:set-)?cookie|password|token|secret|api[_-]?key)\s*[:=]\s*\S+|[a-z][a-z0-9+.-]*:\/\/[^\s/@]+:[^\s/@]+@)/i
+  /(?:-----BEGIN [A-Z ]+PRIVATE KEY-----|\bsk-[A-Za-z0-9_-]{8,}|\bgh[pousr]_[A-Za-z0-9]{8,}|\bAKIA[A-Z0-9]{12,}|\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/-]+=*|(?:(?:proxy-)?authorization|(?:set-)?cookie|password|token|secret|api[_-]?key)\s*[:=]\s*\S+|[a-z][a-z0-9+.-]{0,31}:\/\/[^\s/@]+:[^\s/@]+@)/i
 export type SensitiveMaterialKind =
   | 'command-output'
   | 'credential-field'
@@ -107,7 +117,13 @@ export function findSensitiveMaterial(
   if (typeof value === 'string') {
     const findings: SensitiveMaterialFinding[] = []
     if (SECRET_VALUE.test(value)) findings.push({ kind: 'credential-value', path })
-    if (hasHostLocalPath(value)) findings.push({ kind: 'local-path', path })
+    // A string past the field cap is treated as host-local without a scan, the
+    // same refusal the public-error schema makes. `redactForOutput` still scans
+    // it (and is linear now), but a finding is a refusal, and nothing that long
+    // can be persisted or published.
+    if (!isClassifiableLength(value) || hasHostLocalPath(value)) {
+      findings.push({ kind: 'local-path', path })
+    }
     return findings
   }
   if (value === null || typeof value !== 'object') return []
@@ -146,8 +162,8 @@ export function redactForOutput(value: unknown, seen: ReadonlySet<object> = new 
   if (value === null) return null
   if (typeof value === 'string') {
     if (SECRET_VALUE.test(value)) return REDACTED_VALUE
-    return value.replace(HOST_PATH_TOKEN, (match) =>
-      isServerRouteToken(match) ? match : REDACTED_LOCAL_PATH,
+    return replaceHostPathTokens(value, (token) =>
+      isHostLocalToken(token) && !isServerRouteToken(token) ? REDACTED_LOCAL_PATH : token,
     )
   }
   if (typeof value === 'number') return Number.isFinite(value) ? value : String(value)

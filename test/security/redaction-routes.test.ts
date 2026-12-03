@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
+import { ClaudeSettingsPathBoundaryError } from '../../src/agents/claude-code/path-boundary.js'
 import { withRefusalEnvelope } from '../../src/api/client/errors.js'
 import { newRequestId } from '../../src/auth/errors.js'
 import { OcboxError, RedactedDetailsSchema } from '../../src/errors/index.js'
-import { ClaudeSettingsPathBoundaryError } from '../../src/agents/claude-code/path-boundary.js'
 import { OutputWriter } from '../../src/output/index.js'
 import { findSensitiveMaterial, redactForOutput } from '../../src/security/index.js'
 import {
@@ -217,12 +217,17 @@ describe('file and non-http URL schemes in a next step', () => {
     'Read file:/home/ada first.',
     'Fetch ftp://files.example.com/pub/ada and retry.',
     'Copy from smb://host/share/ada, then retry.',
-  ])('redacts a non-http URL at output and refuses it at the schema: %s', (step) => {
+    // Browsers open a `vscode://` target on the caller's editor.
+    'Open vscode://file/home/ada/x to edit it.',
+    // An unknown scheme names a disk somewhere, not a hosted page.
+    'Mount nfs://host/export/ada and retry.',
+  ])('redacts a non-network URL at output and refuses it at the schema: %s', (step) => {
     const redacted = redactForOutput(step)
     expect(redacted).toContain('[LOCAL_PATH]')
     expect(redacted).not.toContain('file:')
     expect(redacted).not.toContain('ftp:')
     expect(redacted).not.toContain('smb:')
+    expect(redacted).not.toContain('vscode:')
     expect(findSensitiveMaterial(step)).toEqual([{ kind: 'local-path', path: [] }])
     expect(RedactedDetailsSchema.safeParse({ nextStep: step }).success).toBe(false)
   })
@@ -237,6 +242,93 @@ describe('file and non-http URL schemes in a next step', () => {
       expect(findSensitiveMaterial(step)).toEqual([])
       expect(RedactedDetailsSchema.safeParse({ nextStep: step }).success).toBe(true)
     }
+  })
+})
+
+/**
+ * The review's decision 2: `ssh://`, `git://`, `ws://` and `wss://` name
+ * hosted places, exactly as http(s) does, so a git remote survives whichever
+ * way it is spelled. Only disk schemes are host-local.
+ */
+describe('network schemes name hosted places, not disks', () => {
+  it.each([
+    'Add the remote ssh://git@host/repo and push.',
+    'Clone it from git://host/org/repo.git first.',
+    'The box forwards ws://gateway.example/stream and wss://gateway.example/stream.',
+    'Push to git@github.com:org/repo.git and open a pull request.',
+    'Push to ssh://git@github.com:22/org/repo.git when asked.',
+  ])('keeps a network remote intact: %s', (step) => {
+    expect(redactForOutput(step)).toBe(step)
+    expect(hasHostLocalPath(step)).toBe(false)
+    expect(hasHostLocalPath(step)).toBe(false)
+    expect(findSensitiveMaterial(step)).toEqual([])
+    expect(RedactedDetailsSchema.safeParse({ nextStep: step }).success).toBe(true)
+  })
+})
+
+/**
+ * The review's decision 3: a trailing slash must not change the answer. An
+ * allowed-scheme origin survives with or without one, and a disk scheme is
+ * redacted with or without a path or a trailing slash.
+ */
+describe('a trailing slash does not change the classification', () => {
+  it.each([
+    'https://opencloudbox.dev',
+    'https://opencloudbox.dev/',
+    'https://opencloudbox.dev/app/billing/',
+    'ssh://git@host',
+    'ssh://git@host/',
+    'ssh://git@host/repo/',
+  ])('keeps an allowed-scheme origin or URL: %s', (value) => {
+    expect(hasHostLocalPath(value)).toBe(false)
+    expect(redactForOutput(value)).toBe(value)
+    expect(RedactedDetailsSchema.safeParse({ nextStep: value }).success).toBe(true)
+  })
+
+  it.each([
+    'Open smb://host and retry.',
+    'Open smb://host/ and retry.',
+    'Open file://host and retry.',
+    'Open ftp://host/ and retry.',
+    'Mount smb://host/share.',
+    'Mount smb://host/share/.',
+  ])('redacts a disk scheme origin or path: %s', (value) => {
+    expect(hasHostLocalPath(value)).toBe(true)
+    expect(redactForOutput(value)).toContain('[LOCAL_PATH]')
+    expect(findSensitiveMaterial(value)).toEqual([{ kind: 'local-path', path: [] }])
+    expect(RedactedDetailsSchema.safeParse({ nextStep: value }).success).toBe(false)
+  })
+})
+
+/**
+ * The review's decision 4: the POSIX spelling of a UNC path, `//server/share`,
+ * names a host like `\\server\share` does. It must be redacted like the
+ * backslash form, without breaking an allowed URL's `scheme://` or a bare `//`.
+ */
+describe('protocol-relative UNC paths', () => {
+  it.each([
+    { value: 'Mount //server/share and retry.', leaked: '//server/share' },
+    { value: 'Read //fileserver/ada/x now.', leaked: '//fileserver' },
+    { value: '//server/share/project/file', leaked: '//server/share' },
+    { value: 'Copy from `//server/share` first.', leaked: '//server/share' },
+  ])('redacts a POSIX UNC path: $value', ({ value, leaked }) => {
+    expect(hasHostLocalPath(value)).toBe(true)
+    expect(redactForOutput(value)).not.toContain(leaked)
+    expect(redactForOutput(value)).toContain('[LOCAL_PATH]')
+    expect(findSensitiveMaterial(value)).toEqual([{ kind: 'local-path', path: [] }])
+    expect(RedactedDetailsSchema.safeParse({ nextStep: value }).success).toBe(false)
+  })
+
+  it.each([
+    'https://x',
+    'https://opencloudbox.dev/app/billing',
+    'Open https://opencloudbox.dev/app/billing and read //not-a-unc-path.',
+    'See https://host//double',
+    'See https://host/a//b',
+  ])('does not read a `//` inside an allowed URL as a UNC path: %s', (value) => {
+    expect(hasHostLocalPath(value)).toBe(false)
+    expect(redactForOutput(value)).toBe(value)
+    expect(RedactedDetailsSchema.safeParse({ nextStep: value }).success).toBe(true)
   })
 })
 
@@ -316,67 +408,6 @@ describe('server routes with one trailing slash', () => {
     expect(redactForOutput(step)).toBe(step)
     expect(findSensitiveMaterial(step)).toEqual([])
     expect(RedactedDetailsSchema.safeParse({ nextStep: step }).success).toBe(true)
-  })
-})
-
-/**
- * The four classifiers must agree on every input: `redactForOutput` and
- * `findSensitiveMaterial` report a local path exactly when `hasHostLocalPath`
- * does, and `RedactedDetailsSchema` refuses the same strings. This corpus holds
- * the ten hosted next steps, the host-local shapes main caught, and every K14
- * gap case, so a rule change on one side that drifts from the other fails here.
- */
-describe('the four classifiers agree on a shared corpus', () => {
-  type Case = { readonly value: string; readonly hostLocal: boolean }
-
-  const CORPUS: readonly Case[] = [
-    ...SERVER_NEXT_STEPS.map((value) => ({ value, hostLocal: false })),
-    ...HOST_LOCAL_PATHS.map(({ value }) => ({ value, hostLocal: true })),
-    // Gap 1: non-http URL schemes and the https links that stay.
-    { value: 'Open file:///home/ada/.ssh/id_rsa to continue.', hostLocal: true },
-    { value: 'Read file://localhost/etc/passwd first.', hostLocal: true },
-    { value: 'Read file:///C:/Users/Ada/x first.', hostLocal: true },
-    { value: 'Read file:/home/ada first.', hostLocal: true },
-    { value: 'Fetch ftp://files.example.com/pub/ada and retry.', hostLocal: true },
-    { value: 'Copy from smb://host/share/ada, then retry.', hostLocal: true },
-    { value: 'Open https://opencloudbox.dev/app/billing to buy credit.', hostLocal: false },
-    { value: 'See http://localhost:8080/docs for the local mock.', hostLocal: false },
-    { value: 'https://x', hostLocal: false },
-    // Gap 2: doubled-separator drive paths and real URLs.
-    { value: 'C://foo', hostLocal: true },
-    { value: 'C://Users/Ada', hostLocal: true },
-    { value: 'D://data/x', hostLocal: true },
-    { value: 'See C://foo for the build.', hostLocal: true },
-    { value: 'https://docs.example.test/a', hostLocal: false },
-    // Gap 3: one trailing slash stays a route, two stay a path.
-    { value: '/app/billing/', hostLocal: false },
-    { value: '/v1/sizes/', hostLocal: false },
-    { value: '/v1/projects/{projectId}/environments/', hostLocal: false },
-    { value: 'Open /app/billing/ in the web app.', hostLocal: false },
-    { value: '/app/billing//', hostLocal: true },
-    { value: '/v1/sizes//', hostLocal: true },
-    // Route-shaped tricks that stay host-local.
-    { value: '/app/elsewhere', hostLocal: true },
-    { value: '/app/elsewhere/', hostLocal: true },
-    { value: '/app/home/ada/.ssh/id_rsa', hostLocal: true },
-    { value: '/v1/home/alice/x', hostLocal: true },
-    { value: '/', hostLocal: true },
-  ]
-
-  it.each(CORPUS)('agrees on whether a value is host-local: $value', ({ value, hostLocal }) => {
-    const outputRedacted = redactForOutput(value)
-    const outputHidIt =
-      typeof outputRedacted === 'string' && outputRedacted.includes('[LOCAL_PATH]')
-    const found = findSensitiveMaterial(value)
-    const schemaRefused = !RedactedDetailsSchema.safeParse({ nextStep: value }).success
-
-    expect(hasHostLocalPath(value)).toBe(hostLocal)
-    expect(found.some((finding) => finding.kind === 'local-path')).toBe(hostLocal)
-    // `redactForOutput` hides a local path exactly when one is present. A value
-    // that is host-local and made only of the path becomes the whole marker; a
-    // value with prose keeps the prose around it.
-    expect(outputHidIt).toBe(hostLocal)
-    expect(schemaRefused).toBe(hostLocal)
   })
 })
 

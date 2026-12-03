@@ -1,0 +1,250 @@
+import fc from 'fast-check'
+import { describe, expect, it } from 'vitest'
+import { mapApiFailureToOcboxError } from '../../src/api/client/errors.js'
+import { RedactedDetailsSchema } from '../../src/errors/index.js'
+import { findSensitiveMaterial, redactForOutput } from '../../src/security/index.js'
+import { hasHostLocalPath } from '../../src/security/route-path.js'
+
+const REQUEST_ID = '11111111-1111-4111-8111-111111111111'
+
+/**
+ * The four classifiers must agree on every input: `redactForOutput` and
+ * `findSensitiveMaterial` report a local path exactly when `hasHostLocalPath`
+ * does, and `RedactedDetailsSchema` refuses the same strings. The corpus below
+ * holds the ten hosted next steps, the host-local shapes main caught, and every
+ * K14 gap case; the property test after it widens the same agreement to a few
+ * thousand random strings built from the characters the rules care about.
+ */
+describe('the four classifiers agree on a shared corpus', () => {
+  type Case = { readonly value: string; readonly hostLocal: boolean }
+
+  const SERVER_NEXT_STEPS = [
+    'List the box sizes your plan offers (GET /v1/sizes), then create the box with one of them.',
+    'Open the billing portal (POST /v1/billing/portal) to change or cancel it.',
+    'Start a checkout (POST /v1/billing/checkout); the portal opens after the first payment.',
+    'List the project environments (GET /v1/projects/{projectId}/environments) and create one (POST) when needed.',
+    "Get the account's billing: plan, how it is paid (none, credit or exempt), credit in micro-USD, box-hours used this month and the plan's cap, and boxes at once. The same body as GET /v1/billing. Next: with plan none or no credit left, buy credit or start Starter in the web app's billing page.",
+    'Open /app/billing in the OpenCloudBox web app to buy credit or subscribe.',
+  ] as const
+
+  const HOST_LOCAL_PATHS = [
+    '/home/x',
+    'See /Users/x for the project.',
+    'The file is at /tmp/x.',
+    '/var/folders/ab/cd/T/x',
+    'Read /workspace/.env before retrying.',
+    'C:\\Users\\x\\project',
+    '\\\\host\\share\\file',
+    '\\\\MY FILESERVER\\project\\secret.txt',
+    '\\\\server\\',
+    'C:\\',
+    'aC:\\Users\\Ada\\file.txt',
+    '/',
+    '`/home/ada/x`',
+    '/app/elsewhere',
+    '/app/home/ada/.ssh/id_rsa',
+    '/v1/home/alice/x',
+  ] as const
+
+  const CORPUS: readonly Case[] = [
+    ...SERVER_NEXT_STEPS.map((value) => ({ value, hostLocal: false })),
+    ...HOST_LOCAL_PATHS.map((value) => ({ value, hostLocal: true })),
+    // Gap 1: disk schemes and the https links that stay.
+    { value: 'Open file:///home/ada/.ssh/id_rsa to continue.', hostLocal: true },
+    { value: 'Read file://localhost/etc/passwd first.', hostLocal: true },
+    { value: 'Read file:///C:/Users/Ada/x first.', hostLocal: true },
+    { value: 'Read file:/home/ada first.', hostLocal: true },
+    { value: 'Fetch ftp://files.example.com/pub/ada and retry.', hostLocal: true },
+    { value: 'Copy from smb://host/share/ada, then retry.', hostLocal: true },
+    { value: 'Open https://opencloudbox.dev/app/billing to buy credit.', hostLocal: false },
+    { value: 'See http://localhost:8080/docs for the local mock.', hostLocal: false },
+    { value: 'https://x', hostLocal: false },
+    // Decision 2: network schemes name hosted places.
+    { value: 'Add the remote ssh://git@host/repo and push.', hostLocal: false },
+    { value: 'Clone it from git://host/org/repo.git first.', hostLocal: false },
+    { value: 'The box forwards ws://gateway.example/stream.', hostLocal: false },
+    { value: 'The box forwards wss://gateway.example/stream.', hostLocal: false },
+    { value: 'Push to git@github.com:org/repo.git and open a pull request.', hostLocal: false },
+    // Decision 3: a trailing slash changes nothing.
+    { value: 'https://opencloudbox.dev', hostLocal: false },
+    { value: 'https://opencloudbox.dev/', hostLocal: false },
+    { value: 'Open smb://host and retry.', hostLocal: true },
+    { value: 'Open smb://host/ and retry.', hostLocal: true },
+    // Decision 4: POSIX UNC spelling.
+    { value: 'Mount //server/share and retry.', hostLocal: true },
+    { value: '//server/share/project/file', hostLocal: true },
+    { value: 'See https://host//double', hostLocal: false },
+    { value: 'See https://host/a//b', hostLocal: false },
+    // Gap 2: doubled-separator drive paths and real URLs.
+    { value: 'C://foo', hostLocal: true },
+    { value: 'C://Users/Ada', hostLocal: true },
+    { value: 'D://data/x', hostLocal: true },
+    { value: 'See C://foo for the build.', hostLocal: true },
+    { value: 'https://docs.example.test/a', hostLocal: false },
+    // Gap 3: one trailing slash stays a route, two stay a path.
+    { value: '/app/billing/', hostLocal: false },
+    { value: '/v1/sizes/', hostLocal: false },
+    { value: '/v1/projects/{projectId}/environments/', hostLocal: false },
+    { value: 'Open /app/billing/ in the web app.', hostLocal: false },
+    { value: '/app/billing//', hostLocal: true },
+    { value: '/v1/sizes//', hostLocal: true },
+    // Route-shaped tricks that stay host-local.
+    { value: '/app/elsewhere/', hostLocal: true },
+    { value: '/v1/home/alice/x', hostLocal: true },
+    { value: '/', hostLocal: true },
+  ]
+
+  it.each(CORPUS)('agrees on whether a value is host-local: $value', ({ value, hostLocal }) => {
+    const outputRedacted = redactForOutput(value)
+    const outputHidIt =
+      typeof outputRedacted === 'string' && outputRedacted.includes('[LOCAL_PATH]')
+    const found = findSensitiveMaterial(value)
+    const schemaRefused = !RedactedDetailsSchema.safeParse({ nextStep: value }).success
+
+    expect(hasHostLocalPath(value)).toBe(hostLocal)
+    expect(found.some((finding) => finding.kind === 'local-path')).toBe(hostLocal)
+    // `redactForOutput` hides a local path exactly when one is present. A value
+    // that is host-local and made only of the path becomes the whole marker; a
+    // value with prose keeps the prose around it.
+    expect(outputHidIt).toBe(hostLocal)
+    expect(schemaRefused).toBe(hostLocal)
+  })
+
+  it('agrees on a few thousand random strings built from the rule characters', () => {
+    const atoms = [
+      '/',
+      '//',
+      '\\',
+      '\\\\',
+      ':',
+      '.',
+      '-',
+      '+',
+      'a',
+      'C',
+      'A',
+      '9',
+      ' ',
+      '"',
+      "'",
+      '`',
+      '(',
+      '=',
+      'file',
+      'smb',
+      'ftp',
+      'http',
+      'https',
+      'ssh',
+      'git',
+      'ws',
+      'wss',
+      'app',
+      'v1',
+      'sizes',
+      'billing',
+      'home',
+      'share',
+      'host',
+      'server',
+      '_',
+      '~',
+    ]
+    const value = fc
+      .array(fc.constantFrom(...atoms), { minLength: 1, maxLength: 24 })
+      .map((parts) => parts.join(''))
+    fc.assert(
+      fc.property(value, (text) => {
+        const hostLocal = hasHostLocalPath(text)
+        const found = findSensitiveMaterial(text).some((f) => f.kind === 'local-path')
+        const redacted = redactForOutput(text)
+        const outputHidIt = typeof redacted === 'string' && redacted.includes('[LOCAL_PATH]')
+        const schemaRefused = !RedactedDetailsSchema.safeParse({ nextStep: text }).success
+        expect(found).toBe(hostLocal)
+        expect(outputHidIt).toBe(hostLocal)
+        expect(schemaRefused).toBe(hostLocal)
+      }),
+      { numRuns: 4_000 },
+    )
+  })
+})
+
+/**
+ * The K14 fix round's performance guard. A server body can be any size, and
+ * `mapApiFailureToOcboxError` hands its message to `OcboxError`, whose schema
+ * refines it. A scheme matcher that backtracks at every `.` or `-` made a 200 KB
+ * `a.a.a…` body cost 9 s and a 1 MiB one minutes. The scanner must stay linear,
+ * and the schema must refuse an over-cap string without scanning it at all.
+ */
+describe('classifying a large server body stays fast', () => {
+  const BUDGET_MILLISECONDS = 200
+
+  function elapsed(run: () => void): number {
+    const start = process.hrtime.bigint()
+    run()
+    return Number(process.hrtime.bigint() - start) / 1e6
+  }
+
+  it.each([
+    ['a.a.a…', `${'a.'.repeat(512 * 1_024)}a`],
+    ['a-a-a…', `${'a-'.repeat(512 * 1_024)}a`],
+    ['a/a/a…', `${'a/'.repeat(512 * 1_024)}a`],
+    ['a:a:a…', `${'a:'.repeat(512 * 1_024)}a`],
+  ])('classifies a 1 MiB %s string in under %i ms', (_label, text) => {
+    expect(text.length).toBeGreaterThanOrEqual(1_048_576)
+    // Refused before the scan: the string is far past the field cap.
+    expect(elapsed(() => expect(hasHostLocalPath(text)).toBe(false))).toBeLessThan(
+      BUDGET_MILLISECONDS,
+    )
+    expect(elapsed(() => redactForOutput(text))).toBeLessThan(BUDGET_MILLISECONDS)
+  })
+
+  it('maps a 16 MiB-class error body to a safe error in under the budget', () => {
+    const body = `${'a.'.repeat(8 * 1_024 * 1_024)}a`
+    expect(body.length).toBeGreaterThanOrEqual(16 * 1_024 * 1_024)
+    const mapped = elapsed(() =>
+      mapApiFailureToOcboxError({
+        requestId: REQUEST_ID,
+        status: 503,
+        serverMessage: body,
+        nextStep: body,
+        reason: body,
+      }),
+    )
+    expect(mapped).toBeLessThan(BUDGET_MILLISECONDS)
+  })
+
+  it('still classifies a maximum-length field in full', () => {
+    // Exactly the schema cap: a host path at the end must still be found. The
+    // path follows a space so it starts a token, as a real one in prose would.
+    const path = ' /home/ada'
+    const value = `${'x'.repeat(4_096 - path.length)}${path}`
+    expect(value).toHaveLength(4_096)
+    expect(hasHostLocalPath(value)).toBe(true)
+  })
+
+  it('refuses an over-cap field without scanning it', () => {
+    // One character past the cap: no schema field can carry it, and the finding
+    // is the refusal itself. Text with no path shape at all still counts.
+    const value = 'x'.repeat(4_097)
+    expect(findSensitiveMaterial(value)).toEqual([{ kind: 'local-path', path: [] }])
+    expect(RedactedDetailsSchema.safeParse({ nextStep: value }).success).toBe(false)
+  })
+})
+
+/**
+ * A scheme run past the scanner's bound is not a scheme any browser accepts.
+ * The scanner and the classification rule share the bound, so the token is read
+ * by the drive/UNC forms exactly as the old single rule read it: no `x://`
+ * drive path follows a long scheme, so it is not host-local.
+ */
+describe('a scheme run past the bound is not a URL', () => {
+  it('does not invent a drive path after an over-long scheme run', () => {
+    expect(hasHostLocalPath(`${'a'.repeat(64)}://host/share`)).toBe(false)
+  })
+
+  it('keeps a 32-character scheme name working', () => {
+    expect(hasHostLocalPath(`${'a'.repeat(32)}://host/share`)).toBe(true)
+    expect(hasHostLocalPath('git+ssh://git@host/repo')).toBe(false)
+  })
+})
