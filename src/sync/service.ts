@@ -22,7 +22,12 @@ import {
   snapshotSha256,
 } from './baseline.js'
 import { SyncBaselineStore, SyncBaselineStoreError } from './baseline-store.js'
-import type { CasFastTransport, CasReadTransport, CasTransport } from './cas-contract.js'
+import {
+  CAS_OWNED_MANIFEST_NAME,
+  type CasFastTransport,
+  type CasReadTransport,
+  type CasTransport,
+} from './cas-contract.js'
 import { runHostedDiff, runHostedPull } from './cas-pull.js'
 import {
   listConflictPaths,
@@ -628,6 +633,7 @@ async function hostedPushSummary(
     const manifest = await scanSourceManifest(context.localRoot, {
       ignoreRuleGroups: groups,
       excludePaths: [OCB_STATE_DIRECTORY_PATH, OCB_OWNED_MANIFEST_PATH, ...statePaths],
+      ownedManifestName: CAS_OWNED_MANIFEST_NAME,
       maxFiles: 0,
     })
     return {

@@ -274,6 +274,92 @@ describe('collectPushFiles refuses the exact paths the workspace push always exc
   })
 })
 
+describe('collectPushFiles refuses the resolved state directory inside the project', () => {
+  it('refuses a listed file under an in-project --state-dir', async () => {
+    const directory = await root()
+    const state = join(directory, 'state')
+    await mkdir(state, { recursive: true })
+    await writeFile(join(state, 'token.json'), '{}')
+
+    await expect(
+      collectPushFiles(directory, ['state/token.json'], undefined, state),
+    ).rejects.toThrow(
+      'Source push refuses state/token.json: the workspace push always excludes it as sync state',
+    )
+  })
+
+  it('refuses a nested state file below the state directory', async () => {
+    const directory = await root()
+    const state = join(directory, '.local', 'ocbox-state')
+    await mkdir(join(state, 'sync'), { recursive: true })
+    await writeFile(join(state, 'sync', 'state.json'), '{}')
+
+    await expect(
+      collectPushFiles(directory, ['.local/ocbox-state/sync/state.json'], undefined, state),
+    ).rejects.toThrow(/always excludes it as sync state/)
+  })
+
+  it('still sends a file outside the state directory', async () => {
+    const directory = await root()
+    const state = join(directory, 'state')
+    await mkdir(state, { recursive: true })
+    await writeFile(join(directory, 'index.js'), 'ok')
+    await writeFile(join(directory, 'state-notes.txt'), 'notes')
+
+    const files = await collectPushFiles(
+      directory,
+      ['index.js', 'state-notes.txt'],
+      undefined,
+      state,
+    )
+    expect(files.files.map((file) => file.path)).toEqual(['index.js', 'state-notes.txt'])
+  })
+
+  it('does not refuse a same-named directory when no state directory is given', async () => {
+    const directory = await root()
+    await mkdir(join(directory, 'state'))
+    await writeFile(join(directory, 'state', 'keep.txt'), 'x')
+    // No fourth argument: the resolved state directory is outside the project,
+    // so a project directory that happens to be named `state` is source content.
+    const files = await collectPushFiles(directory, ['state/keep.txt'], undefined, undefined)
+    expect(files.files.map((file) => file.path)).toEqual(['state/keep.txt'])
+  })
+
+  it('refuses the state directory itself, not only files below it', async () => {
+    const directory = await root()
+    const state = join(directory, 'state')
+    await mkdir(state, { recursive: true })
+    await writeFile(join(state, 'state.json'), '{}')
+
+    // A directory is refused as not a regular file first, so the state rule is
+    // asserted through a file directly inside it.
+    await expect(
+      collectPushFiles(directory, ['state/state.json'], undefined, state),
+    ).rejects.toThrow(/always excludes it as sync state/)
+  })
+})
+
+describe('collectPushFiles refuses the owned-manifest name at any depth', () => {
+  const nested: readonly string[] = [
+    '.ocb-cas-owned.json',
+    'pkg/.ocb-cas-owned.json',
+    'a/b/c/.ocb-cas-owned.json',
+  ]
+
+  for (const path of nested) {
+    it(`refuses ${path} with the wire contract's rule`, async () => {
+      const directory = await root()
+      const target = join(directory, ...path.split('/'))
+      await mkdir(join(target, '..'), { recursive: true })
+      await writeFile(target, '{}')
+
+      await expect(collectPushFiles(directory, [path], undefined)).rejects.toThrow(
+        `Source push refuses ${path}: the workspace push always excludes it as sync ownership record`,
+      )
+    })
+  }
+})
+
 describe('the one-call push and the workspace push agree on the exclusions', () => {
   it('refuses the same files the workspace push leaves out', async () => {
     const directory = await root()

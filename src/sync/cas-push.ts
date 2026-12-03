@@ -15,6 +15,7 @@ import {
 import { SyncBaselineStore, SyncBaselineStoreError } from './baseline-store.js'
 import {
   CAS_LIMITS,
+  CAS_OWNED_MANIFEST_NAME,
   type CasBlob,
   type CasFastTransport,
   type CasFile,
@@ -414,6 +415,12 @@ export async function runCasPush(
     !isAbsolute(stateRelative) && stateRelative !== '..' && !stateRelative.startsWith('../')
       ? [stateRelative]
       : []
+  // The exact paths are pruned at any depth the scanner walks (see
+  // `matchesExclusion` there), and the owned-tree manifest's name is refused at
+  // any segment by the wire contract, so a nested copy of the record is named
+  // for the user too instead of riding along and failing the plan as a size
+  // error. It is reported as an always-excluded entry, which the scan records
+  // for excluded files and the push summary lists.
   const excludePaths = [OCB_STATE_DIRECTORY_PATH, OCB_OWNED_MANIFEST_PATH, ...statePaths]
   options.onProgress?.({ phase: 'scan' })
   let groups: Awaited<ReturnType<typeof loadIgnoreRuleGroups>>
@@ -426,7 +433,11 @@ export async function runCasPush(
   }
   let source: Awaited<ReturnType<typeof scanSourceManifest>>
   try {
-    source = await scanSourceManifest(context.localRoot, { ignoreRuleGroups: groups, excludePaths })
+    source = await scanSourceManifest(context.localRoot, {
+      ignoreRuleGroups: groups,
+      excludePaths,
+      ownedManifestName: CAS_OWNED_MANIFEST_NAME,
+    })
   } catch {
     throw casError('CONFIG_INVALID', 'The source root must be a readable directory without links')
   }

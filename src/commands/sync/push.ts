@@ -1,6 +1,7 @@
 import { Flags } from '@oclif/core'
 import { newRequestId } from '../../auth/errors.js'
 import { OcboxCommand, runtimeFlags } from '../../cli/base-command.js'
+import { resolveStateDirectory } from '../../cli/runtime.js'
 import { OcboxError } from '../../errors/index.js'
 import { idempotencyKey } from '../../hosted/idempotency.js'
 import { resolveHostedSessionRef } from '../../hosted/session-ref.js'
@@ -87,6 +88,7 @@ export default class SyncPush extends OcboxCommand {
       files?: string[] | undefined
       session?: string | undefined
       'local-dir'?: string | undefined
+      'state-dir'?: string | undefined
       delete?: boolean | undefined
       yes?: boolean | undefined
       exclude?: string[] | undefined
@@ -114,8 +116,11 @@ export default class SyncPush extends OcboxCommand {
         const root = flags['local-dir'] ?? process.cwd()
         // The same exclusions the workspace push applies, so a listed file the
         // normal push would leave behind is refused before anything is sent.
+        // That includes a `--state-dir` inside the project: the workspace lane
+        // excludes it, so a listed path under it is refused, not sent.
         const rules = await loadPushFileRules(root)
-        const files = await collectPushFiles(root, flags.files ?? [], rules)
+        const stateDirectory = resolveStateDirectory(flags as never)
+        const files = await collectPushFiles(root, flags.files ?? [], rules, stateDirectory)
         // The server applies the listed tree as the whole project tree, so a
         // file an earlier push wrote and this list omits is removed from the
         // box. That is a deletion, and it is confirmed like one.

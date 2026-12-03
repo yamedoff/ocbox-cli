@@ -339,6 +339,69 @@ describe('sync push --files applies the workspace exclusions', () => {
     })
   }
 
+  it('refuses a listed file under an in-project --state-dir', async () => {
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    // The workspace push always excludes the resolved state directory; here it
+    // lives inside the project, so a listed path under it is refused instead
+    // of being sent.
+    const inProjectState = join(workspace, 'state')
+    await mkdir(inProjectState, { recursive: true })
+    await writeFile(join(inProjectState, 'state.json'), '{}')
+    // `runArguments` already carries the default `--state-dir`; the flag takes
+    // one value, so the in-project directory replaces that pair.
+    const args = runArguments()
+    const stateFlag = args.indexOf('--state-dir')
+    args.splice(stateFlag, 2, '--state-dir', inProjectState)
+
+    await SyncPush.run(
+      [
+        ...args,
+        '--session',
+        'ses_0123456789abcdef0123456789abcd',
+        '--local-dir',
+        workspace,
+        ...acknowledgeTreeReplacement,
+        '--files',
+        'state/state.json',
+      ],
+      { root: process.cwd() },
+    )
+
+    expect(process.exitCode).toBe(1)
+    expect(fetch).not.toHaveBeenCalled()
+    expect(output(stderrSpy)).toContain(
+      'Source push refuses state/state.json: the workspace push always excludes it as sync state',
+    )
+  })
+
+  it('refuses a nested copy of the owned-tree manifest', async () => {
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    await mkdir(join(workspace, 'pkg'), { recursive: true })
+    await writeFile(join(workspace, 'pkg', '.ocb-cas-owned.json'), '{}')
+
+    await SyncPush.run(
+      [
+        ...runArguments(),
+        '--session',
+        'ses_0123456789abcdef0123456789abcd',
+        '--local-dir',
+        workspace,
+        ...acknowledgeTreeReplacement,
+        '--files',
+        'pkg/.ocb-cas-owned.json',
+      ],
+      { root: process.cwd() },
+    )
+
+    expect(process.exitCode).toBe(1)
+    expect(fetch).not.toHaveBeenCalled()
+    expect(output(stderrSpy)).toContain(
+      'Source push refuses pkg/.ocb-cas-owned.json: the workspace push always excludes it as sync ownership record',
+    )
+  })
+
   it('refuses a file .gitignore excludes and names the ignore rule', async () => {
     const fetch = vi.fn()
     vi.stubGlobal('fetch', fetch)
@@ -509,6 +572,74 @@ describe('sync push --files refuses the paths it already refuses', () => {
     expect(output(stderrSpy)).toContain(
       'Source push refuses an unsafe path (EMPTY_OR_TRAVERSAL_SEGMENT): ../outside.txt',
     )
+  })
+
+  it('refuses an absolute path outside the root as CONFIG_INVALID, not an internal error', async () => {
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    const absolute = join(root, 'outside-absolute.txt')
+    await writeFile(absolute, 'outside')
+
+    // A host path in the refusal message would make `OcboxError` refuse to
+    // construct (its message schema forbids local paths), turning the answer
+    // into an INTERNAL ZodError. The argument is shown as `[path]` instead, and
+    // the answer stays the typed refusal. A POSIX absolute path joins under
+    // the root and is not found there, so this case is the not-found refusal.
+    await SyncPush.run(
+      [
+        ...runArguments(),
+        '--session',
+        'ses_0123456789abcdef0123456789abcd',
+        '--local-dir',
+        workspace,
+        ...acknowledgeTreeReplacement,
+        '--files',
+        absolute,
+      ],
+      { root: process.cwd() },
+    )
+
+    expect(process.exitCode).toBe(1)
+    expect(fetch).not.toHaveBeenCalled()
+    const stderr = output(stderrSpy)
+    expect(stderr).toContain('Source file not found under the local root: [path]')
+    // The absolute argument itself never appears in the answer.
+    expect(stderr).not.toContain(absolute)
+    expect(stderr).not.toContain('invalid_type')
+    expect(stderr).not.toContain('"code": "INTERNAL"')
+  })
+
+  it('names an absolute directory argument as [path] without an internal error', async () => {
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    await mkdir(join(workspace, 'pkg'), { recursive: true })
+
+    // An argument that is a host path by construction reaches a refusal whose
+    // message interpolated it, and `OcboxError` then rejected the message
+    // schema: the user saw an INTERNAL ZodError instead of the refusal. With
+    // the safe display form the argument is `[path]` and the answer stays the
+    // typed refusal. A directory under the root is the regular-files-only
+    // refusal.
+    await SyncPush.run(
+      [
+        ...runArguments(),
+        '--session',
+        'ses_0123456789abcdef0123456789abcd',
+        '--local-dir',
+        workspace,
+        ...acknowledgeTreeReplacement,
+        '--files',
+        '/pkg',
+      ],
+      { root: process.cwd() },
+    )
+
+    expect(process.exitCode).toBe(1)
+    expect(fetch).not.toHaveBeenCalled()
+    const stderr = output(stderrSpy)
+    expect(stderr).toContain('Source push accepts regular files only: [path]')
+    expect(stderr).not.toContain('invalid_type')
+    expect(stderr).not.toContain('"code": "INTERNAL"')
   })
 
   it.skipIf(!CAN_FILE_LINK)('refuses a symlink', async () => {
