@@ -3,7 +3,9 @@
 # Usage: curl -fsSL <install url>/install.sh | sh
 set -eu
 
-# Keep in sync with package.json engines.node.
+# Keep in sync with package.json engines.node. That floor, not the pinned
+# devEngines version (24.20.0), is what a release install supports; development
+# in the repository uses the pinned version.
 MIN_NODE_MAJOR=22
 DEFAULT_RELEASE_BASE="https://github.com/yamedoff/ocbox-cli/releases/latest/download"
 LATEST_RELEASE_API="https://api.github.com/repos/yamedoff/ocbox-cli/releases/latest"
