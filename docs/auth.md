@@ -86,7 +86,10 @@ network call, which is safe because it grants no server access — every real
 API call is still checked by the hosted service. Pass `--verify` to ask
 `GET /v1/me` whether the stored token is still accepted; it then uses the
 server's `actor.expiresAt` for `expires` when present (otherwise the expiry
-derived locally from `expires_in`). `logout` revokes the refresh token
+derived locally from `expires_in`). A signed-out `status` exits 1 and prints
+`Not logged in` (or the expiry/reason detail) followed by a `Next:` line naming
+`ocbox auth login`, the same next step the other unauthenticated commands print;
+the `--json`/`--jsonl` envelope keeps the facts and gains no field. `logout` revokes the refresh token
 and the access token as two best-effort calls and always clears local material. All three support
 `--json`/`--jsonl` and never emit secret values.
 
