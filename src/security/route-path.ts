@@ -483,11 +483,12 @@ function driveOrUncIndex(path: string): number {
 
 /**
  * The index at which a Windows UNC path starts when its host run is split by a
- * `?` or `#`, or -1. Main's UNC form was `\\\\[^\\]+\\[^\s"']*` over the *whole
- * string*, so `ssh://a\\b?c\\d` (the host run `a?c` closed by the second `\\`)
- * hid the whole run even though no `\\host\share` stands in the URL's path or
- * in one query value. A token that carries such a run is host-local whole; the
- * caller treats the token as host-local whole (see `localPathSpanInUrl`).
+ * `?`, `#` or `&`, or -1. Main's UNC form was `\\\\[^\\]+\\[^\s"']*` over the
+ * *whole string*, so `ssh://a\\b?c\\d` (the host run `a?c` closed by the second
+ * `\\`) hid the whole run even though no `\\host\share` stands in the URL's
+ * path or in one query value. An `&` splits query parameters the same way.
+ * A token that carries such a run is host-local whole; the caller treats the
+ * token as host-local whole (see `localPathSpanInUrl`).
  *
  * The walk is linear: each `\\` is read once from where the previous one left
  * off, and the host run is capped at the string's end.
@@ -501,11 +502,11 @@ function uncSplitAcrossQueryIndex(text: string): number {
     // no second backslash before the end names no UNC path there, and must not
     // name one here either (`ssh://a\\b?c=1` stays visible).
     if (host < text.length && host > cursor + 2) {
-      // The host run holds a `?` or a `#`, so the path/query split cut it in
-      // two. A `?` or `#` before the `\\` is fine as long as the run itself has
-      // one: main read the one string.
+      // The host run holds a `?`, `#` or `&`, so the path/query/parameter
+      // split cut it in two. One before the `\\` is fine as long as the run
+      // itself has one: main read the one string.
       const run = text.slice(cursor, host)
-      if (run.includes('?') || run.includes('#')) return cursor
+      if (run.includes('?') || run.includes('#') || run.includes('&')) return cursor
     }
     cursor = text.indexOf('\\\\', cursor + 2)
   }
@@ -578,10 +579,11 @@ interface Span {
  */
 function localPathSpanInUrl(text: string, depth = 0): Span | null {
   if (text === '') return null
-  // Main read the whole token as one string, so a UNC host run split by a `?`
-  // or a `#` was one `\\host\share` run there (`ssh://a\\b?c\\d` hides whole).
-  // The split below reads the path and each query value separately, which
-  // cannot see across the `?`; this check gives main's answer first.
+  // Main read the whole token as one string, so a UNC host run split by `?`,
+  // `#` or `&` was one `\\host\share` run there (`ssh://a\\b?c\\d` and
+  // `https://host?\\name&share\x` hide whole). The split below reads the path
+  // and each query parameter/value separately, which cannot see across those
+  // separators; this check gives main's answer first.
   const splitUnc = uncSplitAcrossQueryIndex(text)
   if (splitUnc !== -1) return { start: splitUnc, end: text.length }
   const pathEnd = urlPathEnd(text)
@@ -1363,9 +1365,9 @@ function classifyMainRouteToken(token: string): MainRouteVerdict {
 
 /**
  * Every token in `value` that main's rule hid and this head would print, as
- * the text to hide. This is the backstop both definition sites run after their
- * own rule: `redactForOutput` replaces each returned token with
- * `[LOCAL_PATH]`, and the public-error schemas refuse a string with one.
+ * the text to hide. Output, public-error and persistence boundaries all run
+ * this backstop after their own rule: `redactForOutput` replaces each returned token with
+ * `[LOCAL_PATH]`, and the schema and persistence guards refuse a string with one.
  *
  * The backstop is the invariant, by construction: whatever this head's own
  * scanner misses, the frozen copy of main's rule still finds, so a value main
@@ -1395,8 +1397,8 @@ export function mainLocalPathSpans(value: string): Span[] {
 /**
  * True when main's rule would hide something in `value` that this head prints,
  * the DECIDE-1 widenings and the `[LOCAL_PATH]` marker aside. The public-error
- * schemas refuse a value with one; `redactForOutput` uses the spans themselves
- * to hide them.
+ * schemas and persistence guards refuse a value with one; `redactForOutput`
+ * uses the spans themselves to hide them.
  *
  * `[LOCAL_PATH]` markers are skipped: the marker holds a slash-path shape
  * main's rule would flag (`[LOCAL_PATH]` carries a `/` after `[`), and

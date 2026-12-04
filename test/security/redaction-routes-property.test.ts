@@ -744,6 +744,9 @@ describe('every string main hides, this branch hides too', () => {
       'https://~x(/home/ada&x=1',
       'https://~user@host(/home/ada?q=1',
     ),
+    // Fix round 11: an ampersand inside the UNC host run, before its closing
+    // backslash — not an `&` after an already complete UNC path.
+    fc.constantFrom('a\\\\b&c\\\\d', '\\\\FILESERVER&share\\secret'),
   )
 
   /** A URL with the part in one of its positions. */
@@ -842,6 +845,10 @@ describe('every string main hides, this branch hides too', () => {
       'ssh://a\\\\b?c\\\\d',
       'https://a\\\\b?c\\\\d',
       'wss://a\\\\b?v==smb://a\\\\b?v=',
+      // Fix round 11's reviewed whole values: the shortest host run crossing
+      // `&`, and a named fileserver/share run crossing it.
+      'http://?\\\\&\\',
+      'http://?\\\\FILESERVER&share\\secret',
     ),
     urlWithPart,
   )

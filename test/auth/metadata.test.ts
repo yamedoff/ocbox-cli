@@ -84,6 +84,8 @@ describe('AuthMetadataStore', () => {
     'https://api.example.test/a?b=C:/Users/Ada',
     'https://api.example.test/view?next=/home/ada',
     'https://api.example.test/x?u=ftp://files/x',
+    'http://?\\\\&\\',
+    'http://?\\\\FILESERVER&share\\secret',
   ])('refuses to persist a URL whose query or fragment names a path: %s', async (issuer) => {
     const candidate = AuthMetadataSchema.parse({ ...metadata(), issuer })
     expect(isPersistableAuthMetadata(candidate)).toBe(false)
@@ -95,14 +97,15 @@ describe('AuthMetadataStore', () => {
     await expect(store.load()).resolves.toBeNull()
   })
 
-  it('loads such metadata only as a refusal, never as a value', async () => {
+  it.each([
+    'https://api.example.test/x?path=C:\\Users\\Ada',
+    'http://?\\\\&\\',
+    'http://?\\\\FILESERVER&share\\secret',
+  ])('loads such metadata only as a refusal, never as a value: %s', async (issuer) => {
     // A document written by an older build (or edited by hand) is refused on
     // load the same way it is refused on save.
     const path = join(await temporaryDirectory(), 'auth.json')
-    const document = {
-      ...metadata(),
-      issuer: 'https://api.example.test/x?path=C:\\Users\\Ada',
-    }
+    const document = { ...metadata(), issuer }
     await writeFile(path, `${JSON.stringify(document)}\n`, 'utf8')
     await expect(new AuthMetadataStore(path).load()).rejects.toBeInstanceOf(UnsafeAuthMetadataError)
   })

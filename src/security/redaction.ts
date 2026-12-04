@@ -7,6 +7,7 @@ import {
   isSchemeCharacter,
   isServerRouteToken,
   isWhitespaceCode,
+  mainHidesPrintedPath,
   replaceHostPathTokens,
 } from './route-path.js'
 
@@ -271,8 +272,10 @@ export function findSensitiveMaterial(
     // A string past the field cap is refused as host-local, the same refusal
     // the public-error schema makes. The path scan is skipped for it — the cap
     // exists to bound that scan — but `redactForOutput` still scans it. A
-    // finding is a refusal, and nothing that long can be published.
-    if (!isClassifiableLength(value) || hasHostLocalPath(value)) {
+    // finding is a refusal, and nothing that long can be published. Main's
+    // backstop applies here too: persistence accepts nothing output or the
+    // public-error boundary would refuse.
+    if (!isClassifiableLength(value) || hasHostLocalPath(value) || mainHidesPrintedPath(value)) {
       findings.push({ kind: 'local-path', path })
     }
     return findings

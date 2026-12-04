@@ -10,6 +10,7 @@ import {
   isServerRoutePath,
   isServerRouteToken,
   mainHidesPrintedPath,
+  mainLocalPathSpans,
 } from '../../src/security/route-path.js'
 
 const REQUEST_ID = '11111111-1111-4111-8111-111111111111'
@@ -1040,4 +1041,25 @@ describe('fix round 10: the backstop re-runs main’s rule over the output', () 
     expect(mainHidesPrintedPath('[LOCAL_PATH]')).toBe(false)
     expect(mainHidesPrintedPath('an ordinary sentence.')).toBe(false)
   })
+})
+
+/** Fix round 11: `&` splits query parameters just as `?` and `#` split a URL. */
+describe('fix round 11: a UNC host run split by an ampersand', () => {
+  const REVIEWED = [
+    { value: 'http://?\\\\&\\', span: { start: 8, end: 12 } },
+    { value: 'http://?\\\\FILESERVER&share\\secret', span: { start: 8, end: 33 } },
+  ] as const
+
+  it.each(REVIEWED)(
+    'refuses and hides the reviewed value at every boundary: %s',
+    ({ value, span }) => {
+      expect(mainLocalPathSpans(value)).toEqual([span])
+      // The scanner itself sees the run; the persistence backstop is not a
+      // substitute for fixing the root cause.
+      expect(hasHostLocalPath(value)).toBe(true)
+      expect(findSensitiveMaterial(value)).toEqual([{ kind: 'local-path', path: [] }])
+      expect(redactForOutput(value)).toBe('[LOCAL_PATH]')
+      expect(RedactedDetailsSchema.safeParse({ nextStep: value }).success).toBe(false)
+    },
+  )
 })
