@@ -174,7 +174,7 @@ ocbox --version
 ```
 
 ```text
-opencloudbox/0.1.0 linux-x64 node-v24.20.0
+opencloudbox/0.1.1 linux-x64 node-v24.20.0
 ```
 
 ### 2. Sign in
@@ -494,7 +494,7 @@ GitHub Codespaces uses the committed `.devcontainer` configuration to install
 and verify this exact toolchain, enable `gh codespace ssh`, and run the frozen
 install automatically whenever a codespace is created or rebuilt.
 
-The package is named `opencloudbox` at version `0.1.0`; see
+The package is named `opencloudbox` at version `0.1.1`; see
 [Install](#install) for the release install paths and their Node.js minimum.
 Both `ocbox` and `opencloudbox` resolve to the same built entrypoint.
 
