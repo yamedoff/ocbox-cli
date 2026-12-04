@@ -1,5 +1,6 @@
 import {
   hasHostLocalPath,
+  hideMainLocalPaths,
   isAsciiLetter,
   isClassifiableLength,
   isHostLocalToken,
@@ -317,9 +318,14 @@ export function redactForOutput(value: unknown, seen: ReadonlySet<object> = new 
     // that does is replaced whole. A URL with one local query value is
     // therefore hidden whole too; hiding it all is the safe side, and "any
     // span found" and "replace the token" cannot disagree.
-    return replaceHostPathTokens(value, (token) =>
+    const rewritten = replaceHostPathTokens(value, (token) =>
       isHostLocalToken(token) && !isServerRouteToken(token) ? REDACTED_LOCAL_PATH : token,
     )
+    // The backstop: main's frozen rule over this head's own output, so a token
+    // this head's scanner missed is still hidden. A leak against main is
+    // impossible by construction apart from the DECIDE-1 route widenings; see
+    // `hideMainLocalPaths`.
+    return hideMainLocalPaths(rewritten)
   }
   if (typeof value === 'number') return Number.isFinite(value) ? value : String(value)
   if (typeof value === 'boolean') return value

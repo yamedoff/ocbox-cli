@@ -482,6 +482,37 @@ function driveOrUncIndex(path: string): number {
 }
 
 /**
+ * The index at which a Windows UNC path starts when its host run is split by a
+ * `?` or `#`, or -1. Main's UNC form was `\\\\[^\\]+\\[^\s"']*` over the *whole
+ * string*, so `ssh://a\\b?c\\d` (the host run `a?c` closed by the second `\\`)
+ * hid the whole run even though no `\\host\share` stands in the URL's path or
+ * in one query value. A token that carries such a run is host-local whole; the
+ * caller treats the token as host-local whole (see `localPathSpanInUrl`).
+ *
+ * The walk is linear: each `\\` is read once from where the previous one left
+ * off, and the host run is capped at the string's end.
+ */
+function uncSplitAcrossQueryIndex(text: string): number {
+  let cursor = text.indexOf('\\\\')
+  while (cursor !== -1) {
+    let host = cursor + 2
+    while (host < text.length && text.charCodeAt(host) !== 0x5c) host += 1
+    // Main's form needs the closing backslash (`\\\\[^\\]+\\`): a `\\` run with
+    // no second backslash before the end names no UNC path there, and must not
+    // name one here either (`ssh://a\\b?c=1` stays visible).
+    if (host < text.length && host > cursor + 2) {
+      // The host run holds a `?` or a `#`, so the path/query split cut it in
+      // two. A `?` or `#` before the `\\` is fine as long as the run itself has
+      // one: main read the one string.
+      const run = text.slice(cursor, host)
+      if (run.includes('?') || run.includes('#')) return cursor
+    }
+    cursor = text.indexOf('\\\\', cursor + 2)
+  }
+  return -1
+}
+
+/**
  * The end of the URL's path: the first `?` (query) or `#` (fragment), if any,
  * or the whole string. What follows is the query or fragment, which is read
  * separately (see `localPathSpanInValues`).
@@ -547,12 +578,34 @@ interface Span {
  */
 function localPathSpanInUrl(text: string, depth = 0): Span | null {
   if (text === '') return null
+  // Main read the whole token as one string, so a UNC host run split by a `?`
+  // or a `#` was one `\\host\share` run there (`ssh://a\\b?c\\d` hides whole).
+  // The split below reads the path and each query value separately, which
+  // cannot see across the `?`; this check gives main's answer first.
+  const splitUnc = uncSplitAcrossQueryIndex(text)
+  if (splitUnc !== -1) return { start: splitUnc, end: text.length }
   const pathEnd = urlPathEnd(text)
   if (pathEnd !== 0) {
     const path = text.slice(0, pathEnd)
     let pathSpan: Span | null = null
     if (path.startsWith('/') || path.startsWith('~')) {
-      if (isLocalPathForm(path)) pathSpan = { start: 0, end: pathEnd }
+      if (isLocalPathForm(path)) {
+        pathSpan = { start: 0, end: pathEnd }
+      } else {
+        // A path that starts with `/` or `~` and is not a local path form as a
+        // whole may still hold one where main's own rule read it in the whole
+        // token: a drive or UNC path (`https://~x!\\srv\share`, main's UNC
+        // form), or a rooted path behind a separator (`https://~x(/home/ada`,
+        // `https://///x=/home/ada`, main's `(?:^|[\s"'`(=])\/(?!/)`
+        // alternative). Main read these, so this rule reads them too.
+        const embedded = driveOrUncIndex(path)
+        if (embedded !== -1) {
+          pathSpan = { start: embedded, end: pathEnd }
+        } else {
+          const afterSeparator = rootedPathAfterSeparatorIndex(path)
+          if (afterSeparator !== -1) pathSpan = { start: afterSeparator, end: pathEnd }
+        }
+      }
     } else {
       const drive = driveOrUncIndex(path)
       if (drive !== -1) {
@@ -1177,6 +1230,33 @@ const ROUTE_TEMPLATE_SEGMENTS: readonly (readonly string[])[] = ROUTE_TEMPLATES.
   template.split('/'),
 )
 
+/**
+ * The two segment prefixes every route template starts with: `/app/` and
+ * `/v1/`. A candidate path is read by a template scan only when it starts with
+ * one of them, which keeps the backstop from running the full template list
+ * over every slash token in a long body (`/home/ada`, `/tmp/x`, …). The list is
+ * asserted against `ROUTE_TEMPLATES` at module load, so a template with a new
+ * first segment cannot silently skip the gate.
+ */
+const ROUTE_TEMPLATE_PREFIXES: readonly string[] = ['/app/', '/v1/']
+
+/**
+ * The gate above is sound only while every template starts with a listed
+ * prefix. A template added with a new first segment (`/v2/…`) without a prefix
+ * here would make the backstop skip it, so the module refuses to load instead.
+ */
+if (!ROUTE_TEMPLATES.every((template) => hasRoutePrefix(template))) {
+  throw new Error('a route template starts with a segment ROUTE_TEMPLATE_PREFIXES does not list')
+}
+
+/** True when a path or token body starts with a prefix a route template has. */
+function hasRoutePrefix(path: string): boolean {
+  for (const prefix of ROUTE_TEMPLATE_PREFIXES) {
+    if (path.startsWith(prefix)) return true
+  }
+  return false
+}
+
 function matchesTemplate(actual: readonly string[], expected: readonly string[]): boolean {
   // One optional trailing slash names the same route (`/app/billing/`,
   // `/v1/sizes/`); two or more stay host-local so `/v1/sizes//` is not a page.
@@ -1223,4 +1303,154 @@ export function hasHostLocalPath(value: string): boolean {
   return findHostPathMatches(value).some(
     (match) => !isServerRouteToken(match.token) && isHostLocalToken(match.token),
   )
+}
+
+/**
+ * main's `HOST_PATH_TOKEN`, frozen character for character from
+ * `src/security/route-path.ts` on `origin/main`. The backstop re-runs it over
+ * this head's own output, which is what makes a leak against main impossible
+ * by construction: every token main's rule found, the backstop finds too.
+ */
+/* HOST_PATH_TOKEN backstop: copied from origin/main (see mainLocalPathSpans). */
+const MAIN_HOST_PATH_TOKEN =
+  /(?:[A-Za-z]:\\[^\s"']*|[A-Za-z]:\/(?!\/)[^\s"']*|\\\\[^\\]+\\[^\s"']*|(?:^|[\s"'`(=])\/(?!\/)(?:[^\s"']+|$))/g
+
+/**
+ * main's `LOCAL_PATH_BASE`, frozen from the same file: a drive path anywhere, a
+ * UNC path, or a rooted POSIX path after one of main's separators. The backstop
+ * tests each token main's rule found against this and hides the token whole.
+ */
+/* LOCAL_PATH_BASE backstop: copied from origin/main (see mainLocalPathSpans). */
+const MAIN_LOCAL_PATH_BASE = /(?:[A-Za-z]:[\\/]|\\\\[^\\]+\\|(?:^|[\s"'`(=])\/(?!\/)(?:\S|$))/
+
+/** The outcome of reading one token main's rule flagged. */
+type MainRouteVerdict = 'route' | 'widening' | 'hide'
+
+/**
+ * How main's rule read a token it flagged: as a server route (`'route'`, so
+ * main kept it), as a DECIDE-1 route widening (`'widening'`, one trailing
+ * slash off a template, so this head keeps it while main hid it), or as
+ * `'hide'`.
+ *
+ * One walk answers both questions. A token that ends in `/` can only be a
+ * widening (`'route'` requires no trailing slash), and one that does not ends
+ * in `/` can only be a route; the two checks never both apply, so reading the
+ * segments once is enough and the backstop pays one template scan per token,
+ * not two. The prefix gate skips the scan for the slash tokens no template can
+ * match (`/home/ada`, `/tmp/x`).
+ */
+function classifyMainRouteToken(token: string): MainRouteVerdict {
+  const path = withoutSentenceEnd(
+    token.replace(LEADING_SEPARATOR, '').replace(TRAILING_BACKTICK, ''),
+  )
+  if (!hasRoutePrefix(path)) return 'hide'
+  const widening = path.endsWith('/')
+  const actual = (widening ? path.slice(0, -1) : path).split('/')
+  // The template must match the path with exactly one trailing slash taken off
+  // (a widening) or none (a route). The trailing-slash relaxation of
+  // `matchesTemplate` is not applied a second time, so `/v1/sizes//` is neither.
+  const matched = ROUTE_TEMPLATE_SEGMENTS.some((expected) => {
+    if (expected.length !== actual.length) return false
+    return expected.every((segment, index) => {
+      const value = actual[index] ?? ''
+      if (!PARAMETER_SEGMENT.test(segment)) return segment === value
+      return PARAMETER_SEGMENT.test(value) || IDENTIFIER_SEGMENT.test(value)
+    })
+  })
+  if (!matched) return 'hide'
+  return widening ? 'widening' : 'route'
+}
+
+/**
+ * Every token in `value` that main's rule hid and this head would print, as
+ * the text to hide. This is the backstop both definition sites run after their
+ * own rule: `redactForOutput` replaces each returned token with
+ * `[LOCAL_PATH]`, and the public-error schemas refuse a string with one.
+ *
+ * The backstop is the invariant, by construction: whatever this head's own
+ * scanner misses, the frozen copy of main's rule still finds, so a value main
+ * hid cannot be printed. The only exceptions are the DECIDE-1 route widenings
+ * (`/v1/sizes/.`, `/v1/sizes/)`, `/app/billing/)`), which are API routes and
+ * web-app pages, not places on a disk; `classifyMainRouteToken` is the one place
+ * that exemption lives.
+ *
+ * `[LOCAL_PATH]` markers are skipped: the marker holds a slash-path shape
+ * main's rule would flag, and re-matching it would hide text that already says
+ * "hidden". The walk copies one pass over the string, so the backstop's cost is
+ * linear in the string just as the scanner's is.
+ */
+export function mainLocalPathSpans(value: string): Span[] {
+  const spans: Span[] = []
+  for (const match of value.matchAll(MAIN_HOST_PATH_TOKEN)) {
+    const token = match[0]
+    if (!MAIN_LOCAL_PATH_BASE.test(token)) continue
+    // A route main kept and a widening this head keeps are both exempt; only a
+    // token main flagged for hiding passes.
+    if (classifyMainRouteToken(token) !== 'hide') continue
+    spans.push({ start: match.index, end: match.index + token.length })
+  }
+  return spans
+}
+
+/**
+ * True when main's rule would hide something in `value` that this head prints,
+ * the DECIDE-1 widenings and the `[LOCAL_PATH]` marker aside. The public-error
+ * schemas refuse a value with one; `redactForOutput` uses the spans themselves
+ * to hide them.
+ *
+ * `[LOCAL_PATH]` markers are skipped: the marker holds a slash-path shape
+ * main's rule would flag (`[LOCAL_PATH]` carries a `/` after `[`), and
+ * re-matching it would hide text that already says "hidden". Neither definition
+ * site ever needs to hide a marker again, so the check is part of the rule.
+ */
+export function mainHidesPrintedPath(value: string): boolean {
+  return mainLocalPathSpansWithoutMarkers(value).length > 0
+}
+
+/** The marker the backstop must never re-hide; see `mainHidesPrintedPath`. */
+const REDACTED_LOCAL_PATH_MARKER = '[LOCAL_PATH]'
+
+/**
+ * The backstop spans with any span that covers a `[LOCAL_PATH]` marker dropped
+ * (and the marker's own `[` is not a separator main reads: `[` is not in
+ * `[\s"'`(=]`, so a marker only matches when the whole `[LOCAL_PATH]` follows a
+ * separator; dropping those spans keeps the marker and the text around it).
+ *
+ * The walk is linear: every marker is found once, left to right, and the span
+ * list is walked once in step with it.
+ */
+function mainLocalPathSpansWithoutMarkers(value: string): Span[] {
+  const spans = mainLocalPathSpans(value)
+  if (spans.length === 0 || !value.includes(REDACTED_LOCAL_PATH_MARKER)) return spans
+  const kept: Span[] = []
+  let cursor = value.indexOf(REDACTED_LOCAL_PATH_MARKER)
+  for (const span of spans) {
+    while (cursor !== -1 && cursor + REDACTED_LOCAL_PATH_MARKER.length <= span.start) {
+      cursor = value.indexOf(REDACTED_LOCAL_PATH_MARKER, cursor + 1)
+    }
+    const overlaps =
+      cursor !== -1 && cursor < span.end && cursor + REDACTED_LOCAL_PATH_MARKER.length > span.start
+    if (!overlaps) kept.push(span)
+  }
+  return kept
+}
+
+/**
+ * Replaces every span main's rule would hide in `value` with `[LOCAL_PATH]`,
+ * leaving `[LOCAL_PATH]` markers already in the text alone. `redactForOutput`
+ * runs it after this head's own rewrite, so a span the head's scanner missed is
+ * still hidden and a value main hid can never print. The pieces are collected
+ * and joined once, so the rewrite is linear in the string.
+ */
+export function hideMainLocalPaths(value: string): string {
+  const spans = mainLocalPathSpansWithoutMarkers(value)
+  if (spans.length === 0) return value
+  const pieces: string[] = []
+  let cursor = 0
+  for (const span of spans) {
+    pieces.push(value.slice(cursor, span.start), REDACTED_LOCAL_PATH_MARKER)
+    cursor = span.end
+  }
+  pieces.push(value.slice(cursor))
+  return pieces.join('')
 }

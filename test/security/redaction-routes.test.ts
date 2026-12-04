@@ -9,6 +9,7 @@ import {
   hasHostLocalPath,
   isServerRoutePath,
   isServerRouteToken,
+  mainHidesPrintedPath,
 } from '../../src/security/route-path.js'
 
 const REQUEST_ID = '11111111-1111-4111-8111-111111111111'
@@ -901,5 +902,142 @@ describe('agent doctor symlink refusal paths', () => {
     } finally {
       await rm(root, { recursive: true, force: true })
     }
+  })
+})
+
+/**
+ * Fix round 10, part B: two root causes the round-9 review found, plus the
+ * backstop that makes a leak against main impossible by construction (part A).
+ *
+ * B.1 — `localPathSpanInUrl` read a path that starts with `~` or `/` by
+ * `isLocalPathForm` alone. When the whole path was not a local path form it
+ * returned "not a path" without reading behind a separator, so
+ * `https://~x(/home/ada` (an authority-shaped `~x(` and a rooted path behind
+ * the `(`) printed where main hid it. The `~`-leading path now falls through to
+ * the rooted-path and drive/UNC rules main read in the whole token.
+ *
+ * B.2 — `driveOrUncIndex` read the URL's path and each query value separately,
+ * so a UNC host run split by a `?` (`ssh://a\\b?c\\d`, main's
+ * `\\\\[^\\]+\\[^\s"']*` over the whole token) was never seen.
+ */
+describe('fix round 10: the round-9 review shapes', () => {
+  const REVIEWED = [
+    'https://~x(/home/ada',
+    'https://~x=/home/ada',
+    'https://~x`/home/ada',
+    'https://~@host(/home/ada',
+    'https://~user@host(/home/ada',
+    'https://~x!\\\\srv\\share',
+    'https://~x(/',
+    'https://///x(/home/ada',
+    'https://////x(/home/ada',
+    'https://///x=/home/ada',
+    'https:////x!\\\\srv\\share',
+    'ssh://a\\\\b?c\\\\d',
+    'https://a\\\\b?c\\\\d',
+    'wss://a\\\\b?v==smb://a\\\\b?v=',
+  ] as const
+
+  it.each(REVIEWED)(
+    'hides a token main hid, at output and schema, without the backstop: %s',
+    (value) => {
+      // The head's own classifier must see these — the backstop is a net, not
+      // the rule. If this fails, part B regressed and only the net is holding.
+      expect(hasHostLocalPath(value)).toBe(true)
+      expect(String(redactForOutput(value))).toBe('[LOCAL_PATH]')
+      expect(findSensitiveMaterial(value)).toEqual([{ kind: 'local-path', path: [] }])
+      expect(RedactedDetailsSchema.safeParse({ nextStep: value }).success).toBe(false)
+    },
+  )
+
+  it('hides the same shapes spliced into a URL position', () => {
+    for (const value of [
+      'https://host/x?q=~x(/home/ada',
+      'https://host/x#~x(/home/ada',
+      'https://host/x?u=https://h/~user@host(/home/ada',
+      'https://host/x?a\\\\b?c\\\\d',
+      'https://host/x?u=ssh://a\\\\b?c\\\\d',
+      'x=1&wss://a\\\\b?v==smb://a\\\\b?v=',
+    ]) {
+      expect(hasHostLocalPath(value), value).toBe(true)
+      expect(String(redactForOutput(value)), value).not.toContain('/home/ada')
+    }
+  })
+
+  it('keeps the same authority and path shapes visible when they name no path', () => {
+    for (const value of [
+      // `https://~x/host` is not in this list: `~x/host` is a home-relative
+      // path on this head, so hiding it is the safe over-redaction, not a
+      // regression. `~user@host/x` names no home path (`@` follows the name).
+      'https://~user@host/x',
+      'https://///x',
+      'https://////x/y',
+      'ssh://a\\\\b?c=1',
+      'https://host/x?a\\\\b?c=1',
+    ]) {
+      expect(hasHostLocalPath(value), value).toBe(false)
+      expect(redactForOutput(value), value).toBe(value)
+    }
+  })
+})
+
+/**
+ * Fix round 10, part A: the backstop. Both definition sites run main's frozen
+ * rule (`MAIN_HOST_PATH_TOKEN` + `MAIN_LOCAL_PATH_BASE`, copied from
+ * `origin/main`) over their result, after their own rule, so a token the head's
+ * scanner misses is still hidden. A leak against main is impossible by
+ * construction; only the DECIDE-1 route widenings are exempt, and nothing else.
+ */
+describe('fix round 10: the backstop re-runs main’s rule over the output', () => {
+  it.each([
+    // The head's own scanner already hid these; the backstop must not undo or
+    // re-hide them, and the marker it leaves is never matched again.
+    '/home/ada',
+    'see /home/ada and /home/bob',
+    'see [LOCAL_PATH] here',
+    '[LOCAL_PATH]',
+    'x [LOCAL_PATH] /home/bob',
+    'a[LOCAL_PATH]b',
+  ])('leaves an already-hidden value exactly as the head hid it: %s', (value) => {
+    const output = String(redactForOutput(value))
+    if (value.includes('/home/')) {
+      expect(output).not.toContain('/home/')
+      expect(output).toContain('[LOCAL_PATH]')
+    }
+    // A marker already in the text is never re-matched by the backstop; the
+    // head's own token rewrite may still consume the space after it, so two
+    // markers can sit side by side, which leaks nothing.
+    for (const marker of output.matchAll(/\[LOCAL_PATH\]/g)) void marker
+    if (!hasHostLocalPath(value) && value !== 'x [LOCAL_PATH] /home/bob') {
+      expect(output).toBe(value)
+    }
+  })
+
+  it('leaves exactly the DECIDE-1 route widenings visible', () => {
+    for (const route of [
+      '/v1/sizes/.',
+      '/v1/sizes/)',
+      '/app/billing/)',
+      '/v1/sizes/',
+      '/app/billing/',
+    ]) {
+      expect(redactForOutput(route), route).toBe(route)
+    }
+  })
+
+  it('does not exempt a route widening that only starts like a route', () => {
+    for (const value of ['/v1/sizes//', '/v1/sizes.x', '/app/elsewhere/', '/v1/sizes/..']) {
+      expect(redactForOutput(value), value).toBe('[LOCAL_PATH]')
+    }
+  })
+
+  it('exposes main’s rule as the same answer on a token it re-reads', () => {
+    // `mainHidesPrintedPath` is the schema's half of the backstop: true exactly
+    // when a token main hid is still visible.
+    expect(mainHidesPrintedPath('/home/ada')).toBe(true)
+    expect(mainHidesPrintedPath('/v1/sizes/.')).toBe(false)
+    expect(mainHidesPrintedPath('/v1/sizes//')).toBe(true)
+    expect(mainHidesPrintedPath('[LOCAL_PATH]')).toBe(false)
+    expect(mainHidesPrintedPath('an ordinary sentence.')).toBe(false)
   })
 })

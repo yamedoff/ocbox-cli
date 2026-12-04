@@ -5,6 +5,7 @@ import { RedactedDetailsSchema } from '../../src/errors/index.js'
 import { findSensitiveMaterial, REDACTED_VALUE, redactForOutput } from '../../src/security/index.js'
 import {
   hasHostLocalPath,
+  hideMainLocalPaths,
   isHostLocalToken,
   isServerRoutePath,
 } from '../../src/security/route-path.js'
@@ -359,6 +360,35 @@ describe('every string main hides, this branch hides too', () => {
   }
 
   /**
+   * `mainHidesLocalPath`, but a token that lies inside a `[LOCAL_PATH]` marker
+   * is skipped, exactly as the branch's own backstop skips it: the marker holds
+   * a shape main's rule would flag, and hiding text that already says "hidden"
+   * is not a leak. This is the *output* assertion's rule for that one reason.
+   * The input assertion above keeps the unskipped rule.
+   */
+  function mainHidesPrintedLocalPath(value: string): boolean {
+    const marker = '[LOCAL_PATH]'
+    const markers: number[] = []
+    for (let at = value.indexOf(marker); at !== -1; at = value.indexOf(marker, at + 1)) {
+      markers.push(at)
+    }
+    let next = 0
+    for (const match of value.matchAll(MAIN_HOST_PATH_TOKEN)) {
+      const token = match[0]
+      if (!MAIN_LOCAL_PATH_BASE.test(token)) continue
+      if (isServerRouteTokenForMain(token)) continue
+      if (isDocumentedRouteWidening(token)) continue
+      const start = match.index
+      const end = start + token.length
+      while (next < markers.length && (markers[next] as number) + marker.length <= start) next += 1
+      const at = markers[next]
+      if (at !== undefined && at < end && at + marker.length > start) continue
+      return true
+    }
+    return false
+  }
+
+  /**
    * main's `withoutSentenceEnd`, frozen: the same character run and the same
    * one-period limit as the branch's (main's expressions are unchanged here),
    * re-implemented rather than imported because `isServerRoutePath` on this
@@ -409,8 +439,13 @@ describe('every string main hides, this branch hides too', () => {
   function isDocumentedRouteWidening(token: string): boolean {
     const path = stripSentenceEndForMain(token.replace(/^[\s"'`(=]+/, '').replace(/`$/, ''))
     // A path only names a route after the trailing slash comes off: one slash
-    // is the branch's `matchesTemplate` relaxation.
-    return path.endsWith('/') && isServerRoutePath(path.slice(0, -1))
+    // is the branch's `matchesTemplate` relaxation. Exactly one: the route
+    // before it must not end in `/` itself, or `/v1/sizes//` would be exempt.
+    // This is the production `isDocumentedRouteWidening` exactly.
+    if (!path.endsWith('/')) return false
+    const route = path.slice(0, -1)
+    if (route.endsWith('/')) return false
+    return isServerRoutePath(route)
   }
 
   /**
@@ -557,11 +592,30 @@ describe('every string main hides, this branch hides too', () => {
   )
 
   /** A whole URL: a hosted scheme, an authority shape, and a path. */
+  /**
+   * Fix round 10 widened both lists with the shapes the round-9 review found
+   * leaking: an authority that starts with `~` (`~x`, `~@host`, `~user@host` —
+   * `localPathSpanInUrl` returned "not a path" for the whole `~`-leading path
+   * without reading behind a separator) and a path that starts with three or
+   * four slashes (`///x`, `////x` — the POSIX-UNC spelling only reads two).
+   */
+  const AUTHORITIES = [
+    '',
+    'host',
+    'host:8080',
+    'user@host',
+    'api.example.test',
+    '~x',
+    '~',
+    '~@host',
+    '~user@host',
+  ] as const
+  const URL_PATHS = ['/x', '/v1/sizes', '/a/b', '', '/app/billing', '///x', '////x'] as const
   const hostedUrl = fc
     .tuple(
       fc.constantFrom(...HOSTED),
-      fc.constantFrom('', 'host', 'host:8080', 'user@host', 'api.example.test'),
-      fc.constantFrom('/x', '/v1/sizes', '/a/b', '', '/app/billing'),
+      fc.constantFrom(...AUTHORITIES),
+      fc.constantFrom(...URL_PATHS),
     )
     .map(([scheme, authority, path]) => `${scheme}://${authority}${path}`)
 
@@ -663,6 +717,33 @@ describe('every string main hides, this branch hides too', () => {
       'https://host/x#p=C:\\\\Users',
       'https://host/x?q=1&C:\\\\Users',
     ),
+    // Fix round 10's generator shapes. A UNC host run split by `?` (main read
+    // the whole token as one string, so `a\\b?c\\d` was one `\\host\share`
+    // run there), the `~`-leading authority and the three- or four-slash path
+    // in a part position, and the same shapes with a separator inside them.
+    fc.constantFrom(
+      'a\\\\b?c\\\\d',
+      'ssh://a\\\\b?c\\\\d',
+      'https://a\\\\b?c\\\\d',
+      'wss://a\\\\b?v==smb://a\\\\b?v=',
+      'https://~x(/home/ada',
+      'https://~x=/home/ada',
+      'https://~x`/home/ada',
+      'https://~@host(/home/ada',
+      'https://~user@host(/home/ada',
+      'https://~x!\\\\srv\\share',
+      'https://~x(/',
+      'https://///x(/home/ada',
+      'https://////x(/home/ada',
+      'https://///x=/home/ada',
+      'https:////x!\\\\srv\\share',
+      'a\\\\b?c\\\\d&x=1',
+      'a\\\\b?c\\\\d#top',
+      'x=1&a\\\\b?c\\\\d',
+      'a\\\\b#c\\\\d',
+      'https://~x(/home/ada&x=1',
+      'https://~user@host(/home/ada?q=1',
+    ),
   )
 
   /** A URL with the part in one of its positions. */
@@ -745,6 +826,22 @@ describe('every string main hides, this branch hides too', () => {
       'https://host/a?q=(/home/ada',
       'https://host/a#`/home/ada',
       'https://host/a(/home/ada',
+      // Fix round 10's shapes, verbatim: the reviewer's 14 inputs. Every one
+      // was hidden by main and printed by round 9.
+      'https://~x(/home/ada',
+      'https://~x=/home/ada',
+      'https://~x`/home/ada',
+      'https://~@host(/home/ada',
+      'https://~user@host(/home/ada',
+      'https://~x!\\\\srv\\share',
+      'https://~x(/',
+      'https://///x(/home/ada',
+      'https://////x(/home/ada',
+      'https://///x=/home/ada',
+      'https:////x!\\\\srv\\share',
+      'ssh://a\\\\b?c\\\\d',
+      'https://a\\\\b?c\\\\d',
+      'wss://a\\\\b?v==smb://a\\\\b?v=',
     ),
     urlWithPart,
   )
@@ -794,9 +891,7 @@ describe('every string main hides, this branch hides too', () => {
     fc.assert(
       fc.property(value, (text) => {
         const output = String(redactForOutput(text))
-        const leaked =
-          hasHostLocalPath(output) ||
-          (mainHidesLocalPath(output) && !mainHidesOnlyDocumentedRoutes(output))
+        const leaked = hasHostLocalPath(output) || mainHidesPrintedLocalPath(output)
         if (leaked) {
           leaks += 1
           if (firstLeak === '') firstLeak = `${JSON.stringify(text)} -> ${JSON.stringify(output)}`
@@ -825,13 +920,88 @@ describe('every string main hides, this branch hides too', () => {
         // is visible text, not a hidden disk path.
         const output = String(redacted)
         expect(hasHostLocalPath(output), `output of ${JSON.stringify(text)}`).toBe(false)
-        expect(
-          mainHidesLocalPath(output) && !mainHidesOnlyDocumentedRoutes(output),
-          `output of ${JSON.stringify(text)}`,
-        ).toBe(false)
+        expect(mainHidesPrintedLocalPath(output), `output of ${JSON.stringify(text)}`).toBe(false)
       }),
       { numRuns: RUNS, seed: 0x9e3779b9 },
     )
+  })
+
+  /**
+   * Fix round 10, part C, witness 1: the backstop is stable under main's rule.
+   * Hiding every token main flags leaves a string main's rule no longer flags,
+   * so a caller that runs the backstop once is done: the `[LOCAL_PATH]` marker
+   * it writes is never re-matched, and the DECIDE-1 widening it leaves visible
+   * stays exempt. Zero leaks over the run.
+   *
+   * This is idempotence, not the leak invariant — the output property above is
+   * the invariant, and it runs the head's rule first. What this pins is that
+   * the second half (part A) cannot itself recreate a flagged token, which is
+   * the failure mode a backstop has: a marker that looks like a path.
+   *
+   * The brief's part-C witness (i) — part B reverted, part A in, the real
+   * module — measured the output property at zero leaks over 200,000 cases;
+   * see the PR body for both witness counts.
+   */
+  it(`backstops every generated string clean under main’s rule (${RUNS.toLocaleString('en-US')} cases)`, () => {
+    let leaks = 0
+    let firstLeak = ''
+    fc.assert(
+      fc.property(value, (text) => {
+        const backed = hideMainLocalPaths(text)
+        if (mainHidesPrintedLocalPath(backed)) {
+          leaks += 1
+          if (firstLeak === '') firstLeak = `${JSON.stringify(text)} -> ${JSON.stringify(backed)}`
+        }
+      }),
+      { numRuns: RUNS, seed: 0x9e3779b9 },
+    )
+    expect(leaks, `first leak: ${firstLeak}`).toBe(0)
+  })
+
+  /**
+   * Fix round 10, part C, witness 2: the generator sees the round-9 shapes. If
+   * the head printed any of the 14 reviewed strings unchanged — the state with
+   * parts A and B both off — the output property above would count it a leak
+   * under main's frozen rule. All 14 must be flagged by that rule, so the
+   * generator's new atoms are shapes the invariant can actually fail on; and
+   * the same rule must be blind to their benign neighbours, so the check is not
+   * simply "everything is hidden".
+   *
+   * The brief's part-C witness (ii) measured the count against the real module
+   * with part A disabled and part B reverted: the output property failed with
+   * 3,181 leaks over 200,000 cases, the first being `https://///x(/home/ada`.
+   */
+  it('flags every round-9 shape under main’s rule, and only those', () => {
+    const REVIEWED = [
+      'https://~x(/home/ada',
+      'https://~x=/home/ada',
+      'https://~x`/home/ada',
+      'https://~@host(/home/ada',
+      'https://~user@host(/home/ada',
+      'https://~x!\\\\srv\\share',
+      'https://~x(/',
+      'https://///x(/home/ada',
+      'https://////x(/home/ada',
+      'https://///x=/home/ada',
+      'https:////x!\\\\srv\\share',
+      'ssh://a\\\\b?c\\\\d',
+      'https://a\\\\b?c\\\\d',
+      'wss://a\\\\b?v==smb://a\\\\b?v=',
+    ] as const
+    expect(REVIEWED).toHaveLength(14)
+    for (const shape of REVIEWED) {
+      expect(mainHidesLocalPath(shape), shape).toBe(true)
+      expect(redactForOutput(shape), shape).not.toBe(shape)
+    }
+    for (const benign of [
+      'https://~user@host/x',
+      'https://///x',
+      'https://////x/y',
+      'ssh://a\\\\b?c=1',
+      'https://host/x?a\\\\b?c=1',
+    ]) {
+      expect(mainHidesLocalPath(benign), benign).toBe(false)
+    }
   })
 })
 
