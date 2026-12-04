@@ -1605,6 +1605,15 @@ describe('ocbox update command', () => {
     const backup = `${packageRoot}.ocbox-old-${process.pid}`
     await rename(packageRoot, backup)
     fakeRunningPackage.root = packageRoot
+    // A local release pins what `--check` sees, so the case never reaches
+    // GitHub. Without it the release check is a real network call, and a
+    // runner that cannot reach GitHub answers with an error envelope on
+    // stderr and nothing on stdout, which fails here for a reason that has
+    // nothing to do with the lone backup.
+    const newer = join(root, `release-command-json-lone-${++installCounter}`)
+    await mkdir(newer, { recursive: true })
+    await makeTarball('99.0.6', newer)
+    process.env['OCBOX_RELEASE_BASE'] = newer
     const savedHome = process.env['HOME']
     const savedLocalAppData = process.env['LOCALAPPDATA']
     process.env['HOME'] = join(root, `json-home-${++installCounter}`)
