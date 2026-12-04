@@ -15,7 +15,7 @@ const generated = readFileSync(join(repositoryRoot, 'src', 'api', 'generated', '
 describe('pinned OpenAPI contract', () => {
   it('matches the pinned commit and SHA-256 exactly', () => {
     const sha256 = createHash('sha256').update(artifact).digest('hex')
-    expect(provenance.sourceCommit).toBe('unavailable')
+    expect(provenance.sourceCommit).toMatch(/^[0-9a-f]{40}$/)
     expect(provenance.sha256).toBe(sha256)
     expect(provenance.bytes).toBe(artifact.length)
     expect(provenance.generated).toContain('src/api/generated/client.ts')
@@ -24,7 +24,9 @@ describe('pinned OpenAPI contract', () => {
   it('embeds the pinned provenance in the generated client', () => {
     expect(generated).toContain(`OPENAPI_SOURCE_COMMIT = "${provenance.sourceCommit}"`)
     expect(generated).toContain(`OPENAPI_CHECKSUM = "sha256:${provenance.sha256}"`)
-    for (const name of ['CliTokenPair', 'CliTokenRequest', 'StartCliAuthorizationRequest']) {
+    // The exported contract publishes the OAuth2 token operation, not the
+    // retired CLI-specific token shapes the old copy carried.
+    for (const name of ['OAuthTokenRequest', 'OAuthTokenResponse']) {
       expect(generated).toContain(`interface ${name}`)
     }
   })

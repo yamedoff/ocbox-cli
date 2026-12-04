@@ -34,8 +34,15 @@ describe('pinned hosted contract', () => {
       'createSourceManifest',
       'uploadSourceChunk',
       'verifySourceChecksum',
+      'listSnapshots',
+      'getMeta',
     ]) {
       expect(source).toContain(operation)
+    }
+    // Retired operations the hosted service no longer publishes must stay gone
+    // from the generated surface the provider calls.
+    for (const operation of ['createPreview', 'deletePreview', 'pauseSession']) {
+      expect(source).not.toContain(`async ${operation}(`)
     }
   })
 

@@ -7,10 +7,7 @@ import {
   toRequestId,
   withRefusalEnvelope,
 } from '../../api/client/errors.js'
-import type {
-  Operation as HostedOperation,
-  Session as HostedSession,
-} from '../../api/generated/client.js'
+import type { Operation as HostedOperation } from '../../api/generated/client.js'
 import { type Sandbox, SandboxSchema } from '../../domain/entities.js'
 import type {
   ExecEvent,
@@ -103,7 +100,9 @@ import {
 } from './retry.js'
 import {
   type HostedExecutionEvent,
+  type HostedSession,
   HostedExecutionSchema,
+  HostedSessionSchema,
   isTerminalExecutionState,
 } from './wire.js'
 
@@ -984,6 +983,7 @@ export class OcboxSandboxProvider implements SandboxProvider {
       this.#applySource(context, request),
   }
 
+  /** The hosted contract publishes no preview operation; every call is refused locally. */
   readonly previews: ProviderPreviews = {
     create: (context: OperationContext, request: CreatePreviewRequest): Promise<Preview> =>
       this.#unsupportedPreview(context, request),
@@ -991,7 +991,7 @@ export class OcboxSandboxProvider implements SandboxProvider {
       this.#unsupportedPreview(context, request),
   }
 
-  /** The hosted service publishes no preview route; every call is refused locally. */
+  /** The hosted contract publishes no preview operation; every call is refused locally. */
   #unsupportedPreview(
     context: OperationContext,
     _request: CreatePreviewRequest | RevokePreviewRequest,
@@ -1448,7 +1448,8 @@ export class OcboxSandboxProvider implements SandboxProvider {
     context: OperationContext,
     request: LifecycleMutationRequest,
   ): Promise<SandboxMutationResult> {
-    // The hosted service has no pause route; stopping keeps the filesystem.
+    // The hosted contract publishes no pauseSession route; stopping keeps the
+    // box's filesystem, which is what a pause meant here.
     return this.#mutate(context, request, 'stop', 'stopped')
   }
 
@@ -1511,7 +1512,11 @@ export class OcboxSandboxProvider implements SandboxProvider {
       })
     }
     const { body } = this.#assertSuccess('getSession', result, [200])
-    const session = body as HostedSession
+    // Validate the generated contract's shape at runtime before the adapter
+    // trusts it. This keeps the wire schema the single proof of the fields the
+    // provider consumes; a body that does not match fails as INVALID_STATE
+    // instead of drifting silently into the mapping.
+    const session = HostedSessionSchema.parse(body) as HostedSession
     assertOwnedSession(session, this.#hostedProjectId)
     return session
   }
