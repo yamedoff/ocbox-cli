@@ -22,7 +22,7 @@ and installs `ocbox` into `~/.ocbox`:
 curl -fsSL https://raw.githubusercontent.com/yamedoff/ocbox-cli/main/install.sh | sh
 ```
 
-The script reads `LATEST`, `SHA256SUMS`, and `ocbox-0.1.0.tgz` from
+The script reads `LATEST`, `SHA256SUMS`, and `ocbox-0.1.1.tgz` from
 `https://github.com/yamedoff/ocbox-cli/releases/latest/download`, refuses to
 install a tarball that does not match `SHA256SUMS`, and prints the
 `export PATH=...` line that adds `~/.ocbox/bin` to your shell when it is not
@@ -40,7 +40,7 @@ irm https://raw.githubusercontent.com/yamedoff/ocbox-cli/main/install.ps1 | iex
 If npm should manage the install, point it at the release tarball:
 
 ```sh
-npm install -g https://github.com/yamedoff/ocbox-cli/releases/download/v0.1.0/ocbox-0.1.0.tgz
+npm install -g https://github.com/yamedoff/ocbox-cli/releases/download/v0.1.1/ocbox-0.1.1.tgz
 ```
 
 npm does not check the release checksum, so verify the download first (next
@@ -51,15 +51,15 @@ section) when that matters to you.
 Each release publishes `SHA256SUMS` beside the tarball. Download both and check:
 
 ```sh
-curl -fsSLO https://github.com/yamedoff/ocbox-cli/releases/download/v0.1.0/ocbox-0.1.0.tgz
-curl -fsSLO https://github.com/yamedoff/ocbox-cli/releases/download/v0.1.0/SHA256SUMS
+curl -fsSLO https://github.com/yamedoff/ocbox-cli/releases/download/v0.1.1/ocbox-0.1.1.tgz
+curl -fsSLO https://github.com/yamedoff/ocbox-cli/releases/download/v0.1.1/SHA256SUMS
 sha256sum --check SHA256SUMS
 ```
 
 On macOS use `shasum -a 256 --check SHA256SUMS` instead. A matching line ends
 in `OK`, and `install.sh` performs the same check and refuses to install on a
 mismatch. To install the checked file instead of the URL, run
-`npm install -g ./ocbox-0.1.0.tgz`.
+`npm install -g ./ocbox-0.1.1.tgz`.
 
 ### Build from source
 
@@ -87,7 +87,7 @@ $env:OCBOX_RELEASE_BASE = "$PWD\dist\release"
 powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
-`pnpm run pack:release` writes `ocbox-0.1.0.tgz`, `SHA256SUMS`, and `LATEST` to
+`pnpm run pack:release` writes `ocbox-0.1.1.tgz`, `SHA256SUMS`, and `LATEST` to
 `dist/release`. The install script verifies the release checksum and places
 `ocbox` in `~/.ocbox` (`%LOCALAPPDATA%\ocbox` on Windows), adding the bin folder
 to PATH (printing the line to add on macOS and Linux when it is not already
@@ -95,7 +95,7 @@ there).
 
 ### Package state
 
-The package is `opencloudbox@0.1.0`. It is not published to npm, so there is no
+The package is `opencloudbox@0.1.1`. It is not published to npm, so there is no
 registry install path: the tarball URL above is a GitHub release asset, not an
 npm registry package. `package.json` is configured for a public release
 (`publishConfig.access` is `public`, with provenance) and carries no `private`
