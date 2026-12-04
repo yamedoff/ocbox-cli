@@ -9,3 +9,6 @@ CVE-2026-99362 exp:2026-12-23
 # linux-libc-dev 6.1.192-3 in bookworm-security is still affected by both, so no Debian 12 upgrade clears them; build-essential (a guaranteed runtime tool) -> libc6-dev -> linux-libc-dev, and the package ships only /usr/include headers (no compiled code, and neither blk-mq.c nor nf_conntrack_reasm.c is in any header). CVE-2026-139120 (blk-mq queue teardown race) and CVE-2026-139281 (nf_conntrack IPv6 offset truncation) are server-side kernel bugs the image never runs.
 CVE-2026-139120 exp:2026-12-23
 CVE-2026-139281 exp:2026-12-23
+# linux-libc-dev 6.1.192-3 in bookworm-security is still affected by both, so no Debian 12 upgrade clears them; build-essential (a guaranteed runtime tool) -> libc6-dev -> linux-libc-dev, and the package ships only /usr/include headers (no compiled code, and neither the ksmbd DACL nor TCP Fast Open accept implementation is in any header). CVE-2026-143060 and CVE-2026-143150 affect fs/smb/server and net/ipv4/inet_connection_sock.c kernel implementations, not executable code supplied by this userspace header package.
+CVE-2026-143060 exp:2026-12-23
+CVE-2026-143150 exp:2026-12-23
