@@ -1046,13 +1046,13 @@ export async function main(argv, { loginFault } = {}) {
       env.NODE_OPTIONS = `--import=${pathToFileURL(preload).href}`
     }
     await required('pack-install', async (evidence) => {
-      // Calling the package manager in an isolated home can trigger a second
-      // dependency install, including a removal that aborts without a TTY.
-      // Build the same Node entry as `pnpm run build`, using the dependencies
-      // already installed from the lockfile instead of replacing them.
+      // `pnpm exec tsup` inside the build can trigger another install, including
+      // a removal that aborts without a TTY. This harness uses dependencies the
+      // caller already installed from the lockfile: retain the status warning,
+      // but do not let the isolated home replace those dependencies.
       const build = await command('build', process.execPath, ['scripts/build.mjs'], {
         cwd: repo,
-        env,
+        env: { ...env, PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN: 'warn' },
         timeout: limits.build,
       })
       evidence.buildExitCode = build.code
