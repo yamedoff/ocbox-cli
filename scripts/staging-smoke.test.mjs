@@ -616,8 +616,14 @@ test('cleanup failure is appended to the journey error instead of hiding it', as
   }
 
   const message = failure instanceof Error ? failure.message : String(failure)
-  assert.match(message, /^ocbox auth could not run:/)
-  assert.match(message, /cleanup also failed: EPERM: cleanup blocked/)
+  // POSIX reports the missing executable as a spawn rejection. Windows can
+  // instead run its shell and return a nonzero command status; retain either
+  // native primary failure and require the secondary cleanup suffix.
+  assert.match(
+    message,
+    /^ocbox auth(?: could not run:| status --verify failed with exit code \d+:)/,
+  )
+  assert.match(message, /cleanup also failed: EPERM: cleanup blocked$/)
 })
 
 test('selfTest runs the fake CLI flow and resolves', async () => {
