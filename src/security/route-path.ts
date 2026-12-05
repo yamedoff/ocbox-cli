@@ -1101,7 +1101,7 @@ export function replaceHostPathTokens(text: string, replace: (token: string) => 
  * or with the sentence punctuation a token carries is the same route; see
  * `matchesTemplate`, `withoutSentenceEnd` and the module comment.
  */
-const ROUTE_TEMPLATES: readonly string[] = [
+export const ROUTE_TEMPLATES: readonly string[] = [
   // Web-app pages the service links to.
   '/app/billing',
   '/app/environments',
@@ -1236,20 +1236,12 @@ const ROUTE_TEMPLATE_SEGMENTS: readonly (readonly string[])[] = ROUTE_TEMPLATES.
  * The two segment prefixes every route template starts with: `/app/` and
  * `/v1/`. A candidate path is read by a template scan only when it starts with
  * one of them, which keeps the backstop from running the full template list
- * over every slash token in a long body (`/home/ada`, `/tmp/x`, …). The list is
- * asserted against `ROUTE_TEMPLATES` at module load, so a template with a new
- * first segment cannot silently skip the gate.
+ * over every slash token in a long body (`/home/ada`, `/tmp/x`, …). The route-path
+ * tests assert this list against `ROUTE_TEMPLATES`, so a template with a new first
+ * segment cannot silently skip the gate. Both lists are exported for that assertion;
+ * the module has no load-time throw.
  */
-const ROUTE_TEMPLATE_PREFIXES: readonly string[] = ['/app/', '/v1/']
-
-/**
- * The gate above is sound only while every template starts with a listed
- * prefix. A template added with a new first segment (`/v2/…`) without a prefix
- * here would make the backstop skip it, so the module refuses to load instead.
- */
-if (!ROUTE_TEMPLATES.every((template) => hasRoutePrefix(template))) {
-  throw new Error('a route template starts with a segment ROUTE_TEMPLATE_PREFIXES does not list')
-}
+export const ROUTE_TEMPLATE_PREFIXES: readonly string[] = ['/app/', '/v1/']
 
 /** True when a path or token body starts with a prefix a route template has. */
 function hasRoutePrefix(path: string): boolean {
@@ -1381,7 +1373,7 @@ function classifyMainRouteToken(token: string): MainRouteVerdict {
  * "hidden". The walk copies one pass over the string, so the backstop's cost is
  * linear in the string just as the scanner's is.
  */
-export function mainLocalPathSpans(value: string): Span[] {
+function findMainLocalPathSpans(value: string): Span[] {
   const spans: Span[] = []
   for (const match of value.matchAll(MAIN_HOST_PATH_TOKEN)) {
     const token = match[0]
@@ -1395,21 +1387,13 @@ export function mainLocalPathSpans(value: string): Span[] {
 }
 
 /**
- * True when main's rule would hide something in `value` that this head prints,
- * the DECIDE-1 widenings and the `[LOCAL_PATH]` marker aside. The public-error
- * schemas and persistence guards refuse a value with one; `redactForOutput`
- * uses the spans themselves to hide them.
- *
- * `[LOCAL_PATH]` markers are skipped: the marker holds a slash-path shape
- * main's rule would flag (`[LOCAL_PATH]` carries a `/` after `[`), and
- * re-matching it would hide text that already says "hidden". Neither definition
- * site ever needs to hide a marker again, so the check is part of the rule.
+ * The single backstop entry point: spans main's rule would hide in text this
+ * head prints, with the DECIDE-1 widenings and existing `[LOCAL_PATH]` markers
+ * set aside. Public-error and persistence guards refuse a non-empty result;
+ * `redactForOutput` replaces these spans. Sharing the marker filtering keeps
+ * both answers identical.
  */
-export function mainHidesPrintedPath(value: string): boolean {
-  return mainLocalPathSpansWithoutMarkers(value).length > 0
-}
-
-/** The marker the backstop must never re-hide; see `mainHidesPrintedPath`. */
+/** The marker the backstop must never re-hide; see `mainLocalPathSpans`. */
 const REDACTED_LOCAL_PATH_MARKER = '[LOCAL_PATH]'
 
 /**
@@ -1421,8 +1405,8 @@ const REDACTED_LOCAL_PATH_MARKER = '[LOCAL_PATH]'
  * The walk is linear: every marker is found once, left to right, and the span
  * list is walked once in step with it.
  */
-function mainLocalPathSpansWithoutMarkers(value: string): Span[] {
-  const spans = mainLocalPathSpans(value)
+export function mainLocalPathSpans(value: string): Span[] {
+  const spans = findMainLocalPathSpans(value)
   if (spans.length === 0 || !value.includes(REDACTED_LOCAL_PATH_MARKER)) return spans
   const kept: Span[] = []
   let cursor = value.indexOf(REDACTED_LOCAL_PATH_MARKER)
@@ -1445,7 +1429,7 @@ function mainLocalPathSpansWithoutMarkers(value: string): Span[] {
  * and joined once, so the rewrite is linear in the string.
  */
 export function hideMainLocalPaths(value: string): string {
-  const spans = mainLocalPathSpansWithoutMarkers(value)
+  const spans = mainLocalPathSpans(value)
   if (spans.length === 0) return value
   const pieces: string[] = []
   let cursor = 0

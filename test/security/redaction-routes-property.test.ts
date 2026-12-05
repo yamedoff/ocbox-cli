@@ -855,6 +855,37 @@ describe('every string main hides, this branch hides too', () => {
 
   const value = fc.oneof(standalone, urlWithPart, fc.constant(''), fc.constant('/'))
 
+  /**
+   * Independent cross-check: do not reuse the URL-part assembly above. Every
+   * case embeds a path-shaped atom between independently chosen prose, hosted
+   * URL and query/fragment prefixes. Many cases therefore reach main's frozen
+   * oracle, which the counter below proves rather than assuming.
+   */
+  const independentPathBiasedValue = fc
+    .tuple(
+      fc.oneof(
+        fc.constantFrom('', 'see ', 'target=', 'https://host/x?next=', 'https://host/x#'),
+        fc.string({ maxLength: 8 }),
+      ),
+      fc.constantFrom(
+        '/home/ada',
+        '/Users/Ada/.ssh/id_rsa',
+        '/v1/sizes',
+        '/v1/sizes/.',
+        '/app/elsewhere/',
+        'C:\\Users\\Ada',
+        'C://Users/Ada',
+        '\\\\server\\share\\x',
+        '//server/share/x',
+        '~/x',
+      ),
+      fc.oneof(
+        fc.constantFrom('', '.', ' then', '?x=1', '&next=/tmp/next'),
+        fc.string({ maxLength: 8 }),
+      ),
+    )
+    .map(([prefix, path, suffix]) => `${prefix}${path}${suffix}`)
+
   // biome-ignore lint/complexity/useLiteralKeys: TS4111 needs the indexed form here
   const RUNS = Number(process.env['PROPERTY_RUNS'] ?? '50000')
 
@@ -878,6 +909,23 @@ describe('every string main hides, this branch hides too', () => {
       { numRuns: RUNS, seed: 0x9e3779b9 },
     )
     expect(misses, `first missed string: ${JSON.stringify(firstMiss)}`).toBe(0)
+  })
+
+  it('cross-checks both invariants with an independent path-biased generator', () => {
+    let mainFlagged = 0
+    fc.assert(
+      fc.property(independentPathBiasedValue, (text) => {
+        if (mainHidesLocalPath(text)) mainFlagged += 1
+        expect(branchMeetsDifferential(text), JSON.stringify(text)).toBe(true)
+        const output = String(redactForOutput(text))
+        expect(hasHostLocalPath(output), `output of ${JSON.stringify(text)}`).toBe(false)
+        expect(mainHidesPrintedLocalPath(output), `output of ${JSON.stringify(text)}`).toBe(false)
+      }),
+      { numRuns: 5_000, seed: 0x51f15e },
+    )
+    // The cross-check must not be vacuous: at least a fifth of its cases reach
+    // main's path oracle, regardless of how the surrounding prose was generated.
+    expect(mainFlagged).toBeGreaterThan(1_000)
   })
 
   /**
