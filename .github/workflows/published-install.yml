@@ -1,0 +1,250 @@
+name: Published install
+
+# Acceptance gate for a release that is already public. It installs from the
+# GitHub release with the same one-line commands README.md documents, so a
+# local pack can never stand in for the published assets. CI's `install` job
+# covers the local release; this workflow only runs after publication, or by
+# hand for a named tag.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to test (must already exist, e.g. v0.1.1)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  # Never cancel a release acceptance run half way through.
+  group: published-install-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  install:
+    name: Install the published release (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    env:
+      CI: true
+    steps:
+      - name: Resolve the published tag
+        id: tag
+        # GitHub's Windows runners include Git Bash, so one shell covers all three.
+        shell: bash
+        env:
+          RELEASE_TAG_NAME: ${{ github.event.release.tag_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          RELEASE_REPOSITORY: https://github.com/yamedoff/ocbox-cli
+          # A public read never prompts; fail instead of hanging on a credential prompt.
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            tag="$INPUT_TAG"
+          else
+            tag="$RELEASE_TAG_NAME"
+          fi
+          if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::The release tag \"$tag\" must look like v1.2.3."
+            exit 1
+          fi
+          version="${tag#v}"
+          # The tag must exist on the public repository before anything is
+          # installed; a mistyped dispatch input fails here, not in npm.
+          if ! git ls-remote --exit-code --tags --refs "$RELEASE_REPOSITORY" "refs/tags/$tag" >/dev/null 2>&1; then
+            echo "::error::Tag $tag was not found in $RELEASE_REPOSITORY."
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Testing the published release $tag."
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            echo "Testing the published release $tag." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Download and verify the release tarball (macOS and Linux)
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          VERSION: ${{ steps.tag.outputs.version }}
+          RELEASE_DOWNLOAD_BASE: https://github.com/yamedoff/ocbox-cli/releases/download
+        run: |
+          # The tag-addressed URL, not the latest alias: this proves the assets
+          # of the release under test are downloadable and self-consistent.
+          asset="ocbox-${VERSION}.tgz"
+          release_url="$RELEASE_DOWNLOAD_BASE/$TAG"
+          directory="$RUNNER_TEMP/ocbox-release-$TAG"
+          mkdir -p "$directory"
+          curl -fsSL "$release_url/$asset" -o "$directory/$asset"
+          curl -fsSL "$release_url/SHA256SUMS" -o "$directory/SHA256SUMS"
+          expected=$(awk -v name="$asset" '{ file=$2; sub(/^\*/, "", file); sub(/\r$/, "", file); if (file == name) { print $1; exit } }' "$directory/SHA256SUMS")
+          if [ -z "$expected" ]; then
+            echo "::error::SHA256SUMS does not list $asset."
+            exit 1
+          fi
+          # macOS ships shasum, not sha256sum; keep install.sh's fallback order.
+          if command -v sha256sum >/dev/null 2>&1; then
+            actual=$(sha256sum "$directory/$asset" | awk '{ print $1 }')
+          elif command -v shasum >/dev/null 2>&1; then
+            actual=$(shasum -a 256 "$directory/$asset" | awk '{ print $1 }')
+          elif command -v openssl >/dev/null 2>&1; then
+            actual=$(openssl dgst -sha256 "$directory/$asset" | awk '{ print $NF }')
+          else
+            echo "::error::No SHA-256 tool was found (sha256sum, shasum, or openssl)."
+            exit 1
+          fi
+          expected=$(printf '%s' "$expected" | tr 'A-F' 'a-f')
+          actual=$(printf '%s' "$actual" | tr 'A-F' 'a-f')
+          if [ "$actual" != "$expected" ]; then
+            echo "::error::Checksum mismatch for $asset."
+            exit 1
+          fi
+          echo "$asset matches the published SHA256SUMS."
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            echo "$asset matches the published SHA256SUMS." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Download and verify the release tarball (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          VERSION: ${{ steps.tag.outputs.version }}
+          RELEASE_DOWNLOAD_BASE: https://github.com/yamedoff/ocbox-cli/releases/download
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $asset = "ocbox-$env:VERSION.tgz"
+          $releaseUrl = "$env:RELEASE_DOWNLOAD_BASE/$env:TAG"
+          $directory = Join-Path $env:RUNNER_TEMP "ocbox-release-$env:TAG"
+          New-Item -ItemType Directory -Force -Path $directory | Out-Null
+          Invoke-WebRequest -UseBasicParsing -Uri "$releaseUrl/$asset" -OutFile (Join-Path $directory $asset)
+          Invoke-WebRequest -UseBasicParsing -Uri "$releaseUrl/SHA256SUMS" -OutFile (Join-Path $directory 'SHA256SUMS')
+
+          $expected = $null
+          foreach ($line in Get-Content -LiteralPath (Join-Path $directory 'SHA256SUMS')) {
+            $parts = @($line.Trim() -split '\s+', 2)
+            if ($parts.Count -eq 2) {
+              $listed = $parts[1].TrimStart('*')
+              if ($listed -eq $asset) {
+                $expected = $parts[0].ToLowerInvariant()
+                break
+              }
+            }
+          }
+          if ([string]::IsNullOrWhiteSpace($expected)) {
+            throw "SHA256SUMS does not list $asset."
+          }
+
+          # .NET directly: Get-FileHash lives in a module that is not always loadable.
+          $stream = [System.IO.File]::OpenRead((Join-Path $directory $asset))
+          try {
+            $sha = [System.Security.Cryptography.SHA256]::Create()
+            try { $actual = ([System.BitConverter]::ToString($sha.ComputeHash($stream)) -replace '-', '').ToLowerInvariant() }
+            finally { $sha.Dispose() }
+          }
+          finally { $stream.Dispose() }
+          if ($actual -ne $expected) {
+            throw "Checksum mismatch for $asset."
+          }
+          Write-Output "$asset matches the published SHA256SUMS."
+          if (-not [string]::IsNullOrWhiteSpace($env:GITHUB_STEP_SUMMARY)) {
+            "$asset matches the published SHA256SUMS." | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+          }
+
+      - name: Install with the documented one-line script (macOS and Linux)
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          # Pin the version the user-facing script installs. It still reads the
+          # release alias the README names; if a newer release has since taken
+          # that alias the install fails instead of quietly testing a newer tag.
+          OCBOX_VERSION: ${{ steps.tag.outputs.tag }}
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/yamedoff/ocbox-cli/main/install.sh | sh
+
+      - name: Install with the documented one-line script (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          OCBOX_VERSION: ${{ steps.tag.outputs.tag }}
+        run: |
+          irm https://raw.githubusercontent.com/yamedoff/ocbox-cli/main/install.ps1 | iex
+
+      - name: Put the installed ocbox on PATH (macOS and Linux)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: echo "$HOME/.ocbox/bin" >> "$GITHUB_PATH"
+
+      - name: Put the installed ocbox on PATH (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        # Windows global installs place the command shims in the prefix itself.
+        run: |
+          "$env:LOCALAPPDATA\ocbox" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Verify the installed CLI is the published tag (macOS and Linux)
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          # oclif renders --version as "<package>/<version> <platform>-<arch> node-<version>",
+          # so compare the version token and fail if it is any other release.
+          line=$(ocbox --version)
+          reported=${line%% *}
+          reported=${reported##*/}
+          reported=${reported#v}
+          if [ "$reported" != "$VERSION" ]; then
+            echo "::error::ocbox --version reported $reported, expected $VERSION from $TAG."
+            exit 1
+          fi
+          help=$(ocbox --help)
+          case "$help" in
+            *USAGE*) ;;
+            *)
+              echo "::error::ocbox --help printed no USAGE."
+              exit 1
+              ;;
+          esac
+          echo "ocbox --version reports $reported, installed from $TAG."
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            echo "ocbox --version reports $reported, installed from $TAG." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Verify the installed CLI is the published tag (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $line = (& ocbox --version) -join ' '
+          if ($LASTEXITCODE -ne 0) {
+            throw 'ocbox --version failed.'
+          }
+          # oclif renders "<package>/<version> <platform>-<arch> node-<version>".
+          $reported = (((($line.Trim() -split '\s+')[0]) -split '/')[-1]) -replace '^v', ''
+          if ($reported -ne $env:VERSION) {
+            throw "ocbox --version reported $reported, expected $env:VERSION from $env:TAG."
+          }
+          $help = (& ocbox --help) -join "`n"
+          if ($LASTEXITCODE -ne 0) {
+            throw 'ocbox --help failed.'
+          }
+          if ($help -notmatch 'USAGE') {
+            throw 'ocbox --help printed no USAGE.'
+          }
+          Write-Output "ocbox --version reports $reported, installed from $env:TAG."
+          if (-not [string]::IsNullOrWhiteSpace($env:GITHUB_STEP_SUMMARY)) {
+            "ocbox --version reports $reported, installed from $env:TAG." | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+          }
