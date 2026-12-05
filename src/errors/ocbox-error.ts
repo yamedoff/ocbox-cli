@@ -3,7 +3,7 @@ import { type RequestId, RequestIdSchema } from '../domain/ids.js'
 import {
   hasHostLocalPath,
   isClassifiableLength,
-  mainHidesPrintedPath,
+  mainLocalPathSpans,
 } from '../security/route-path.js'
 import { OCBOX_ERROR_CODES, OCBOX_ERROR_REGISTRY, type OcboxErrorCode } from './codes.js'
 
@@ -59,7 +59,11 @@ function inspectSafeValue(
     // The value's own schema caps it at 4,096 characters; a longer string is
     // refused here rather than scanned, so a server body of any size costs no
     // more than the field the classifier was written for.
-    if (!isClassifiableLength(value) || hasHostLocalPath(value) || mainHidesPrintedPath(value)) {
+    if (
+      !isClassifiableLength(value) ||
+      hasHostLocalPath(value) ||
+      mainLocalPathSpans(value).length > 0
+    ) {
       report(path, 'Redacted details cannot contain a local filesystem path')
     }
     if (SECRET_CANARY.test(value)) {
@@ -107,7 +111,9 @@ const SafeHumanMessageSchema = z
   // with the server text it is handed.
   .refine(
     (message) =>
-      isClassifiableLength(message) && !hasHostLocalPath(message) && !mainHidesPrintedPath(message),
+      isClassifiableLength(message) &&
+      !hasHostLocalPath(message) &&
+      mainLocalPathSpans(message).length === 0,
     'Error message cannot contain a local path',
   )
   .refine(
@@ -124,7 +130,7 @@ const ProviderCodeSchema = z
     (providerCode) =>
       isClassifiableLength(providerCode) &&
       !hasHostLocalPath(providerCode) &&
-      !mainHidesPrintedPath(providerCode) &&
+      mainLocalPathSpans(providerCode).length === 0 &&
       !SECRET_CANARY.test(providerCode),
     'Provider code must contain only safe non-sensitive metadata',
   )

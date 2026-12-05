@@ -9,8 +9,9 @@ import {
   hasHostLocalPath,
   isServerRoutePath,
   isServerRouteToken,
-  mainHidesPrintedPath,
   mainLocalPathSpans,
+  ROUTE_TEMPLATE_PREFIXES,
+  ROUTE_TEMPLATES,
 } from '../../src/security/route-path.js'
 
 const REQUEST_ID = '11111111-1111-4111-8111-111111111111'
@@ -1032,14 +1033,21 @@ describe('fix round 10: the backstop re-runs main’s rule over the output', () 
     }
   })
 
-  it('exposes main’s rule as the same answer on a token it re-reads', () => {
-    // `mainHidesPrintedPath` is the schema's half of the backstop: true exactly
-    // when a token main hid is still visible.
-    expect(mainHidesPrintedPath('/home/ada')).toBe(true)
-    expect(mainHidesPrintedPath('/v1/sizes/.')).toBe(false)
-    expect(mainHidesPrintedPath('/v1/sizes//')).toBe(true)
-    expect(mainHidesPrintedPath('[LOCAL_PATH]')).toBe(false)
-    expect(mainHidesPrintedPath('an ordinary sentence.')).toBe(false)
+  it('gates every route template by a listed prefix', () => {
+    const covered = (template: string) =>
+      ROUTE_TEMPLATE_PREFIXES.some((prefix) => template.startsWith(prefix))
+    expect(ROUTE_TEMPLATES.every(covered)).toBe(true)
+    // Negative control: the assertion catches the next unregistered prefix.
+    expect(covered('/v2/projects')).toBe(false)
+  })
+
+  it('exposes main’s rule through one marker-aware backstop', () => {
+    // The schema and persistence guards refuse exactly the spans output hides.
+    expect(mainLocalPathSpans('/home/ada')).toHaveLength(1)
+    expect(mainLocalPathSpans('/v1/sizes/.')).toEqual([])
+    expect(mainLocalPathSpans('/v1/sizes//')).toHaveLength(1)
+    expect(mainLocalPathSpans('[LOCAL_PATH]')).toEqual([])
+    expect(mainLocalPathSpans('an ordinary sentence.')).toEqual([])
   })
 })
 

@@ -254,6 +254,8 @@ npm ci` for npm).
 
 ### 6. Run a command and read its output
 
+Run a program with `--` and an argument vector:
+
 ```sh
 ocbox exec --timeout-seconds 60 -- cat hello.txt
 ```
@@ -263,10 +265,28 @@ execution exe_9d6b3eb74aae3741801b93a37e4ff2 accepted
 hello from the box
 ```
 
-`--timeout-seconds 60` bounds the run at 60 seconds. The command runs in the
-box's workspace, where `sync push` put the files. Tokens after `--` are passed
-to the program unchanged. The execution ID lets you reattach after a disconnect
-with `ocbox execution get <id>`.
+`--timeout-seconds 60` bounds the run at 60 seconds. Tokens after `--` are passed
+to the program as separate arguments; they are not evaluated by a shell. After a
+disconnect, the execution ID lets you check the run with
+`ocbox execution get <id>`.
+
+Hosted commands run by default in the box's workspace folder, where `sync push`
+put the files. Ask the box to print that working directory with:
+
+```sh
+ocbox exec -- pwd
+```
+
+For a shell pipeline or redirection, invoke a shell explicitly and quote its
+whole command string:
+
+```sh
+ocbox exec -- sh -c 'printf "one\ntwo\n" | grep two > picked.txt'
+ocbox exec -- cat picked.txt
+```
+
+The second command prints `two`. `--shell COMMAND` is the explicit Bash
+alternative; it runs the command with `/bin/bash -lc`.
 
 ### 7. Read stored logs
 
@@ -294,7 +314,43 @@ The sequence cursor works like the hosted MCP `execution_events` read: each
 call returns events after the last sequence already read, so a long command can
 be tailed with `--after-sequence`.
 
-### 8. Stop the box
+### 8. Pull a change back from the box
+
+`sync pull` copies changes made in the box's workspace back to the local project:
+
+```sh
+ocbox exec -- sh -c 'printf "from the box\n" >> hello.txt'
+ocbox sync pull
+```
+
+If the same file changed locally and on the box since the last sync, pull refuses
+the conflict. Keep the local copy with `--keep-local`, or take the box copy with
+`--overwrite-local`. Local paths absent from the box are kept unless you pass
+`--delete`; deleting them also needs interactive confirmation, or `--yes` in
+noninteractive use. Accepting box deletions that conflict with local edits needs
+`--overwrite-local --delete --yes`.
+
+### 9. Save and restore a snapshot
+
+Take a snapshot, list the box's snapshots, restore one, and delete one:
+
+```sh
+ocbox snapshot save
+ocbox snapshot list
+ocbox snapshot restore <snapshot-id>
+ocbox snapshot delete <snapshot-id> --yes
+```
+
+Use an ID from `snapshot list` for restore and delete. `snapshot save` waits for
+the Operation; `--no-wait` returns after creation is accepted and prints its
+operation ID. Restore and delete also wait for their Operations. Deletion needs
+`--yes` or confirmation at its interactive prompt.
+
+Every snapshot command defaults to the selected Session. Its optional `<box>`
+argument accepts a local Session ID, a hosted `ses_` ID, or a hosted `bnd_` box
+ID.
+
+### 10. Stop the box
 
 ```sh
 ocbox stop
@@ -306,7 +362,7 @@ ocbox stop
 
 Stopping keeps the box's filesystem. Start it again with `ocbox start`.
 
-### 9. Destroy the box
+### 11. Destroy the box
 
 ```sh
 ocbox destroy --yes
@@ -318,6 +374,30 @@ ocbox destroy --yes
 
 Destroying discards the box and its filesystem. To start a fresh box, run
 `ocbox start` again.
+
+## If a Session is in error
+
+`ocbox start` does not resume a selected Session whose state is `error`. It
+refuses with the recovery choices:
+
+```text
+Session <id> is in state error; run `ocbox start --new` to create a new Session, or `ocbox destroy --yes` to remove it.
+```
+
+`ocbox start --new` creates and selects a new Session without deleting the old
+one:
+
+```sh
+ocbox start --new
+```
+
+To remove the errored Session instead, run `ocbox destroy --yes`, then
+`ocbox start` to create a fresh box:
+
+```sh
+ocbox destroy --yes
+ocbox start
+```
 
 ## Sync to a hosted sandbox
 
@@ -336,10 +416,11 @@ that tree, so files an earlier push wrote and this list leaves out are removed.
 
 Hosted push uses the selected sandbox's persisted session mapping and the
 content-addressed v2 sync API, with the v3 fast apply when the server supports
-it. The server delivers the files under `/workspace/<projectId>`; hosted
-commands run from that project directory. Push reports uploaded paths and file
-bytes, and an unchanged push sends no blobs. The retired archive and
-manifest/chunk upload route is no longer used.
+it. The server delivers the files into the selected box's workspace folder; hosted
+commands run there by default. `ocbox exec -- pwd` asks the box to print that
+working directory. Push reports uploaded paths and file bytes, and an unchanged
+push sends no blobs. The retired archive and manifest/chunk upload route is no
+longer used.
 
 Hosted sync limits are 100,000 entries, 256 MiB per file and 1 GiB total
 content; manifest pages hold 512 entries and 512 KiB. Oversized or unsafe paths

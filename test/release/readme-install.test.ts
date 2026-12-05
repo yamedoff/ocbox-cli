@@ -228,4 +228,52 @@ describe('README install path', () => {
     expect(stopIndex).toBeGreaterThan(logsIndex)
     expect(journey).toMatch(/### \d+\. Read stored logs/)
   })
+
+  it('documents workspace discovery and explicit shell commands', async () => {
+    const readme = await readRepoFile('README.md')
+    const journey = section(readme, 'Your first box')
+    const sync = section(readme, 'Sync to a hosted sandbox')
+
+    expect(journey).toContain("box's workspace folder")
+    expect(journey).toContain('ocbox exec -- pwd')
+    expect(sync).toContain('ocbox exec -- pwd')
+    expect(sync).not.toContain('/workspace/<projectId>')
+
+    expect(journey).toContain('not evaluated by a shell')
+    expect(journey).toContain("ocbox exec -- sh -c '")
+    expect(journey).toContain('ocbox exec -- cat picked.txt')
+    expect(journey).toContain('The second command prints `two`.')
+    expect(journey).toContain('`--shell COMMAND`')
+    expect(journey).toContain('/bin/bash -lc')
+  })
+
+  it('walks through pull and snapshots with their conflict and deletion controls', async () => {
+    const readme = await readRepoFile('README.md')
+    const journey = section(readme, 'Your first box')
+
+    expect(journey).toContain('ocbox sync pull')
+    expect(journey).toContain('--keep-local')
+    expect(journey).toContain('--overwrite-local')
+    expect(journey).toContain('--overwrite-local --delete --yes')
+
+    expect(journey).toContain('ocbox snapshot save')
+    expect(journey).toContain('ocbox snapshot list')
+    expect(journey).toContain('ocbox snapshot restore <snapshot-id>')
+    expect(journey).toContain('ocbox snapshot delete <snapshot-id> --yes')
+    expect(journey).toContain('--no-wait')
+    expect(journey).toContain('interactive prompt')
+  })
+
+  it('explains how to leave an errored Session', async () => {
+    const readme = await readRepoFile('README.md')
+    const error = section(readme, 'If a Session is in error')
+
+    expect(error).toContain('does not resume a selected Session whose state is `error`')
+    expect(error).toContain(
+      'Session <id> is in state error; run `ocbox start --new` to create a new Session, or `ocbox destroy --yes` to remove it.',
+    )
+    expect(error).toMatch(/creates and selects a new Session without deleting the old\s+one/)
+    expect(error).toContain('ocbox start --new')
+    expect(error).toContain('ocbox destroy --yes')
+  })
 })
