@@ -1192,7 +1192,18 @@ export async function main(argv, { loginFault } = {}) {
       evidence.background = true
     })
     await required('cancel', async (evidence) => {
-      const result = await structured(['cancel'], 'execution.cancelled', evidence)
+      // `exec` prints the hosted execution ID, but `cancel` reports the
+      // CLI-local one for a run it addresses by hosted ID: with no argument
+      // it resolves the sandbox's last execution and returns
+      // `localId ?? hostedId` (src/providers/ocbox/provider.ts). Cancel by the
+      // hosted ID `exec` printed, so the reported ID is the same hosted one
+      // the fake CLI echoes back, and the assertion still proves the cancel
+      // reached the run the harness started.
+      const result = await structured(
+        ['cancel', identity.executionId],
+        'execution.cancelled',
+        evidence,
+      )
       assert.equal(result?.executionId, identity.executionId, 'cancel_execution')
       assert.equal(result?.state, 'cancelled', 'cancel_state')
       evidence.ids = { ...identity }
@@ -1947,6 +1958,11 @@ export async function mockHosted({
                   truncated: false,
                   outputBytes: 0,
                   outputLimitBytes: 1024,
+                  // The public contract makes `encoding` required on a command
+                  // result (openapi/openapi.yaml, HostedCommandResultSchema);
+                  // without it every `exec` the mock serves fails wire
+                  // validation and exits 125 after its output streamed.
+                  encoding: { stdout: 'utf-8', stderr: 'utf-8' },
                 },
           )
       }
