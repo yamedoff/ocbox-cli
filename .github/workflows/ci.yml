@@ -72,6 +72,8 @@ jobs:
         run: pnpm run build
       - name: Smoke-test CLI shell
         run: pnpm run cli:smoke
+      - name: Test the installed acceptance journey
+        run: pnpm run accept:installed
       - name: Test the staging smoke script
         run: node --test scripts/staging-smoke.test.mjs
       - name: Self-test the staging smoke script

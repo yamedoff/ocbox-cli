@@ -16,7 +16,7 @@ import nodeAssert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -1187,7 +1187,10 @@ export async function main(argv, { loginFault } = {}) {
         await delay(50)
       }
       assert(record?.lastExecutionId, 'execution_ready')
-      identity.executionId = safeId(record.lastExecutionId)
+      // `exec` persists the CLI execution ID alongside the hosted one. `cancel`
+      // accepts/reports that CLI ID and maps it back to the hosted ID remotely.
+      assert(record.lastLocalExecutionId, 'execution_mapping')
+      identity.executionId = safeId(record.lastLocalExecutionId)
       evidence.ids = { ...identity }
       evidence.background = true
     })
@@ -1944,6 +1947,7 @@ export async function mockHosted({
                   exitCode: 0,
                   stdout: record.stdout,
                   stderr: '',
+                  encoding: { stdout: 'utf-8', stderr: 'utf-8' },
                   truncated: false,
                   outputBytes: 0,
                   outputLimitBytes: 1024,
