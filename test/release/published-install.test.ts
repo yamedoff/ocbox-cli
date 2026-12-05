@@ -159,28 +159,40 @@ async function makePublishedFixture(options: {
   return { downloadBase: `file://${join(root, 'releases', 'download')}` }
 }
 
-/** An `ocbox` shim on a private PATH, so the workflow's check runs unmodified. */
+/** An installed `ocbox` shim and its `opencloudbox` alias on a private PATH. */
 async function makeInstalledCli(options: {
   version: string
+  /** The version the `opencloudbox` alias reports; defaults to `version`. */
+  aliasVersion?: string
+  /** `false` leaves the alias out, as a tarball without that bin entry would. */
+  aliasPresent?: boolean
   helpExitsZero?: boolean
   helpHasUsage?: boolean
 }): Promise<{ binDirectory: string }> {
   const binDirectory = await makeTempDir('ocbox-published-bin-')
-  const script = [
-    '#!/bin/sh',
-    'if [ "$1" = "--version" ]; then',
-    `  echo "opencloudbox/${options.version} linux-x64 node-v24.20.0"`,
-    '  exit 0',
-    'fi',
-    'if [ "$1" = "--help" ]; then',
-    ...(options.helpHasUsage === false ? [] : ["  echo 'USAGE'"]),
-    ...(options.helpExitsZero === false ? ['  exit 1'] : ['  exit 0']),
-    'fi',
-    'exit 1',
-    '',
-  ].join('\n')
-  await writeFile(join(binDirectory, 'ocbox'), script)
+  const shim = (version: string) =>
+    [
+      '#!/bin/sh',
+      'if [ "$1" = "--version" ]; then',
+      `  echo "opencloudbox/${version} linux-x64 node-v24.20.0"`,
+      '  exit 0',
+      'fi',
+      'if [ "$1" = "--help" ]; then',
+      ...(options.helpHasUsage === false ? [] : ["  echo 'USAGE'"]),
+      ...(options.helpExitsZero === false ? ['  exit 1'] : ['  exit 0']),
+      'fi',
+      'exit 1',
+      '',
+    ].join('\n')
+  await writeFile(join(binDirectory, 'ocbox'), shim(options.version))
   await chmod(join(binDirectory, 'ocbox'), 0o755)
+  if (options.aliasPresent !== false) {
+    await writeFile(
+      join(binDirectory, 'opencloudbox'),
+      shim(options.aliasVersion ?? options.version),
+    )
+    await chmod(join(binDirectory, 'opencloudbox'), 0o755)
+  }
   return { binDirectory }
 }
 
@@ -332,6 +344,27 @@ describe('published install workflow: triggers and exact tag', () => {
       expect(text).toMatch(/reported/)
       expect(text).toContain('USAGE')
     }
+  })
+
+  it('checks the documented opencloudbox alias reports the selected tag too', () => {
+    // README.md ("also available as an alias") and package.json's bin map both
+    // promise the alias, so both steps must run it and compare its version.
+    for (const step of [
+      'Verify the installed CLI is the published tag (macOS and Linux)',
+      'Verify the installed CLI is the published tag (Windows)',
+    ]) {
+      const text = stepText(workflow, step)
+      expect(text).toContain('opencloudbox --version')
+      expect(text).toMatch(/opencloudbox --version reported/)
+      expect(text).toContain('alias')
+      // The exact-tag comparison for ocbox must remain in the same step.
+      expect(text).toContain('ocbox --version')
+    }
+    // The Windows step runs under pwsh and is source-checked here; only the
+    // bash step is executed locally.
+    expect(stepText(workflow, 'Verify the installed CLI is the published tag (Windows)')).toContain(
+      'shell: pwsh',
+    )
   })
 })
 
@@ -527,6 +560,29 @@ describe('published install workflow: executable installed-version check', () =>
 
     expect(result.status, result.output).toBe(0)
     expect(result.output).toContain('installed from v1.2.3')
+    expect(result.output).toContain('opencloudbox --version reports 1.2.3')
+  })
+
+  it.skipIf(skipOnWindows)(
+    'refuses a released tarball without the opencloudbox alias',
+    async () => {
+      // The alias is documented; a release that installs only `ocbox` would make
+      // README's alias promise false, so the gate must fail rather than pass it.
+      const { binDirectory } = await makeInstalledCli({ version: '1.2.3', aliasPresent: false })
+      const result = await runVerify(binDirectory)
+
+      expect(result.status, result.output).not.toBe(0)
+      expect(result.output).toContain('opencloudbox --version failed')
+    },
+  )
+
+  it.skipIf(skipOnWindows)('refuses an opencloudbox alias reporting another version', async () => {
+    const { binDirectory } = await makeInstalledCli({ version: '1.2.3', aliasVersion: '9.9.9' })
+    const result = await runVerify(binDirectory)
+
+    expect(result.status, result.output).not.toBe(0)
+    expect(result.output).toContain('opencloudbox --version reported 9.9.9')
+    expect(result.output).toContain('expected 1.2.3 from v1.2.3')
   })
 
   it.skipIf(skipOnWindows)('refuses a CLI reporting another version', async () => {
