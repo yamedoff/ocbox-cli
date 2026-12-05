@@ -89,6 +89,11 @@ function commandOutput(result: {
   return `${result.stdout ?? ''}${result.stderr ?? ''}`
 }
 
+// The step branches on GITHUB_EVENT_NAME, which the runner sets and CI sets to
+// workflow_dispatch when a run is dispatched by hand. Pin the event this step is
+// written for so the tests stay hermetic whatever event started the suite.
+const workflowRunEvent = { GITHUB_EVENT_NAME: 'workflow_run' }
+
 /** package.json 1.2.3 plus the three assets scripts/pack-release.mjs writes. */
 async function makeReleaseFixture(): Promise<string> {
   const version = '1.2.3'
@@ -188,7 +193,13 @@ describe('release workflow: tag matches package.json', () => {
         ['-e', '-c', runBlock(workflow, 'Resolve the release tag')],
         {
           cwd: root,
-          env: { ...process.env, HEAD_SHA: sha, HEAD_BRANCH: '', GITHUB_OUTPUT: output },
+          env: {
+            ...process.env,
+            ...workflowRunEvent,
+            HEAD_SHA: sha,
+            HEAD_BRANCH: '',
+            GITHUB_OUTPUT: output,
+          },
           encoding: 'utf8',
         },
       )
@@ -210,7 +221,13 @@ describe('release workflow: tag matches package.json', () => {
         ['-e', '-c', runBlock(workflow, 'Resolve the release tag')],
         {
           cwd: root,
-          env: { ...process.env, HEAD_SHA: sha, HEAD_BRANCH: 'main', GITHUB_OUTPUT: output },
+          env: {
+            ...process.env,
+            ...workflowRunEvent,
+            HEAD_SHA: sha,
+            HEAD_BRANCH: 'main',
+            GITHUB_OUTPUT: output,
+          },
           encoding: 'utf8',
         },
       )
