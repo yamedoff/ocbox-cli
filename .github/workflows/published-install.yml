@@ -163,10 +163,10 @@ jobs:
         if: runner.os != 'Windows'
         shell: bash
         env:
-          # Pin the version the user-facing script installs. It still reads the
-          # release alias the README names; if a newer release has since taken
-          # that alias the install fails instead of quietly testing a newer tag.
+          # Pin both the version and its tag-addressed URL. The installer never
+          # reads latest/download, so no newer release can change this run.
           OCBOX_VERSION: ${{ steps.tag.outputs.tag }}
+          OCBOX_RELEASE_BASE: https://github.com/yamedoff/ocbox-cli/releases/download/${{ steps.tag.outputs.tag }}
         run: |
           curl -fsSL https://raw.githubusercontent.com/yamedoff/ocbox-cli/main/install.sh | sh
 
@@ -175,6 +175,7 @@ jobs:
         shell: pwsh
         env:
           OCBOX_VERSION: ${{ steps.tag.outputs.tag }}
+          OCBOX_RELEASE_BASE: https://github.com/yamedoff/ocbox-cli/releases/download/${{ steps.tag.outputs.tag }}
         run: |
           irm https://raw.githubusercontent.com/yamedoff/ocbox-cli/main/install.ps1 | iex
 
