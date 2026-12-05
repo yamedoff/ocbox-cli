@@ -1,12 +1,17 @@
 import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
 import {
-  authLogoutView,
   authenticatedSessionFromStatus,
+  authLogoutView,
   cliErrorLine,
   formatCliFailure,
   parseExecOutput,
   parseResultEnvelope,
+  runStagingJourney,
   selfTest,
   smallestSize,
   windowsCommandLine,
@@ -520,6 +525,99 @@ test('authLogoutView fails on a non-zero exit, an error envelope or a missing fi
       }),
     /did not report loggedOut: true/,
   )
+})
+
+test('a timed-out setup cannot leave late-written credentials behind', async (context) => {
+  let release
+  let root
+  let markLateCleanup
+  const lateCleanup = new Promise((resolve) => {
+    markLateCleanup = resolve
+  })
+  const pending = new Promise((resolve) => {
+    release = resolve
+  })
+  const temporaryDirectory = await mkdtemp(join(tmpdir(), 'ocbox-cleanup-parent-'))
+  context.after(async () => rm(temporaryDirectory, { recursive: true, force: true }))
+  const cleanupCalls = []
+  const result = runStagingJourney({
+    apiUrl: 'https://staging.example.test',
+    setupTimeoutMilliseconds: 10,
+    environment: {},
+    temporaryDirectory,
+    setup: async (context) => {
+      root = context.root
+      await pending
+      // Reproduce the dangerous operation, not its description: mkdir(recursive)
+      // recreates even a directory the journey removed at timeout.
+      await mkdir(context.state, { recursive: true })
+      await writeFile(join(context.state, 'auth.json'), '{}\n')
+      return { dedicatedLogin: true }
+    },
+    cleanupDirectory: async (path) => {
+      cleanupCalls.push(path)
+      await rm(path, { recursive: true, force: true })
+      if (cleanupCalls.length === 2) markLateCleanup()
+    },
+  })
+
+  await assert.rejects(result, /timed out after 10ms/)
+  release()
+  let deadline
+  try {
+    await Promise.race([
+      lateCleanup,
+      new Promise((_, reject) => {
+        deadline = setTimeout(() => reject(new Error('late-write cleanup never ran')), 1_000)
+      }),
+    ])
+  } finally {
+    clearTimeout(deadline)
+  }
+  assert.deepEqual(cleanupCalls, [root, root])
+  assert.equal(existsSync(root), false, 'root must be removed after the late callback settles')
+})
+
+test('a setup failure remains primary when cleanup also fails', async (context) => {
+  const temporaryDirectory = await mkdtemp(join(tmpdir(), 'ocbox-cleanup-parent-'))
+  context.after(() => rm(temporaryDirectory, { recursive: true, force: true }))
+  await assert.rejects(
+    runStagingJourney({
+      apiUrl: 'https://staging.example.test',
+      setup: async () => {
+        throw new Error('primary setup failure')
+      },
+      temporaryDirectory,
+      cleanupDirectory: async () => {
+        throw new Error('EPERM: cleanup blocked')
+      },
+    }),
+    /^Error: the staging setup failed: primary setup failure; cleanup also failed: EPERM: cleanup blocked$/,
+  )
+})
+
+test('cleanup failure is appended to the journey error instead of hiding it', async (context) => {
+  const command = join(tmpdir(), 'ocbox-command-that-does-not-exist')
+  const temporaryDirectory = await mkdtemp(join(tmpdir(), 'ocbox-cleanup-parent-'))
+  context.after(() => rm(temporaryDirectory, { recursive: true, force: true }))
+  let failure
+  try {
+    await runStagingJourney({
+      apiUrl: 'https://staging.example.test',
+      command,
+      setup: async () => ({ dedicatedLogin: true }),
+      temporaryDirectory,
+      cleanupDirectory: async () => {
+        throw new Error('EPERM: cleanup blocked')
+      },
+    })
+  } catch (error) {
+    failure = error
+  }
+
+  const message = failure instanceof Error ? failure.message : String(failure)
+  assert.match(message, /^ocbox auth could not run:/)
+  assert.match(message, /cleanup also failed: EPERM: cleanup blocked/)
 })
 
 test('selfTest runs the fake CLI flow and resolves', async () => {

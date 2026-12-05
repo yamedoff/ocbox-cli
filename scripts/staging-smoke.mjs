@@ -27,8 +27,8 @@ import {
   chmod,
   mkdir,
   mkdtemp,
-  readFile,
   readdir,
+  readFile,
   realpath,
   rm,
   stat,
@@ -136,8 +136,11 @@ export function formatCliFailure(command, result) {
 }
 
 /**
- * Reads the `auth.status` facts `--verify` printed and proves the installed CLI
- * holds a session the configured hosted API accepts.
+ * Reads the `auth.status` facts `--verify` printed and checks the session the
+ * CLI reports is usable and bound to the configured hosted API. This is not an
+ * independent server-reachability assertion: `--verify` retains stored facts
+ * while an identity check is unavailable; the real `init` and subsequent HTTP
+ * calls prove acceptance. No redacted expiry metadata is inferred from here.
  *
  * The data is the published `AuthStatusView` (`src/auth/service.ts`):
  * `loggedIn`, `issuer`, `scopes`, `expired` and the two expiry fields. There is
@@ -696,8 +699,11 @@ function smokeRunId(environment) {
  * seed — is left alone, because revoking it in one OS job would break the
  * others. A setup that rejects or times out fails the journey before
  * verification, `init` or any lifecycle command, and still removes the
- * temporary root; a timed-out callback is not cancelled and must not write
- * afterwards.
+ * temporary root. If that callback eventually settles, the root is removed
+ * again so late writes cannot survive cleanup. Dedicated setups must stop and
+ * revoke their own operations on failure/timeout and cannot depend on local
+ * directory deletion to do that. A cleanup failure is appended to the
+ * journey's primary error rather than replacing it.
  *
  * A logout whose exit status or envelope fails is a command failure composed
  * with any primary error, so neither is hidden. A logout that reports
@@ -715,9 +721,12 @@ export async function runStagingJourney({
   environment = process.env,
   temporaryDirectory = tmpdir(),
   setupTimeoutMilliseconds = defaultSetupTimeoutMilliseconds,
+  cleanupDirectory = rm,
 }) {
   if (typeof setup !== 'function') fail('the staging journey needs a setup callback')
   const root = await mkdtemp(join(temporaryDirectory, 'ocbox-staging-smoke-'))
+  let failure
+  let journeyResult
   try {
     const isolated = isolatedEnvironment(root, apiUrl, environment)
     await Promise.all(
@@ -729,11 +738,16 @@ export async function runStagingJourney({
     const cwd = join(root, 'ocb-staging-smoke')
     await mkdir(cwd, { recursive: true })
 
-    const setupOutcome = await runSetup(setup, { root, cwd, ...isolated }, setupTimeoutMilliseconds)
+    const setupPromise = Promise.resolve().then(() => setup({ root, cwd, ...isolated }))
+    const setupOutcome = await runSetup(
+      setupPromise,
+      setupTimeoutMilliseconds,
+      cleanupDirectory,
+      root,
+    )
     // Only an explicit dedicated-login marker authorizes the logout leg.
     const dedicatedLogin = setupOutcome?.dedicatedLogin === true
 
-    let failure
     let result
     let logoutView
     try {
@@ -783,21 +797,31 @@ export async function runStagingJourney({
       }
     }
     if (failure !== undefined) throw failure
-    return { ...result, logout: logoutView ?? null, warnings }
-  } finally {
-    await rm(root, { recursive: true, force: true })
+    journeyResult = { ...result, logout: logoutView ?? null, warnings }
+  } catch (error) {
+    // Cleanup runs after any setup or command failure without hiding its cause.
+    failure ??= error
   }
+  try {
+    await cleanupDirectory(root, { recursive: true, force: true })
+  } catch (error) {
+    if (failure === undefined) throw error
+    const message = error instanceof Error ? error.message : String(error)
+    failure.message = `${failure.message}; cleanup also failed: ${message}`
+  }
+  if (failure !== undefined) throw failure
+  return journeyResult
 }
 
 const setupTimedOut = Symbol('setup timed out')
 
 /** Awaits the setup callback, turning a rejection or a timeout into one failure. */
-async function runSetup(setup, context, timeoutMilliseconds) {
+async function runSetup(setupPromise, timeoutMilliseconds, cleanupDirectory, root) {
   let timer
   let outcome
   try {
     outcome = await Promise.race([
-      Promise.resolve().then(() => setup(context)),
+      setupPromise,
       new Promise((resolvePromise) => {
         timer = setTimeout(() => resolvePromise(setupTimedOut), timeoutMilliseconds)
       }),
@@ -809,6 +833,17 @@ async function runSetup(setup, context, timeoutMilliseconds) {
     clearTimeout(timer)
   }
   if (outcome === setupTimedOut) {
+    // Never wait for a callback that continues after the journey timeout, but
+    // clean the root again when that callback eventually settles and may have
+    // written credentials after the first cleanup. Revocation is the dedicated
+    // setup's own failure/timeout responsibility; local deletion does not
+    // cancel remote OAuth work or claim that work has stopped.
+    void setupPromise
+      .then(
+        () => cleanupDirectory(root, { recursive: true, force: true }),
+        () => cleanupDirectory(root, { recursive: true, force: true }),
+      )
+      .catch(() => undefined)
     fail(`the staging setup timed out after ${timeoutMilliseconds}ms`)
   }
   return outcome
