@@ -57,6 +57,10 @@ export class PlatformBrowserOpener implements BrowserOpenerPort {
         if (timer !== undefined) clearTimeout(timer)
         resolve(value)
       }
+      // The timer bounds how long a launcher's exit status is awaited; like
+      // the launcher itself it is unref'd, so the opener never keeps the CLI
+      // process alive. `ocbox auth login` holds the loop open on its loopback
+      // listener while it waits, so the bound settles there.
       timer = setTimeout(() => finish(false), this.#timeoutMilliseconds)
       timer.unref?.()
       let child: ReturnType<typeof spawn>
@@ -67,10 +71,16 @@ export class PlatformBrowserOpener implements BrowserOpenerPort {
         return
       }
       child.once('error', () => finish(false))
-      child.once('spawn', () => {
-        child.unref()
-        finish(true)
-      })
+      // Starting the launcher is not the same answer as the browser opening.
+      // `open` on macOS can start and then exit non-zero when no GUI browser
+      // can take the URL (an SSH login or a headless runner), and `xdg-open`
+      // behaves the same on a host with no display; reporting that attempt as
+      // opened hides the manual authorization URL and leaves the login waiting
+      // for a browser that never appeared. A launcher that exits 0 is opened; a
+      // non-zero exit or the timeout is not, so the caller prints the URL. The
+      // spawn event still unrefs the launcher so a long-lived one cannot hold
+      // the CLI open after the login settles.
+      child.once('spawn', () => child.unref())
       child.once('exit', (code) => finish(code === 0))
     })
   }
