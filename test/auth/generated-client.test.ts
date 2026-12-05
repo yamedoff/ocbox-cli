@@ -14,6 +14,8 @@ import {
   type OAuthTokenRequest,
   type OAuthTokenResponse,
   type OpenCloudBoxClient,
+  type SessionRead,
+  type SessionRecord,
   type SignOutResult,
 } from '../../src/api/generated/client.js'
 
@@ -130,6 +132,100 @@ describe('generated response types', () => {
   })
 })
 
+describe('generated session surface', () => {
+  it('types the session reads and revokes the contract publishes', () => {
+    const source = normalized(generatedSource())
+    // A signed-out read answers the JSON literal null, so null stays in the union.
+    expect(source).toContain(
+      'readAuthSession(args?: { readonly signal?: AbortSignal }): Promise<ApiResult<SessionRead | null | ErrorEnvelope | AuthRefusal>>',
+    )
+    expect(source).toContain(
+      'listAuthSessions(args?: { readonly signal?: AbortSignal }): Promise<ApiResult<readonly SessionRecord[] | ErrorEnvelope | AuthRefusal>>',
+    )
+    expect(source).toContain(
+      'listLinkedAccounts(args?: { readonly signal?: AbortSignal }): Promise<ApiResult<readonly Record<string, unknown>[] | ErrorEnvelope | AuthRefusal>>',
+    )
+    expect(source).toContain(
+      'revokeAllSessions(args?: { readonly signal?: AbortSignal }): Promise<ApiResult<{ readonly status: boolean } | ErrorEnvelope | AuthRefusal>>',
+    )
+    expect(source).toContain(
+      'revokeOtherSessions(args?: { readonly signal?: AbortSignal }): Promise<ApiResult<{ readonly status: boolean } | ErrorEnvelope | AuthRefusal>>',
+    )
+    // The bodyless POST form is published as not served: a 405 alone, no body
+    // type and no argument that could carry one.
+    expect(source).toContain(
+      'readAuthSessionByPost(args?: { readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>',
+    )
+  })
+
+  it('takes no body on any of the bodyless auth operations', () => {
+    const source = normalized(generatedSource())
+    for (const operation of [
+      'readAuthSession',
+      'readAuthSessionByPost',
+      'listAuthSessions',
+      'listLinkedAccounts',
+      'revokeAllSessions',
+      'revokeOtherSessions',
+    ]) {
+      const signature = new RegExp(
+        `${operation}\\(args\\?: \\{ readonly signal\\?: AbortSignal \\}\\)`,
+      )
+      expect(source, operation).toMatch(signature)
+    }
+  })
+
+  it('keeps the retired session operations out of the generated surface', () => {
+    const source = generatedSource()
+    for (const operation of [
+      // Retired before this contract: no preview or pause operations are served.
+      'createPreview',
+      'deletePreview',
+      'pauseSession',
+      // Bodyless auth routes that the public copy does not publish at all.
+      'updateAuthSession',
+      'deleteAuthSession',
+      'revokeSession',
+      'linkSocialAccount',
+      'unlinkAccount',
+    ]) {
+      expect(source, operation).not.toContain(`async ${operation}(`)
+    }
+  })
+
+  it('sends the session reads as GET and the revokes as POST with no body', async () => {
+    const recorder = recordingTransport({ status: true })
+    const client = createClient('https://api.example.test', { transport: recorder.transport })
+
+    await client.readAuthSession()
+    await client.listAuthSessions()
+    await client.listLinkedAccounts()
+    await client.revokeAllSessions()
+    await client.revokeOtherSessions()
+
+    const expected = [
+      ['GET', '/v1/auth/get-session'],
+      ['GET', '/v1/auth/list-sessions'],
+      ['GET', '/v1/auth/list-accounts'],
+      ['POST', '/v1/auth/revoke-sessions'],
+      ['POST', '/v1/auth/revoke-other-sessions'],
+    ]
+    expect(recorder.requests).toHaveLength(expected.length)
+    for (const [index, [method, path]] of expected.entries()) {
+      const request = recorder.requests[index]
+      if (request === undefined) throw new Error(`no request was recorded at index ${index}`)
+      expect(request.method).toBe(method)
+      expect(new URL(request.url).pathname).toBe(path)
+      // No body means no content type and no bytes, so the route's 415 body
+      // guard cannot be tripped by the client itself.
+      expect(request.body).toBeNull()
+      expect(request.headers['content-type']).toBeUndefined()
+      // No Idempotency-Key: the contract marks these operations x-idempotency none.
+      expect(request.headers['idempotency-key']).toBeUndefined()
+    }
+  })
+})
+
 // Type-level proofs checked by `pnpm run typecheck`: the body types the
 // generated signatures give these methods. `Equal` compares the resolved
 // types, so a regression back to `unknown` fails compilation.
@@ -146,6 +242,22 @@ type _SignOutBody = Expect<Equal<SignOutBody, SignOutResult | ErrorEnvelope | Au
 type ExchangeBody = Awaited<ReturnType<OpenCloudBoxClient['exchangeOAuthToken']>>['body']
 type _ExchangeBody = Expect<
   Equal<ExchangeBody, OAuthTokenResponse | ErrorEnvelope | OAuthTokenError | AuthRefusal>
+>
+type ReadSessionBody = Awaited<ReturnType<OpenCloudBoxClient['readAuthSession']>>['body']
+type _ReadSessionBody = Expect<
+  Equal<ReadSessionBody, SessionRead | null | ErrorEnvelope | AuthRefusal>
+>
+type ListSessionsBody = Awaited<ReturnType<OpenCloudBoxClient['listAuthSessions']>>['body']
+type _ListSessionsBody = Expect<
+  Equal<ListSessionsBody, readonly SessionRecord[] | ErrorEnvelope | AuthRefusal>
+>
+type RevokeAllBody = Awaited<ReturnType<OpenCloudBoxClient['revokeAllSessions']>>['body']
+type _RevokeAllBody = Expect<
+  Equal<RevokeAllBody, { readonly status: boolean } | ErrorEnvelope | AuthRefusal>
+>
+type RevokeOthersBody = Awaited<ReturnType<OpenCloudBoxClient['revokeOtherSessions']>>['body']
+type _RevokeOthersBody = Expect<
+  Equal<RevokeOthersBody, { readonly status: boolean } | ErrorEnvelope | AuthRefusal>
 >
 
 describe('generated form bodies', () => {
