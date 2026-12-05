@@ -2100,10 +2100,10 @@ describe('the startup gate notice after a finished update', () => {
   })
 
   it('prints nothing when the installed version clears the minimum the answer named', async () => {
-    // The check answered "outdated 0.1.1" before the command replaced it; the
+    // The check answered "outdated 0.1.2" before the command replaced it; the
     // recorded version is above the minimum, so the notice is simply gone.
     await printOutdatedNotice(Promise.resolve({ status: 'outdated', minimumVersion: '0.4.0' }))
-    expect(stderrText()).toContain('ocbox 0.1.1 is older than the minimum supported version 0.4.0')
+    expect(stderrText()).toContain('ocbox 0.1.2 is older than the minimum supported version 0.4.0')
 
     stderrSpy.mockClear()
     noteInstalledVersion('0.5.0')
