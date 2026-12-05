@@ -872,7 +872,6 @@ function idsOf(view, records, projectId) {
 export async function main(argv, { loginFault } = {}) {
   const options = parseArgs(argv)
   const npm = packageManager('npm')
-  const pnpm = packageManager('pnpm')
   const root = await mkdtemp(join(tmpdir(), 'ocbox-accept-installed-'))
   const env = privateEnvironment(root)
   const project = join(root, `journey-${randomUUID()}`)
@@ -1047,7 +1046,11 @@ export async function main(argv, { loginFault } = {}) {
       env.NODE_OPTIONS = `--import=${pathToFileURL(preload).href}`
     }
     await required('pack-install', async (evidence) => {
-      const build = await command('build', pnpm, ['run', 'build'], {
+      // Calling the package manager in an isolated home can trigger a second
+      // dependency install, including a removal that aborts without a TTY.
+      // Build the same Node entry as `pnpm run build`, using the dependencies
+      // already installed from the lockfile instead of replacing them.
+      const build = await command('build', process.execPath, ['scripts/build.mjs'], {
         cwd: repo,
         env,
         timeout: limits.build,
