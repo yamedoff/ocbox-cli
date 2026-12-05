@@ -1,16 +1,16 @@
 /**
  * Generated from openapi/openapi.yaml. DO NOT EDIT BY HAND.
  *
- * Pinned source commit: 9e08c89fb13956ecc3c6a0090f7ce4582c1c25eb
- * Pinned source SHA-256: 79dc75eb38cee69a313d11f40005aa5c32c8090509294cfbd2c8a59d310e5e2e
+ * Pinned source commit: 47c17e0919df91bbc23212b0ccb19b69b0794816
+ * Pinned source SHA-256: e11193682d12f7f49ace6673d3971a2a7a57dd8447d238bb66299f942814751c
  * Regenerate with: pnpm run api:generate
  *
  * This file depends only on the standard Web Fetch surface provided by the
  * Node runtime. It never imports private implementation or domain code.
  */
 
-export const OPENAPI_SOURCE_COMMIT = "9e08c89fb13956ecc3c6a0090f7ce4582c1c25eb" as const
-export const OPENAPI_CHECKSUM = "sha256:79dc75eb38cee69a313d11f40005aa5c32c8090509294cfbd2c8a59d310e5e2e" as const
+export const OPENAPI_SOURCE_COMMIT = "47c17e0919df91bbc23212b0ccb19b69b0794816" as const
+export const OPENAPI_CHECKSUM = "sha256:e11193682d12f7f49ace6673d3971a2a7a57dd8447d238bb66299f942814751c" as const
 
 export interface ApiTransport {
   fetch(input: string | URL | Request, init?: RequestInit): Promise<Response>
@@ -34,6 +34,7 @@ export interface ApiResult<ResponseType> {
 }
 
 export interface SourceFilesPushRequest {
+  readonly force?: boolean
   readonly files: readonly { readonly path: string; readonly content: string; readonly mode?: number }[]
   readonly sessionId?: string
   readonly idempotencyKey?: string
@@ -191,7 +192,9 @@ export interface SafeError {
   readonly snapshotId?: string
   readonly conflictPaths?: readonly string[]
   readonly conflictCount?: number
-  readonly reason?: "provider_region_unavailable" | "provider_toolbox_unreachable" | "provider_timeout" | "provider_refused" | "provider_error" | "box_stopped" | "box_destroyed" | "user_active_limit" | "global_capacity" | "admission_closed" | "budget_exhausted" | "gpu_budget_exhausted" | "billing_required" | "credit_exhausted" | "plan_hours_exhausted" | "spec_not_allowed" | "admission_unavailable" | "workspace_busy" | "source_apply_revoked" | "execution_cleanup_required" | "activation_pending" | "execution_limit_reached" | "manifest_invalid" | "plan_expired" | "blob_hash_mismatch" | "fetch_failed" | "apply_failed" | "path_conflict" | "disk_full" | "api_provider_storage_unavailable" | "account_store_full"
+  readonly gpuAlternatives?: readonly GpuAlternative[]
+  readonly providerCode?: string
+  readonly reason?: "provider_region_unavailable" | "provider_toolbox_unreachable" | "provider_timeout" | "provider_refused" | "provider_error" | "box_stopped" | "box_destroyed" | "user_active_limit" | "global_capacity" | "admission_closed" | "budget_exhausted" | "gpu_budget_exhausted" | "gpu_unavailable" | "billing_required" | "credit_exhausted" | "plan_hours_exhausted" | "spec_not_allowed" | "admission_unavailable" | "workspace_busy" | "source_apply_revoked" | "execution_cleanup_required" | "activation_pending" | "execution_limit_reached" | "manifest_invalid" | "plan_expired" | "blob_hash_mismatch" | "fetch_failed" | "apply_failed" | "path_conflict" | "disk_full" | "api_provider_storage_unavailable" | "account_store_full"
 }
 
 export interface User {
@@ -270,7 +273,7 @@ export interface Session {
   readonly rawState: string
   readonly sandboxes: readonly SandboxBinding[]
   readonly primarySandboxId: string | null
-  readonly failure?: { readonly reasonCode: string; readonly nextStep: string; readonly limitName?: string; readonly limitValue?: number; readonly retryAfterSeconds?: number }
+  readonly failure?: { readonly reasonCode: string; readonly nextStep: string; readonly limitName?: string; readonly limitValue?: number; readonly retryAfterSeconds?: number; readonly providerCode?: string }
 }
 
 export interface ResourceLink {
@@ -415,6 +418,11 @@ export interface GpuCheckProblem {
   readonly availableNow: readonly string[]
 }
 
+export interface GpuAlternative {
+  readonly sizeId: string
+  readonly gpu: GpuShape
+}
+
 export interface GpuCheckAlternative {
   readonly sizeId: string
   readonly gpu: GpuShape
@@ -548,30 +556,6 @@ export interface DeleteSecretReferenceRequest {
 
 export interface DeleteConfirmationRequest {
   readonly confirmInUse?: boolean
-}
-
-export interface EnvironmentConfiguration {
-  readonly environmentId: string
-  readonly projectId: string
-  readonly variables: readonly NonSecretVariable[]
-  readonly policy: EnvironmentPolicy
-  readonly secretOrder: readonly string[]
-  readonly updatedAt: string
-}
-
-export interface NonSecretVariable {
-  readonly name: string
-  readonly value: string
-}
-
-export interface EnvironmentPolicy {
-  readonly egressMode: "open"
-  readonly requireHostAllowlist: boolean
-}
-
-export interface UpdateEnvironmentConfigurationRequest {
-  readonly variables: readonly NonSecretVariable[]
-  readonly secretOrder: readonly string[]
 }
 
 export interface ActorResponse {
@@ -793,8 +777,6 @@ export interface OpenCloudBoxClient {
   verifySourceChecksum(args: { readonly path: { readonly manifestId: string }; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
   listSecretReferences(args: { readonly path: { readonly environmentId: string }; readonly query?: { readonly cursor?: string; readonly limit?: number }; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
   createSecretReference(args: { readonly path: { readonly environmentId: string }; readonly body: CreateSecretReferenceRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  getEnvironmentConfiguration(args: { readonly path: { readonly environmentId: string }; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  updateEnvironmentConfiguration(args: { readonly path: { readonly environmentId: string }; readonly body: UpdateEnvironmentConfigurationRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
   getSecretReference(args: { readonly path: { readonly secretReferenceId: string }; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
   deleteSecretReference(args: { readonly path: { readonly secretReferenceId: string }; readonly body?: DeleteSecretReferenceRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
   rotateSecretReference(args: { readonly path: { readonly secretReferenceId: string }; readonly body: RotateSecretReferenceRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
@@ -1708,45 +1690,6 @@ export function createClient(baseUrl: string, options: ClientOptions = {}): Open
       headers['idempotency-key'] = args.idempotencyKey
       const response = await transport.fetch(url, {
         method: "POST",
-        headers,
-        ...(args?.body === undefined ? {} : { body: JSON.stringify(args.body) }),
-        ...(args?.signal === undefined ? {} : { signal: args.signal }),
-      })
-      const text = await response.text()
-      const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
-      return {
-        body: parsed as unknown,
-        requestId: response.headers.get('x-request-id'),
-        replay: response.headers.get('idempotency-replayed') === 'true',
-        retryAfter: response.headers.get('retry-after'),
-        status: response.status,
-      }
-    },
-    async getEnvironmentConfiguration(args: { readonly path: { readonly environmentId: string }; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
-      const url = new URL(`${normalizedBase}/v1/environments/${encodeURIComponent(String(args.path.environmentId))}/configuration`)
-      const headers: Record<string, string> = { ...defaultHeaders }
-      const response = await transport.fetch(url, {
-        method: "GET",
-        headers,
-        ...(args?.signal === undefined ? {} : { signal: args.signal }),
-      })
-      const text = await response.text()
-      const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
-      return {
-        body: parsed as unknown,
-        requestId: response.headers.get('x-request-id'),
-        replay: response.headers.get('idempotency-replayed') === 'true',
-        retryAfter: response.headers.get('retry-after'),
-        status: response.status,
-      }
-    },
-    async updateEnvironmentConfiguration(args: { readonly path: { readonly environmentId: string }; readonly body: UpdateEnvironmentConfigurationRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
-      const url = new URL(`${normalizedBase}/v1/environments/${encodeURIComponent(String(args.path.environmentId))}/configuration`)
-      const headers: Record<string, string> = { ...defaultHeaders }
-      if (args?.body !== undefined) headers['content-type'] = 'application/json'
-      headers['idempotency-key'] = args.idempotencyKey
-      const response = await transport.fetch(url, {
-        method: "PATCH",
         headers,
         ...(args?.body === undefined ? {} : { body: JSON.stringify(args.body) }),
         ...(args?.signal === undefined ? {} : { signal: args.signal }),

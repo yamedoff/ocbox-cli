@@ -66,7 +66,7 @@ paths:
       tags:
         - Sizes
       summary: List the box sizes the caller's plan offers.
-      description: "Returns the catalog sizes the authenticated owner's plan offers, in the order the plan lists them. Each size carries its id, GPU type and count, CPU, memory, disk, maximum lifetime and hourly price. Provider names, provider snapshots, organizations, regions and spot detail are never returned. Next: create a session with requestedSpec.sizeId from this list; its requestedSpec.lifetimeSeconds must not exceed the size's maxLifetimeSeconds."
+      description: "Returns the catalog sizes the authenticated owner's plan offers, in the order the plan lists them. Each size carries its id, GPU type and count, CPU, memory, disk, maximum lifetime and hourly price. Provider names, provider snapshots, organizations, regions and spot detail are never returned. GPU boxes are spot capacity and can be taken back by the provider at any time without notice; save work off the box. Next: create a session with requestedSpec.sizeId from this list; its requestedSpec.lifetimeSeconds must not exceed the size's maxLifetimeSeconds."
       responses:
         "200":
           $ref: "#/components/responses/BoxSizePage"
@@ -82,7 +82,7 @@ paths:
       tags:
         - Sizes
       summary: Check whether a GPU box can be created now.
-      description: Read-only. Answers with the matching size and price, or with every problem, what is available now and alternatives the caller's plan offers. Nothing is reserved.
+      description: Read-only. Answers with the matching size and price, or with every problem, what is available now and alternatives the caller's plan offers. GPU boxes are spot capacity and can be taken back by the provider at any time without notice; save work off the box. Nothing is reserved.
       parameters:
         - $ref: "#/components/parameters/GpuType"
         - $ref: "#/components/parameters/GpuCount"
@@ -358,7 +358,7 @@ paths:
       operationId: createSession
       tags:
         - Sessions
-      description: Accepts a durable create intent and admission. Returns within an 8 second provisioning budget with an operation and session snapshot; a fast completion uses the same 202 shape. Poll the operation Location or getSession until running or terminal failure. The hosted session starts in provisioning.
+      description: Accepts a durable create intent and admission. Returns within an 8 second provisioning budget with an operation and session snapshot; a fast completion uses the same 202 shape. Poll the operation Location or getSession until running or terminal failure. The hosted session starts in provisioning. A GPU box draws on spot capacity and can be taken back by the provider at any time without notice; save work off the box. A GPU create refused for capacity answers reasonCode gpu_unavailable or gpu_capacity_unknown and names the sizes free right now in error.gpuAlternatives.
       parameters:
         - $ref: "#/components/parameters/ProjectId"
         - $ref: "#/components/parameters/IdempotencyKey"
@@ -876,7 +876,7 @@ paths:
     post:
       operationId: pushSourceFiles
       summary: Push a small source tree in one call
-      description: Requires a ses_ session. The files are the whole project tree; send every project file each time. Files an earlier push wrote that the request leaves out are removed from the box, while files created in the box by commands are kept. The server builds the canonical CAS v2 manifest and pages, stores the blobs itself, applies the tree and returns the apply state. At most 200 files and 2 MiB decoded in total; use planSourceCas/applySourceCas for larger trees. Retry the identical request key and body after response loss.
+      description: "Requires a ses_ session. The files are the whole project tree; send every project file each time. Files an earlier push wrote that the request leaves out are removed from the box, while files created in the box by commands are kept. A tree that carries a .gitignore follows it with git's rules (root and nested files, negation, directory rules) and the built-in ignore list does not apply at all, so .env files and keys the .gitignore does not name ARE uploaded. A tree with none skips what the CLI's built-in ignore list covers (.git, dependency/build/cache directories, .env*, key material and credential stores), except .env.example, .env.sample and .env.template, which are sent. Skipped paths are counted in the OCB-Ignored-Paths response header, never as a body field; a browser reads that header because the API lists it in access-control-expose-headers. force: true sends everything except .git, .env files and keys included. The server builds the canonical CAS v2 manifest and pages, stores the blobs itself, applies the tree and returns the apply state. At most 200 files and 2 MiB decoded in total; use planSourceCas/applySourceCas for larger trees. Retry the identical request key and body after response loss."
       tags:
         - Source
       parameters:
@@ -891,12 +891,18 @@ paths:
       responses:
         "200":
           description: The applied source receipt
+          headers:
+            OCB-Ignored-Paths:
+              $ref: "#/components/headers/IgnoredPaths"
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/CasSourceResult"
         "202":
           description: Apply pending; repeat this same request to observe completion
+          headers:
+            OCB-Ignored-Paths:
+              $ref: "#/components/headers/IgnoredPaths"
           content:
             application/json:
               schema:
@@ -1028,7 +1034,7 @@ paths:
     post:
       operationId: fastApplySourceCas
       summary: CAS v3 fast apply for object-owned boxes
-      description: Requires a sesdo_ session. Applies the changed files of the client's tree without the v2 cycle; the answer is terminal in the same request and names the blobs the store still lacks.
+      description: "Requires a sesdo_ session. Applies the changed files of the client's tree without the v2 cycle; the answer is terminal in the same request and names the blobs the store still lacks. The lane is the CLI's own: the client applies its .gitignore and the built-in ignore list before it uploads, so the answer keeps the exact v3 receipt shape and names no skipped count."
       tags:
         - Source
       parameters:
@@ -1272,56 +1278,6 @@ paths:
           $ref: "#/components/responses/RateLimited"
         "503":
           $ref: "#/components/responses/ServiceUnavailable"
-  /environments/{environmentId}/configuration:
-    get:
-      operationId: getEnvironmentConfiguration
-      tags:
-        - Secrets
-      summary: Read non-secret environment variables, policy, and ordered secret references.
-      parameters:
-        - $ref: "#/components/parameters/EnvironmentId"
-      responses:
-        "200":
-          $ref: "#/components/responses/EnvironmentConfiguration"
-        "401":
-          $ref: "#/components/responses/Unauthenticated"
-        "404":
-          $ref: "#/components/responses/NotFound"
-        "429":
-          $ref: "#/components/responses/RateLimited"
-        "503":
-          $ref: "#/components/responses/ServiceUnavailable"
-    patch:
-      operationId: updateEnvironmentConfiguration
-      tags:
-        - Secrets
-      summary: Replace non-secret environment variables and secret ordering. Reserved credential names are rejected.
-      parameters:
-        - $ref: "#/components/parameters/EnvironmentId"
-        - $ref: "#/components/parameters/IdempotencyKey"
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/UpdateEnvironmentConfigurationRequest"
-      responses:
-        "200":
-          $ref: "#/components/responses/EnvironmentConfiguration"
-        "401":
-          $ref: "#/components/responses/Unauthenticated"
-        "404":
-          $ref: "#/components/responses/NotFound"
-        "409":
-          $ref: "#/components/responses/Conflict"
-        "413":
-          $ref: "#/components/responses/PayloadTooLarge"
-        "422":
-          $ref: "#/components/responses/ValidationError"
-        "429":
-          $ref: "#/components/responses/RateLimited"
-        "503":
-          $ref: "#/components/responses/ServiceUnavailable"
   /secret-references/{secretReferenceId}:
     get:
       operationId: getSecretReference
@@ -1450,7 +1406,7 @@ paths:
       tags:
         - Billing
       summary: Start a billing-provider checkout for credit or Starter and answer its URL.
-      description: Nothing is granted here. The billing provider's webhook grants credit and sets the plan once the provider reports the order paid. Refused with api_billing_exempt for an account that is never billed and api_billing_already_subscribed for Starter on an account that has it.
+      description: Nothing is granted here. The billing provider's webhook grants credit and sets the plan once the provider reports the order paid. Refused with api_billing_exempt for an account that is never billed and api_billing_already_subscribed for Starter on an account that has it; a provider that cannot be reached answers 503 billing_provider_unavailable.
       x-idempotency: none
       requestBody:
         required: true
@@ -1478,8 +1434,8 @@ paths:
       operationId: createBillingPortal
       tags:
         - Billing
-      summary: Open the billing-provider customer portal for this account (invoices, Starter changes and cancellation).
-      description: Refused with api_billing_no_customer until the account has paid through the billing provider once.
+      summary: Open the billing provider's customer portal for this account (invoices, Starter changes and cancellation).
+      description: Refused with api_billing_no_customer until the account has paid the billing provider once.
       x-idempotency: none
       responses:
         "200":
@@ -1537,6 +1493,10 @@ paths:
           $ref: "#/components/responses/Actor"
         "401":
           $ref: "#/components/responses/AuthRefused"
+        "429":
+          $ref: "#/components/responses/AuthRateLimited"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
   /meta:
     get:
       operationId: getMeta
@@ -1717,6 +1677,12 @@ components:
       in: cookie
       name: better-auth.session_token
       description: Better Auth's signed session cookie. On an https deployment the browser holds it under the `__Secure-` prefix (`__Secure-better-auth.session_token`), which the server accepts as the same cookie.
+  headers:
+    IgnoredPaths:
+      description: How many input paths the upload's rule skipped. Present only when at least one path was skipped. The count is never a body field, because the receipt schema is strict. The header is listed in access-control-expose-headers, so a script on the web app's origin can read it.
+      schema:
+        type: integer
+        minimum: 0
   parameters:
     GpuType:
       name: gpuType
@@ -2100,12 +2066,6 @@ components:
         application/json:
           schema:
             $ref: "#/components/schemas/SecretReferencePage"
-    EnvironmentConfiguration:
-      description: Non-secret environment configuration with ordered secret references.
-      content:
-        application/json:
-          schema:
-            $ref: "#/components/schemas/EnvironmentConfiguration"
     Unauthenticated:
       description: Missing or invalid actor credentials.
       content:
@@ -2132,12 +2092,30 @@ components:
             $ref: "#/components/schemas/ErrorEnvelope"
     RateLimited:
       description: Retryable rate limit with Retry-After.
+      headers:
+        Retry-After:
+          description: Whole seconds to wait before retrying.
+          schema:
+            type: integer
+            minimum: 0
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    AuthRateLimited:
+      description: "Retryable rate limit on the sign-in and account surface. It names no wait (owner decision, 3 Dec): neither a Retry-After header nor a figure in the text, because how long the limiter's window is would guide an attacker. The answer says only to wait before trying again."
       content:
         application/json:
           schema:
             $ref: "#/components/schemas/ErrorEnvelope"
     ServiceUnavailable:
       description: Retryable infrastructure error with Retry-After.
+      headers:
+        Retry-After:
+          description: Whole seconds to wait before retrying.
+          schema:
+            type: integer
+            minimum: 0
       content:
         application/json:
           schema:
@@ -2277,7 +2255,7 @@ components:
           schema:
             $ref: "#/components/schemas/OAuthTokenError"
     OAuthClientRegistrationFailed:
-      description: "A registration the provider refused as `invalid_client_metadata` answers `500 auth_unexpected` today (the routing gap tracked as an internal issue): the Worker's translateJson (`workers/api/src/routes/auth.ts:345-388`) maps Better Auth's 400 to its own 500, yet keeps RFC 6749's `error` and `error_description` beside its flat `code`, `reasonCode`, `message`, `nextStep`, `retryable` and `requestId`. An unsupported grant or response type, `backchannel_logout_uri` (this deployment runs with the JWT plugin off), `private_key_jwt` without a `jwks`, `subject_type: pairwise` (no `pairwiseSecret` is configured), an unreadable field, a wrong or missing content type and a non-object body all answer this way. The body carries `error` and `error_description` when the provider rejected the metadata, and the flat fields alone when the content type or the JSON itself could not be read; this schema allows both."
+      description: "A registration the provider refused as `invalid_client_metadata` answers `500 auth_unexpected` today (the routing gap tracked as an internal issue): the Worker's translateJson (`workers/api/src/routes/auth.ts:345-388`) maps Better Auth's 400 to its own 500, yet keeps RFC 6749's `error` and `error_description` beside its flat `code`, `reasonCode`, `message`, `nextStep`, `retryable` and `requestId`. An unsupported grant or response type, `backchannel_logout_uri` (this deployment runs with the JWT plugin off), `private_key_jwt` without a `jwks`, `subject_type: pairwise` (no `pairwiseSecret` is configured), an unreadable field and a non-object body all answer this way; a wrong or missing content type answers `415 auth_content_type_invalid` instead. The body carries `error` and `error_description` when the provider rejected the metadata, and the flat fields alone when the JSON itself could not be read; this schema allows both."
       headers:
         Cache-Control:
           description: "`no-store`."
@@ -2312,6 +2290,9 @@ components:
       required:
         - files
       properties:
+        force:
+          type: boolean
+          description: Send every file except .git, bypassing both the built-in ignore list and the tree's .gitignore, so .env files and keys are uploaded too. Use only when the tree holds no secrets.
         files:
           type: array
           maxItems: 200
@@ -2326,7 +2307,7 @@ components:
                 type: string
                 minLength: 1
                 maxLength: 4096
-                description: Safe relative path; no `..`, absolute path or symlink.
+                description: Safe relative path; no `..`, absolute path or symlink. With force unset, a tree that carries a .gitignore follows only that file — a path it does not name, a .env file or key included, is sent — while a tree with none skips what the built-in ignore list covers; skips are counted in OCB-Ignored-Paths.
               content:
                 type: string
                 maxLength: 2796204
@@ -3028,6 +3009,17 @@ components:
           type: integer
           minimum: 1
           description: The exact number of edited files behind conflictPaths, which may list fewer.
+        gpuAlternatives:
+          type: array
+          maxItems: 5
+          description: The GPU sizes free right now, when a refused GPU create names them. Each carries only its size id and GPU type and count; the refusal never picks one, the caller chooses with requestedSpec.sizeId. Absent on every other refusal.
+          items:
+            $ref: "#/components/schemas/GpuAlternative"
+        providerCode:
+          type: string
+          maxLength: 64
+          pattern: "^[a-z0-9_:.-]{1,64}$"
+          description: The provider's own closed code, when the refusal names one. Never provider text. A capacity refusal carries `gpu_capacity_exhausted` here, so an operator can tell it from a plain refusal the product words the same way.
         reason:
           type: string
           description: Safe provider failure category; contains no provider coordinates or messages.
@@ -3044,6 +3036,7 @@ components:
             - admission_closed
             - budget_exhausted
             - gpu_budget_exhausted
+            - gpu_unavailable
             - billing_required
             - credit_exhausted
             - plan_hours_exhausted
@@ -3401,6 +3394,11 @@ components:
               type: integer
               minimum: 0
               description: The limiter's own retry hint, when the refusal names one.
+            providerCode:
+              type: string
+              maxLength: 64
+              pattern: "^[a-z0-9_:.-]{1,64}$"
+              description: The provider's own closed code, when the refusal names one. Never provider text.
     ResourceLink:
       type: object
       additionalProperties: false
@@ -3957,6 +3955,19 @@ components:
           type: array
           items:
             type: string
+    GpuAlternative:
+      type: object
+      additionalProperties: false
+      required:
+        - sizeId
+        - gpu
+      properties:
+        sizeId:
+          type: string
+          minLength: 1
+          maxLength: 64
+        gpu:
+          $ref: "#/components/schemas/GpuShape"
     GpuCheckAlternative:
       type: object
       additionalProperties: false
@@ -4400,84 +4411,6 @@ components:
       properties:
         confirmInUse:
           type: boolean
-    EnvironmentConfiguration:
-      type: object
-      additionalProperties: false
-      required:
-        - environmentId
-        - projectId
-        - variables
-        - policy
-        - secretOrder
-        - updatedAt
-      properties:
-        environmentId:
-          type: string
-          minLength: 1
-        projectId:
-          type: string
-          minLength: 1
-        variables:
-          type: array
-          maxItems: 200
-          items:
-            $ref: "#/components/schemas/NonSecretVariable"
-        policy:
-          $ref: "#/components/schemas/EnvironmentPolicy"
-        secretOrder:
-          type: array
-          items:
-            type: string
-            minLength: 1
-        updatedAt:
-          type: string
-          format: date-time
-    NonSecretVariable:
-      type: object
-      additionalProperties: false
-      required:
-        - name
-        - value
-      properties:
-        name:
-          type: string
-          minLength: 1
-          maxLength: 200
-        value:
-          type: string
-          maxLength: 8192
-    EnvironmentPolicy:
-      type: object
-      additionalProperties: false
-      required:
-        - egressMode
-        - requireHostAllowlist
-      properties:
-        egressMode:
-          type: string
-          enum:
-            - open
-        requireHostAllowlist:
-          type: boolean
-          enum:
-            - true
-    UpdateEnvironmentConfigurationRequest:
-      type: object
-      additionalProperties: false
-      required:
-        - variables
-        - secretOrder
-      properties:
-        variables:
-          type: array
-          maxItems: 200
-          items:
-            $ref: "#/components/schemas/NonSecretVariable"
-        secretOrder:
-          type: array
-          items:
-            type: string
-            minLength: 1
     ActorResponse:
       type: object
       additionalProperties: false
