@@ -368,6 +368,20 @@ describe('published install workflow: executable tag resolution', () => {
     expect(result.githubOutput).toContain('version=1.2.3')
   })
 
+  it.skipIf(skipOnWindows)('accepts a published tag with build metadata', async () => {
+    const repository = await makeTaggedRepository('v1.2.3+build.5')
+    const result = await runResolve({
+      GITHUB_EVENT_NAME: 'workflow_dispatch',
+      INPUT_TAG: 'v1.2.3+build.5',
+      RELEASE_TAG_NAME: '',
+      RELEASE_REPOSITORY: repository,
+    })
+
+    expect(result.status, result.output).toBe(0)
+    expect(result.githubOutput).toContain('tag=v1.2.3+build.5')
+    expect(result.githubOutput).toContain('version=1.2.3+build.5')
+  })
+
   it.skipIf(skipOnWindows)('refuses a dispatched tag that does not exist', async () => {
     const repository = await makeTaggedRepository('v1.2.3')
     const result = await runResolve({
