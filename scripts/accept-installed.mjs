@@ -959,8 +959,13 @@ export async function main(argv, { loginFault } = {}) {
       })}\n`,
     )
     if (result.code === 0) return
-    const diagnostic = (result.stderr || result.stdout)
-      .split(/\r?\n/)
+    // Package-manager failures may be written to stdout. Keep stdout
+    // diagnostics to those tools; remote/CLI stdout is not diagnostic evidence.
+    const streams = ['build', 'pack', 'install'].includes(substep)
+      ? [result.stdout, result.stderr]
+      : [result.stderr]
+    const diagnostic = streams
+      .flatMap((stream) => stream.split(/\r?\n/))
       .map((line) => line.trim())
       .filter((line) => line !== '')
       .slice(-4)
