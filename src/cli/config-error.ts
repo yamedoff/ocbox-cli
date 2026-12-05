@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { ConfigValidationError, type ConfigDiagnostic } from '../config/diagnostics.js'
+import { type ConfigDiagnostic, ConfigValidationError } from '../config/diagnostics.js'
 import { RequestIdSchema } from '../domain/ids.js'
 import { OcboxError } from '../errors/index.js'
 import { redactForOutput } from '../security/redaction.js'
@@ -64,12 +64,26 @@ function summarize(diagnostics: readonly ConfigDiagnostic[]): string {
  * instead of a raw `{name, message}` pair, `exec` names the reason instead of
  * a blank infrastructure failure, and the human writer prints one `Next:`.
  *
- * Any other error is returned unchanged. A summary the typed-error schema
+ * A configuration file that is gone by the time it is read is the same typed
+ * answer: the command was reading it because the workspace expects it, and
+ * the fixed sentence names the remedy. Every other error is returned
+ * unchanged, so auth, transport and permission failures keep their own
+ * diagnosis. A summary the typed-error schema
  * still refuses (a diagnostic echoing credential-shaped text) falls back to
  * the generic sentence instead of letting the constructor throw over the
  * user's original file problem.
  */
 export function toConfigError(error: unknown): unknown {
+  if ((error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') {
+    return new OcboxError({
+      code: 'CONFIG_INVALID',
+      message: 'Workspace configuration was not found; run ocbox init',
+      requestId: RequestIdSchema.parse(randomUUID()),
+      details: {
+        nextStep: 'Restore the workspace configuration with ocbox init, then rerun the command.',
+      },
+    })
+  }
   if (!(error instanceof ConfigValidationError)) return error
   const requestId = RequestIdSchema.parse(randomUUID())
   const details = { nextStep: CONFIG_REMEDY }
