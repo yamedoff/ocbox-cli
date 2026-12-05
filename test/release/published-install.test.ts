@@ -206,16 +206,20 @@ describe('published install workflow: public release instead of the local pack',
       expect(stepText(workflow, step)).toMatch(
         /OCBOX_VERSION:\s*\$\{\{\s*steps\.tag\.outputs\.tag\s*\}\}/,
       )
+      expect(stepText(workflow, step)).toContain(
+        `OCBOX_RELEASE_BASE: ${RELEASE_DOWNLOAD_URL_PREFIX}/\${{ steps.tag.outputs.tag }}`,
+      )
     }
+    expect([...workflow.matchAll(/OCBOX_RELEASE_BASE:/g)]).toHaveLength(2)
   })
 
-  it('never builds from the checkout or points the scripts at dist/release', () => {
+  it('never builds from the checkout or substitutes locally packed assets', () => {
     // The local gate (ci.yml's install job) proves pack:release; this one must
     // prove the published assets, so any of these would substitute local proof.
     expect(workflow).not.toContain('pack:release')
     expect(workflow).not.toContain('test-install.mjs')
     expect(workflow).not.toContain('dist/release')
-    expect(workflow).not.toContain('OCBOX_RELEASE_BASE')
+    expect(workflow).not.toContain('OCBOX_RELEASE_BASE: ${{ github.workspace }}')
     expect(workflow).not.toContain('pnpm')
     expect(workflow).not.toContain('actions/checkout')
   })
