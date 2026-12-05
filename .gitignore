@@ -2,6 +2,7 @@ node_modules/
 dist/
 dist.next/
 oclif.manifest.json
+.oclif.manifest.json
 coverage/
 .env
 .env.*

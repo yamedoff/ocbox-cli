@@ -6,6 +6,12 @@ export default defineConfig({
       enabled: false,
     },
     include: ['test/**/*.test.ts'],
+    // Built artifacts left behind by an earlier source version must not become
+    // test inputs: `@oclif/core` warns on stale manifests and may load commands
+    // from an old dist. Refresh existing generated output through the repo's
+    // ordinary build; fresh checkouts skip it. No artifacts are moved/stashed
+    // or restored, so this hook cannot revert a newer concurrent build.
+    globalSetup: ['test/setup/isolate-global-setup.ts'],
     // Interactive tests run 8-12 sequential filesystem (lock/store/scan)
     // operations. A fixed 5s per-test budget tripped under parallel worker
     // load on Windows, so multi-op suites need a roomier machine-agnostic

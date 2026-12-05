@@ -10,8 +10,12 @@ import { Config } from '@oclif/core'
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const path = join(root, 'oclif.manifest.json')
 // Never reuse the previous build's cache; same-version command changes must be
-// rediscovered before packaging.
-await rm(path, { force: true })
+// rediscovered before packaging. The hidden cache would be selected as a
+// fallback and mask those new commands, so remove both cache shapes first.
+await Promise.all([
+  rm(path, { force: true }),
+  rm(join(root, '.oclif.manifest.json'), { force: true }),
+])
 const config = await Config.load({ root, development: false })
 const manifest = config.rootPlugin.manifest
 assert(manifest && Object.keys(manifest.commands).length > 0, 'CLI commands must be discovered')
