@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -89,13 +89,17 @@ function commandOutput(result: {
   return `${result.stdout ?? ''}${result.stderr ?? ''}`
 }
 
-// The step branches on GITHUB_EVENT_NAME, which the runner sets and CI sets to
-// workflow_dispatch when a run is dispatched by hand. Pin the event this step is
-// written for so the tests stay hermetic whatever event started the suite.
-const workflowRunEvent = { GITHUB_EVENT_NAME: 'workflow_run' }
-// The by-hand branch: a maintainer dispatches the publish after the live check.
+// The resolve step must not branch on the event that started the suite. CI runs
+// under workflow_dispatch and normal events, so every dispatch test pins an
+// event explicitly instead of inheriting the runner's; the step ignores it.
 const workflowDispatchEvent = { GITHUB_EVENT_NAME: 'workflow_dispatch' }
-const liveReleaseCheck = 'https://github.com/yamedoff/ocbox-cli/actions/runs/1234567890'
+const normalEvent = { GITHUB_EVENT_NAME: 'push' }
+// The maintainer-supplied evidence run lives in another repository, so the
+// public smoke in this repository can never certify itself. The names are
+// placeholders, not a real host or repository.
+const externalReleaseCheck =
+  'https://github.com/example-org/staging-evidence/actions/runs/1234567890'
+const thisRepository = 'yamedoff/ocbox-cli'
 
 /** package.json 1.2.3 plus the three assets scripts/pack-release.mjs writes. */
 async function makeReleaseFixture(): Promise<string> {
@@ -115,7 +119,10 @@ async function makeReleaseFixture(): Promise<string> {
 }
 
 /** A real commit so the workflow can resolve a tag pointing at it. */
-async function makeTaggedCommit(tag?: string): Promise<{ root: string; sha: string }> {
+async function makeTaggedCommit(
+  tag?: string,
+  options: { annotated?: boolean } = {},
+): Promise<{ root: string; sha: string }> {
   const root = await makeTempDir('ocbox-release-resolve-')
   execFileSync('git', ['init', '-q'], { cwd: root })
   execFileSync('git', ['config', 'user.email', 'test@example.test'], { cwd: root })
@@ -123,21 +130,29 @@ async function makeTaggedCommit(tag?: string): Promise<{ root: string; sha: stri
   await writePackageJson(root, '1.2.3')
   execFileSync('git', ['add', '.'], { cwd: root })
   execFileSync('git', ['commit', '-q', '-m', 'fixture'], { cwd: root })
-  if (tag !== undefined) execFileSync('git', ['tag', tag], { cwd: root })
+  if (tag !== undefined) {
+    if (options.annotated === true) {
+      execFileSync('git', ['tag', '-a', tag, '-m', 'fixture release'], { cwd: root })
+    } else {
+      execFileSync('git', ['tag', tag], { cwd: root })
+    }
+  }
   const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim()
   return { root, sha }
 }
 
 describe('release workflow', () => {
-  it('waits for the three-OS staging smoke run before it may publish', () => {
-    expect(workflow).toMatch(
-      /workflow_run:\s*\n\s+workflows:\s*\[\s*["']Release staging smoke["']\s*\]/,
-    )
-    expect(workflow).toMatch(/types:\s*\[\s*completed\s*\]/)
-    expect(workflow).toMatch(/github\.event\.workflow_run\.conclusion\s*==\s*'success'/)
-    expect(workflow).toMatch(/ref:\s*\$\{\{.*\|\|\s*github\.event\.workflow_run\.head_sha\s*\}\}/)
-    // A direct tag trigger would race the smoke workflow instead of gating on it.
+  it('publishes only when a maintainer dispatches it by hand', () => {
+    expect(workflow).toMatch(/^on:\s*\n(\s+#.*\n)*\s+workflow_dispatch:/m)
+    // A green smoke run must never publish on its own, and a tag push or the
+    // smoke's head branch/head SHA must never select what gets published.
+    expect(workflow).not.toMatch(/^\s*workflow_run:/m)
     expect(workflow).not.toMatch(/^\s*push:/m)
+    expect(workflow).not.toMatch(/workflow_run\./)
+    expect(workflow).not.toMatch(/head_sha/)
+    expect(workflow).not.toMatch(/head_branch/)
+    expect(workflow).not.toMatch(/git tag --points-at/)
+    expect(workflow).not.toMatch(/--list 'v\*'/)
     expect(workflow).toContain('contents: write')
     expect(workflow).toContain('gh release create')
 
@@ -158,10 +173,16 @@ describe('release workflow: publish started by hand', () => {
    */
   async function dispatchRun(inputs: {
     tag: string
+    cliSha?: string
     releaseCheck?: string
     createTag?: boolean
+    annotated?: boolean
+    event?: Record<string, string>
   }): Promise<{ status: number | null; output: string; summary: string; text: string }> {
-    const { root } = await makeTaggedCommit(inputs.createTag === false ? undefined : inputs.tag)
+    const { root, sha } = await makeTaggedCommit(
+      inputs.createTag === false ? undefined : inputs.tag,
+      { annotated: inputs.annotated === true },
+    )
     const output = join(root, 'github-output')
     const summary = join(root, 'step-summary')
     await writeFile(output, '')
@@ -171,11 +192,11 @@ describe('release workflow: publish started by hand', () => {
       cwd: root,
       env: {
         ...process.env,
-        ...workflowDispatchEvent,
-        HEAD_SHA: '',
-        HEAD_BRANCH: '',
+        ...(inputs.event ?? workflowDispatchEvent),
         INPUT_TAG: inputs.tag,
-        RELEASE_CHECK: inputs.releaseCheck ?? liveReleaseCheck,
+        CLI_SHA: inputs.cliSha ?? sha,
+        RELEASE_CHECK: inputs.releaseCheck ?? externalReleaseCheck,
+        REPOSITORY: thisRepository,
         GITHUB_OUTPUT: output,
         GITHUB_STEP_SUMMARY: summary,
       },
@@ -190,27 +211,76 @@ describe('release workflow: publish started by hand', () => {
     }
   }
 
-  it('resolves the tag from the input, not from the workflow_run fields', () => {
+  it('resolves the tag from the inputs, never from a run branch or head SHA', () => {
     const resolve = runBlock(workflow, 'Resolve the release tag')
-    const dispatchBranch = resolve.slice(
-      resolve.indexOf('GITHUB_EVENT_NAME" = workflow_dispatch'),
-      resolve.indexOf('exit 0'),
-    )
-    expect(dispatchBranch).toContain('INPUT_TAG')
-    expect(dispatchBranch).not.toContain('HEAD_')
+    expect(resolve).toContain('INPUT_TAG')
+    expect(resolve).toContain('CLI_SHA')
+    expect(resolve).not.toContain('HEAD_SHA')
+    expect(resolve).not.toContain('HEAD_BRANCH')
+    expect(resolve).not.toContain('GITHUB_EVENT_NAME')
+    expect(resolve).not.toContain('nothing to publish')
   })
 
   it.skipIf(skipOnWindows)(
-    'publishes an existing tag and records the live release check',
+    'publishes an existing tag when cli_sha and the external evidence URL match',
     async () => {
       const run = await dispatchRun({ tag: 'v1.2.3' })
 
       expect(run.status, run.text).toBe(0)
       expect(run.output).toContain('tag=v1.2.3')
-      expect(run.summary).toContain(liveReleaseCheck)
-      expect(run.text).toContain('started by hand')
+      expect(run.summary).toContain(externalReleaseCheck)
+      expect(run.text).toContain('external release check')
     },
   )
+
+  it.skipIf(skipOnWindows)('peels an annotated tag before comparing cli_sha', async () => {
+    const run = await dispatchRun({ tag: 'v1.2.3', annotated: true })
+
+    expect(run.status, run.text).toBe(0)
+    expect(run.output).toContain('tag=v1.2.3')
+    // The tag object's own SHA differs from the commit it names; only the
+    // peeled ^{commit} value can equal cli_sha.
+    expect(run.summary).toContain('Tag commit:')
+  })
+
+  it.skipIf(skipOnWindows)(
+    'refuses an annotated tag whose cli_sha is the tag object SHA',
+    async () => {
+      const tagObjectSha = await (async () => {
+        const probe = await makeTaggedCommit('v1.2.3', { annotated: true })
+        return execFileSync('git', ['rev-parse', 'refs/tags/v1.2.3'], {
+          cwd: probe.root,
+          encoding: 'utf8',
+        }).trim()
+      })()
+      const run = await dispatchRun({ tag: 'v1.2.3', annotated: true, cliSha: tagObjectSha })
+
+      expect(run.status, run.text).not.toBe(0)
+      expect(run.text).toContain('not the requested cli_sha')
+      expect(run.output).not.toContain('tag=')
+    },
+  )
+
+  it.skipIf(skipOnWindows)('refuses a cli_sha that is not the tagged commit', async () => {
+    const run = await dispatchRun({ tag: 'v1.2.3', cliSha: '0'.repeat(40) })
+
+    expect(run.status, run.text).not.toBe(0)
+    expect(run.text).toContain('not the requested cli_sha')
+    expect(run.output).not.toContain('tag=')
+  })
+
+  for (const cliSha of ['', 'abc123', 'A'.repeat(40), 'g'.repeat(40), `${'a'.repeat(39)}z`]) {
+    it.skipIf(skipOnWindows)(
+      `refuses a cli_sha that is not 40 lowercase hex: "${cliSha}"`,
+      async () => {
+        const run = await dispatchRun({ tag: 'v1.2.3', cliSha })
+
+        expect(run.status, run.text).not.toBe(0)
+        expect(run.text).toContain('40-character lowercase hex')
+        expect(run.output).not.toContain('tag=')
+      },
+    )
+  }
 
   it.skipIf(skipOnWindows)(
     'accepts a prerelease tag in the shape parseVersion supports',
@@ -231,16 +301,104 @@ describe('release workflow: publish started by hand', () => {
     expect(run.output).not.toContain('tag=')
   })
 
-  it.skipIf(skipOnWindows)('refuses a release_check that is not a GitHub Actions run', async () => {
-    const run = await dispatchRun({
-      tag: 'v1.2.3',
-      releaseCheck: 'https://example.test/actions/runs/1',
-    })
+  it.skipIf(skipOnWindows)(
+    'refuses a release_check run in this repository, so the smoke cannot self-certify',
+    async () => {
+      const run = await dispatchRun({
+        tag: 'v1.2.3',
+        releaseCheck: `https://github.com/${thisRepository}/actions/runs/1234567890`,
+      })
 
-    expect(run.status, run.text).not.toBe(0)
-    expect(run.text).toContain('release_check must link to a GitHub Actions run')
-    expect(run.output).not.toContain('tag=')
-  })
+      expect(run.status, run.text).not.toBe(0)
+      expect(run.text).toContain('must be an external run')
+      expect(run.output).not.toContain('tag=')
+    },
+  )
+
+  it.skipIf(skipOnWindows)(
+    'refuses a this-repository URL whatever its case or trailing characters',
+    async () => {
+      const run = await dispatchRun({
+        tag: 'v1.2.3',
+        releaseCheck: `https://github.com/${thisRepository.toUpperCase()}/actions/runs/1`,
+      })
+
+      expect(run.status, run.text).not.toBe(0)
+      expect(run.text).toContain('must be an external run')
+    },
+  )
+
+  const malformedReleaseChecks = [
+    'https://example.test/actions/runs/1',
+    'https://github.com/example-org/staging-evidence/actions/runs/not-a-number',
+    'https://github.com/example-org/staging-evidence/actions/runs/',
+    'https://github.com/example-org/actions/runs/1',
+    'http://github.com/example-org/staging-evidence/actions/runs/1',
+    'https://github.com/example-org/staging-evidence/actions/runs/1?foo=bar',
+    'https://github.com/example-org/staging-evidence/actions/runs/1/attempts/2',
+    'https://gitlab.com/example-org/staging-evidence/actions/runs/1',
+    'https://github.com.example.test/example-org/staging-evidence/actions/runs/1',
+    '',
+  ]
+  for (const releaseCheck of malformedReleaseChecks) {
+    it.skipIf(skipOnWindows)(
+      `refuses a release_check that is not a concrete external Actions run: "${releaseCheck}"`,
+      async () => {
+        const run = await dispatchRun({ tag: 'v1.2.3', releaseCheck })
+
+        expect(run.status, run.text).not.toBe(0)
+        expect(run.text).toContain('release_check must be a https://github.com/')
+        expect(run.output).not.toContain('tag=')
+      },
+    )
+  }
+
+  it.skipIf(skipOnWindows)(
+    'refuses a matching cli_sha when HEAD is not that commit (dispatch from a branch)',
+    async () => {
+      const { root, sha } = await makeTaggedCommit('v1.2.3')
+      await writeFile(join(root, 'later.txt'), 'later\n')
+      execFileSync('git', ['add', '.'], { cwd: root })
+      execFileSync('git', ['commit', '-q', '-m', 'later'], { cwd: root })
+      const output = join(root, 'github-output')
+      const summary = join(root, 'step-summary')
+      await writeFile(output, '')
+      await writeFile(summary, '')
+
+      const result = spawnSync(
+        'bash',
+        ['-e', '-c', runBlock(workflow, 'Resolve the release tag')],
+        {
+          cwd: root,
+          env: {
+            ...process.env,
+            ...workflowDispatchEvent,
+            INPUT_TAG: 'v1.2.3',
+            CLI_SHA: sha,
+            RELEASE_CHECK: externalReleaseCheck,
+            REPOSITORY: thisRepository,
+            GITHUB_OUTPUT: output,
+            GITHUB_STEP_SUMMARY: summary,
+          },
+          encoding: 'utf8',
+        },
+      )
+
+      expect(result.status, commandOutput(result)).not.toBe(0)
+      expect(commandOutput(result)).toContain('Checked-out HEAD is')
+      expect(await readFile(output, 'utf8')).not.toContain('tag=')
+    },
+  )
+
+  it.skipIf(skipOnWindows)(
+    'runs identically under a normal event, since it does not branch on the event',
+    async () => {
+      const run = await dispatchRun({ tag: 'v1.2.3', event: normalEvent })
+
+      expect(run.status, run.text).toBe(0)
+      expect(run.output).toContain('tag=v1.2.3')
+    },
+  )
 
   // A tag created from each value proves the shape check, not the missing-ref
   // check, is what refuses it: git accepts every one of these as a ref name.
@@ -254,94 +412,81 @@ describe('release workflow: publish started by hand', () => {
     })
   }
 
-  it('needs an existing tag and a link to the passing live release check', () => {
+  it('needs an existing tag, its commit SHA and an external evidence run', () => {
     const dispatch = workflow.slice(
       workflow.indexOf('workflow_dispatch:'),
       workflow.indexOf('permissions:'),
     )
     expect(dispatch).toContain('inputs:')
     expect(dispatch).toMatch(/tag:[\s\S]*?required: true/)
+    expect(dispatch).toMatch(/cli_sha:[\s\S]*?required: true/)
     expect(dispatch).toMatch(/release_check:[\s\S]*?required: true/)
     expect(workflow).toContain("github.event_name == 'workflow_dispatch'")
-    expect(workflow).toContain("format('refs/tags/{0}', inputs.tag)")
+    expect(workflow).toMatch(/^\s+ref: refs\/tags\/\$\{\{ inputs\.tag \}\}$/m)
     const resolve = stepText(workflow, 'Resolve the release tag')
     expect(resolve).toContain('does not exist')
-    expect(resolve).toContain('https://github.com/*/actions/runs/*')
+    expect(resolve).toContain('refs/tags/$INPUT_TAG^{commit}')
+    expect(resolve).toContain('actions/runs/[0-9]+')
+    expect(resolve).toContain('must be an external run')
     expect(resolve).toContain('GITHUB_STEP_SUMMARY')
+    // The workflow records that the evidence came from the maintainer and
+    // cannot read its conclusion; it never claims to have verified the run.
+    expect(resolve).toContain("cannot read that run's conclusion")
+    expect(resolve).toContain('supplied by the maintainer')
+  })
+})
+
+describe('release workflow: safe manual publication', () => {
+  it('serializes publication and refuses an existing release before build work', () => {
+    expect(workflow).toMatch(
+      /^concurrency:\s*\n(?:\s+#.*\n)*\s+group:\s*publish-release\s*\n\s+cancel-in-progress:\s*false\s*$/m,
+    )
+    const resolveAt = workflow.indexOf('- name: Resolve the release tag')
+    const duplicateAt = workflow.indexOf('- name: Refuse an already published release')
+    const buildAt = workflow.indexOf('- name: Require the tag to match package.json')
+    expect(duplicateAt).toBeGreaterThan(resolveAt)
+    expect(duplicateAt).toBeLessThan(buildAt)
+  })
+
+  it.skipIf(skipOnWindows)('runs the duplicate-release guard against gh', async () => {
+    const run = async (alreadyReleased: boolean) => {
+      const root = await makeTempDir('ocbox-release-duplicate-')
+      const gh = join(root, 'gh')
+      await writeFile(gh, `#!/bin/sh\nexit ${alreadyReleased ? 0 : 1}\n`)
+      await chmod(gh, 0o755)
+      const result = spawnSync(
+        'bash',
+        ['-e', '-c', runBlock(workflow, 'Refuse an already published release')],
+        {
+          cwd: root,
+          env: {
+            ...process.env,
+            PATH: `${root}:${process.env['PATH'] ?? ''}`,
+            RELEASE_TAG: 'v9.9.9',
+            GH_TOKEN: 'fixture-token-not-a-real-secret',
+          },
+          encoding: 'utf8',
+        },
+      )
+      return result
+    }
+
+    expect((await run(false)).status).toBe(0)
+    const existing = await run(true)
+    expect(existing.status).not.toBe(0)
+    expect(commandOutput(existing)).toContain('already published')
   })
 })
 
 describe('release workflow: tag matches package.json', () => {
   const script = () => runBlock(workflow, 'Require the tag to match package.json')
 
-  it('resolves the tag from the smoke-tested commit, not the workflow ref', () => {
-    const resolve = stepText(workflow, 'Resolve the release tag')
-    expect(resolve).toMatch(/HEAD_SHA:\s*\$\{\{\s*github\.event\.workflow_run\.head_sha\s*\}\}/)
-    expect(resolve).toMatch(
-      /HEAD_BRANCH:\s*\$\{\{\s*github\.event\.workflow_run\.head_branch\s*\}\}/,
-    )
-    expect(resolve).toContain("--list 'v*'")
+  it('checks the tag the resolve step read from the dispatch input', () => {
     expect(stepText(workflow, 'Require the tag to match package.json')).toMatch(
       /RELEASE_TAG:\s*\$\{\{\s*steps\.tag\.outputs\.tag\s*\}\}/,
     )
+    expect(workflow).toMatch(/^\s+ref: refs\/tags\/\$\{\{ inputs\.tag \}\}$/m)
   })
-
-  it.skipIf(skipOnWindows)(
-    'finds the v* tag on the smoke-tested commit when head_branch is empty',
-    async () => {
-      const { root, sha } = await makeTaggedCommit('v1.2.3')
-      const output = join(root, 'github-output')
-      await writeFile(output, '')
-
-      const result = spawnSync(
-        'bash',
-        ['-e', '-c', runBlock(workflow, 'Resolve the release tag')],
-        {
-          cwd: root,
-          env: {
-            ...process.env,
-            ...workflowRunEvent,
-            HEAD_SHA: sha,
-            HEAD_BRANCH: '',
-            GITHUB_OUTPUT: output,
-          },
-          encoding: 'utf8',
-        },
-      )
-
-      expect(result.status, commandOutput(result)).toBe(0)
-      expect(await readFile(output, 'utf8')).toContain('tag=v1.2.3')
-    },
-  )
-
-  it.skipIf(skipOnWindows)(
-    'publishes nothing when the smoke-tested commit has no v* tag',
-    async () => {
-      const { root, sha } = await makeTaggedCommit()
-      const output = join(root, 'github-output')
-      await writeFile(output, '')
-
-      const result = spawnSync(
-        'bash',
-        ['-e', '-c', runBlock(workflow, 'Resolve the release tag')],
-        {
-          cwd: root,
-          env: {
-            ...process.env,
-            ...workflowRunEvent,
-            HEAD_SHA: sha,
-            HEAD_BRANCH: 'main',
-            GITHUB_OUTPUT: output,
-          },
-          encoding: 'utf8',
-        },
-      )
-
-      expect(result.status, commandOutput(result)).toBe(0)
-      expect(await readFile(output, 'utf8')).toContain('tag=\n')
-      expect(commandOutput(result)).toContain('nothing to publish')
-    },
-  )
 
   it.skipIf(skipOnWindows)('accepts v<version> from package.json', async () => {
     const root = await makeTempDir('ocbox-release-tag-')
@@ -486,6 +631,37 @@ describe('release workflow: published assets', () => {
 
   it('requires exactly three files before publishing', () => {
     expect(checkStep()).toContain('-ne 3')
+  })
+
+  it('starts the published-install acceptance workflow after the release', () => {
+    const dispatchStep = stepText(workflow, 'Start the published-install acceptance workflow')
+    // `gh workflow run` is the documented dispatch path that does run for a
+    // GITHUB_TOKEN-created release, unlike `release: published`.
+    expect(dispatchStep.replace(/\s+/g, ' ')).toContain(
+      'gh workflow run published-install.yml --ref main --field tag="$RELEASE_TAG"',
+    )
+    expect(dispatchStep).toMatch(/GH_TOKEN:\s*\$\{\{\s*secrets\.GITHUB_TOKEN\s*\}\}/)
+    expect(dispatchStep).toMatch(/RELEASE_TAG:\s*\$\{\{\s*steps\.tag\.outputs\.tag\s*\}\}/)
+    // The step must follow the release upload; a dispatch before the assets
+    // exist would run the acceptance jobs against a missing release.
+    expect(
+      workflow.indexOf('- name: Start the published-install acceptance workflow'),
+    ).toBeGreaterThan(workflow.indexOf('- name: Publish the GitHub release'))
+    // No alternate trigger path: the release must not rely on `release: published`
+    // and must not send a repository_dispatch.
+    expect(workflow).not.toMatch(/^\s*release:\s*$/m)
+    expect(workflow).not.toContain('repository_dispatch')
+  })
+
+  it('grants only contents: write and actions: write, nothing broader', () => {
+    const permissions = workflow.slice(workflow.indexOf('permissions:'), workflow.indexOf('jobs:'))
+    expect(permissions).toMatch(/^\s+contents:\s*write\s*$/m)
+    expect(permissions).toMatch(/^\s+actions:\s*write\s*$/m)
+    // Write scopes beyond those two would widen the token this workflow needs.
+    for (const scope of ['packages', 'pull-requests', 'issues', 'deployments', 'id-token']) {
+      expect(permissions).not.toMatch(new RegExp(`^\\s+${scope}:`, 'm'))
+    }
+    expect(permissions).not.toMatch(/permissions:\s*write-all/)
   })
 })
 
