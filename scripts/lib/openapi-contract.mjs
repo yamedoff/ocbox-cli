@@ -69,8 +69,12 @@ function emitType(schema) {
   const typeList = Array.isArray(declared) ? declared : declared === undefined ? [] : [declared]
   const parts = typeList.map((single) => {
     switch (single) {
-      case 'array':
-        return `readonly ${emitType(schema.items)}[]`
+      case 'array': {
+        const item = emitType(schema.items)
+        // A union item type needs its own parentheses: `readonly "a" | "b"[]` is a
+        // syntax error, `readonly ("a" | "b")[]` is not.
+        return item.includes(' | ') ? `readonly (${item})[]` : `readonly ${item}[]`
+      }
       case 'boolean':
         return 'boolean'
       case 'integer':
@@ -146,22 +150,80 @@ function pathParameterNames(path) {
   return [...path.matchAll(/\{([^}]+)\}/g)].map((match) => match[1])
 }
 
+/** The request media types the generator knows how to serialize. */
+const JSON_MEDIA_TYPE = 'application/json'
+const FORM_MEDIA_TYPE = 'application/x-www-form-urlencoded'
+
+/**
+ * Picks the declared JSON or form schema of a request body. The route model
+ * carries the media type with the schema so rendering can encode it: JSON
+ * stays `JSON.stringify`, form bodies become `URLSearchParams`. The declared
+ * schema is kept as written so the emitted body type stays the named one, and
+ * a form body also carries its resolved schema, whose property names the
+ * `URLSearchParams` rendering reads.
+ */
 function requestBodySchema(document, operation) {
   const requestBody = resolveNode(document, operation.requestBody)
   if (!isRecord(requestBody) || !isRecord(requestBody.content)) return null
-  const json = requestBody.content['application/json']
-  if (!isRecord(json)) return null
-  return json.schema ?? null
+  for (const mediaType of [JSON_MEDIA_TYPE, FORM_MEDIA_TYPE]) {
+    const media = requestBody.content[mediaType]
+    if (!isRecord(media)) continue
+    const schema = media.schema
+    if (schema === undefined || schema === null) continue
+    const resolvedForm = mediaType === FORM_MEDIA_TYPE ? resolveNode(document, schema) : null
+    return { formSchema: isRecord(resolvedForm) ? resolvedForm : null, mediaType, schema }
+  }
+  return null
 }
 
-function responseSchema(operation) {
+/**
+ * The JSON schema of a response component. The response `$ref` is resolved so
+ * a named component (`#/components/responses/Actor`) is read; the schema inside
+ * stays as written, so a `$ref` body still emits its named type.
+ */
+function responseJsonSchema(document, response) {
+  const resolved = resolveNode(document, response)
+  if (!isRecord(resolved) || !isRecord(resolved.content)) return null
+  const json = resolved.content[JSON_MEDIA_TYPE]
+  if (!isRecord(json)) return null
+  const schema = json.schema
+  return isRecord(schema) || Array.isArray(schema) ? schema : null
+}
+
+/** The emitted TypeScript type a response schema describes, or null. */
+function responseSchemaType(schema) {
+  if (schema === null) return null
+  const type = emitType(schema)
+  return type === 'unknown' ? null : type
+}
+
+/**
+ * The declared failure types of one operation. Every non-2xx response with a
+ * JSON body contributes the type its schema describes; a schema that emits the
+ * fallback `unknown` contributes nothing. The order the statuses appear in the
+ * contract is kept so generation stays deterministic, and a repeated type is
+ * listed once.
+ */
+function failureTypes(document, operation) {
+  const responses = isRecord(operation.responses) ? operation.responses : {}
+  const types = []
+  for (const [status, response] of Object.entries(responses)) {
+    if (/^2/.test(status)) continue
+    const type = responseSchemaType(responseJsonSchema(document, response))
+    if (type !== null && !types.includes(type)) types.push(type)
+  }
+  return types
+}
+
+/** The success body schema of an operation, resolved through any `$ref`. */
+function responseSchema(document, operation) {
   const responses = isRecord(operation.responses) ? operation.responses : {}
   for (const status of ['200', '201', '202', '204']) {
     const response = responses[status]
-    if (!isRecord(response)) continue
-    if (!isRecord(response.content)) return null
-    const json = response.content['application/json']
-    return isRecord(json) ? (json.schema ?? null) : null
+    if (response === undefined) continue
+    const schema = responseJsonSchema(document, response)
+    if (schema === null) continue
+    return schema
   }
   return null
 }
@@ -176,11 +238,14 @@ export function buildRoutes(document) {
       const operation = pathItem[method]
       if (!isRecord(operation) || typeof operation.operationId !== 'string') continue
       const parameters = resolveParameters(document, pathItem, operation)
-      const bodySchema = requestBodySchema(document, operation)
+      const body = requestBodySchema(document, operation)
       const requestBody = resolveNode(document, operation.requestBody)
       routes.push({
+        bodyFormSchema: body?.formSchema ?? null,
+        bodyMediaType: body?.mediaType ?? null,
         bodyRequired: isRecord(requestBody) && requestBody.required === true,
-        bodySchema,
+        bodySchema: body?.schema ?? null,
+        failureTypes: failureTypes(document, operation),
         idempotencyRequired: method !== 'get' && operation['x-idempotency'] !== 'none',
         method,
         operationId: operation.operationId,
@@ -194,46 +259,107 @@ export function buildRoutes(document) {
         queryParameters: parameters
           .filter((parameter) => parameter.in === 'query')
           .map((parameter) => ({ name: parameter.name, type: parameterType(parameter) })),
-        responseSchema: responseSchema(operation),
+        responseSchema: responseSchema(document, operation),
       })
     }
   }
   return routes
 }
 
+/**
+ * The argument fields of a route, each with its own requiredness. The flag is
+ * kept beside the text because an inline object type carries `?:` inside its
+ * members: a substring check would read a required body as optional.
+ */
 function argFields(route) {
   const fields = []
   if (route.pathParameters.length > 0) {
     const members = route.pathParameters.map(
       (parameter) => `readonly ${propertyName(parameter.name)}: ${parameter.type}`,
     )
-    fields.push(`readonly path: { ${members.join('; ')} }`)
+    fields.push({ required: true, text: `readonly path: { ${members.join('; ')} }` })
   }
   if (route.queryParameters.length > 0) {
     const members = route.queryParameters.map(
       (parameter) => `readonly ${propertyName(parameter.name)}?: ${parameter.type}`,
     )
-    fields.push(`readonly query?: { ${members.join('; ')} }`)
+    fields.push({ required: false, text: `readonly query?: { ${members.join('; ')} }` })
   }
   if (route.bodySchema !== null) {
-    const optional = route.bodyRequired ? '' : '?'
-    fields.push(`readonly body${optional}: ${emitType(route.bodySchema)}`)
+    // A declared body is required unless the contract says otherwise; a form
+    // endpoint has nothing to send without one, so its body is always required.
+    const required = route.bodyRequired || route.bodyMediaType === FORM_MEDIA_TYPE
+    const optional = required ? '' : '?'
+    fields.push({ required, text: `readonly body${optional}: ${emitType(route.bodySchema)}` })
   }
-  if (route.idempotencyRequired) fields.push('readonly idempotencyKey: string')
-  fields.push('readonly signal?: AbortSignal')
+  if (route.idempotencyRequired)
+    fields.push({ required: true, text: 'readonly idempotencyKey: string' })
+  fields.push({ required: false, text: 'readonly signal?: AbortSignal' })
   return fields
 }
 
 function renderArgumentList(route) {
   const fields = argFields(route)
-  const hasRequired = fields.some((field) => !field.includes('?:'))
+  const hasRequired = fields.some((field) => field.required)
   const optional = hasRequired ? '' : '?'
-  return `args${optional}: { ${fields.join('; ')} }`
+  return `args${optional}: { ${fields.map((field) => field.text).join('; ')} }`
 }
 
 function outputType(route) {
   if (route.responseSchema === null) return 'unknown'
-  return `${emitType(route.responseSchema)} | ErrorEnvelope`
+  const success = emitType(route.responseSchema)
+  // The declared failure shapes ride beside the fallback every route already
+  // has, so a refusal body a caller reads is typed as the contract describes.
+  const failures = route.failureTypes.filter((type) => type !== 'ErrorEnvelope' && type !== success)
+  return [...new Set([success, 'ErrorEnvelope', ...failures])].join(' | ')
+}
+
+/** Whether a form field's schema is an array, whose name repeats per item. */
+function formFieldIsArray(property) {
+  if (!isRecord(property)) return false
+  return Array.isArray(property.type) ? property.type.includes('array') : property.type === 'array'
+}
+
+/**
+ * Renders the `URLSearchParams` that carries a form body. Every declared field
+ * is optional except those the schema requires; `undefined` is skipped so an
+ * absent optional field is never sent as the string `undefined`, and an array
+ * field appends one entry per item, which is how `application/x-www-form-
+ * urlencoded` repeats a name.
+ */
+function renderFormBody(route, indent) {
+  const lines = [`${indent}const form = new URLSearchParams()`]
+  const schema = route.bodyFormSchema
+  const properties = isRecord(schema) && isRecord(schema.properties) ? schema.properties : null
+  if (properties === null) {
+    lines.push(
+      `${indent}for (const [key, value] of Object.entries(args.body as Readonly<Record<string, unknown>>)) {`,
+    )
+    lines.push(`${indent}  if (value === undefined) continue`)
+    lines.push(`${indent}  if (Array.isArray(value)) {`)
+    lines.push(`${indent}    for (const item of value) form.append(key, String(item))`)
+    lines.push(`${indent}  } else {`)
+    lines.push(`${indent}    form.set(key, String(value))`)
+    lines.push(`${indent}  }`)
+    lines.push(`${indent}}`)
+    return lines
+  }
+  for (const [name, property] of Object.entries(properties)) {
+    const access = `args.body.${propertyName(name)}`
+    const literalName = literal(name)
+    if (formFieldIsArray(property)) {
+      lines.push(`${indent}if (${access} !== undefined) {`)
+      lines.push(
+        `${indent}  for (const value of ${access}) form.append(${literalName}, String(value))`,
+      )
+      lines.push(`${indent}}`)
+    } else {
+      lines.push(
+        `${indent}if (${access} !== undefined) form.set(${literalName}, String(${access}))`,
+      )
+    }
+  }
+  return lines
 }
 
 function renderOperation(route) {
@@ -255,7 +381,10 @@ function renderOperation(route) {
     lines.push('      }')
   }
   lines.push('      const headers: Record<string, string> = { ...defaultHeaders }')
-  if (route.bodySchema !== null) {
+  if (route.bodySchema !== null && route.bodyMediaType === FORM_MEDIA_TYPE) {
+    lines.push(`      headers['content-type'] = ${literal(FORM_MEDIA_TYPE)}`)
+    lines.push(...renderFormBody(route, '      '))
+  } else if (route.bodySchema !== null) {
     lines.push("      if (args?.body !== undefined) headers['content-type'] = 'application/json'")
   }
   if (route.idempotencyRequired) {
@@ -264,7 +393,9 @@ function renderOperation(route) {
   lines.push('      const response = await transport.fetch(url, {')
   lines.push(`        method: ${literal(route.method.toUpperCase())},`)
   lines.push('        headers,')
-  if (route.bodySchema !== null) {
+  if (route.bodySchema !== null && route.bodyMediaType === FORM_MEDIA_TYPE) {
+    lines.push('        body: form.toString(),')
+  } else if (route.bodySchema !== null) {
     lines.push('        ...(args?.body === undefined ? {} : { body: JSON.stringify(args.body) }),')
   }
   lines.push('        ...(args?.signal === undefined ? {} : { signal: args.signal }),')

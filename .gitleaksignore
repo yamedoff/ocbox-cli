@@ -13,3 +13,15 @@ aa16461b71844f47196c34be577f1bb7d406223b:test/lifecycle/session-ref-and-refusals
 # Synthetic OAuth token fixture in the server contract test (commit 8d78bb8), replaced with plain placeholders since.
 8d78bb893d76e184cd155cd067354ca0319ac760:test/auth/server-contract.test.ts:generic-api-key:24
 8d78bb893d76e184cd155cd067354ca0319ac760:test/auth/server-contract.test.ts:generic-api-key:28
+# Two public identifiers the generated client must embed for its drift gate: the pinned
+# product commit (line 12) and the vendored contract's SHA-256 (line 13). Neither is a
+# credential; the Gitleaks generic-api-key rule reads the 40- and 64-hex values as keys.
+ac922be7d3075bca8ca7138c73076b2f9a13508d:src/api/generated/client.ts:generic-api-key:12
+ac922be7d3075bca8ca7138c73076b2f9a13508d:src/api/generated/client.ts:generic-api-key:13
+# The same two public identifiers after the OCB-A61 re-vendor commit that repinned the
+# contract (product 9e08c89fb). Exact fingerprints, not a rule or file allowance.
+6327d0ed10ef2049679a470c78a7149380305d18:src/api/generated/client.ts:generic-api-key:12
+6327d0ed10ef2049679a470c78a7149380305d18:src/api/generated/client.ts:generic-api-key:13
+# The batch 7 refresh updates those same public drift-gate identifiers (product 47c17e091).
+5619c7738d9d3aa47de7c8b31a3714b756e80ede:src/api/generated/client.ts:generic-api-key:12
+5619c7738d9d3aa47de7c8b31a3714b756e80ede:src/api/generated/client.ts:generic-api-key:13

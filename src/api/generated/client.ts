@@ -1,16 +1,16 @@
 /**
  * Generated from openapi/openapi.yaml. DO NOT EDIT BY HAND.
  *
- * Pinned source commit: unavailable
- * Pinned source SHA-256: ee20412ee0be5d0776fd511c4addaf2332e270d72901622a92aff599b4aed7d0
+ * Pinned source commit: 47c17e0919df91bbc23212b0ccb19b69b0794816
+ * Pinned source SHA-256: e11193682d12f7f49ace6673d3971a2a7a57dd8447d238bb66299f942814751c
  * Regenerate with: pnpm run api:generate
  *
  * This file depends only on the standard Web Fetch surface provided by the
  * Node runtime. It never imports private implementation or domain code.
  */
 
-export const OPENAPI_SOURCE_COMMIT = "unavailable" as const
-export const OPENAPI_CHECKSUM = "sha256:ee20412ee0be5d0776fd511c4addaf2332e270d72901622a92aff599b4aed7d0" as const
+export const OPENAPI_SOURCE_COMMIT = "47c17e0919df91bbc23212b0ccb19b69b0794816" as const
+export const OPENAPI_CHECKSUM = "sha256:e11193682d12f7f49ace6673d3971a2a7a57dd8447d238bb66299f942814751c" as const
 
 export interface ApiTransport {
   fetch(input: string | URL | Request, init?: RequestInit): Promise<Response>
@@ -34,6 +34,7 @@ export interface ApiResult<ResponseType> {
 }
 
 export interface SourceFilesPushRequest {
+  readonly force?: boolean
   readonly files: readonly { readonly path: string; readonly content: string; readonly mode?: number }[]
   readonly sessionId?: string
   readonly idempotencyKey?: string
@@ -48,6 +49,7 @@ export interface CasPlanRequest {
 export interface CasApplyRequest {
   readonly version: number
   readonly planId: string
+  readonly overwriteBoxEdits?: boolean
 }
 
 export interface CasCheckRequest {
@@ -188,7 +190,11 @@ export interface SafeError {
   readonly limitValue?: number
   readonly planId?: string
   readonly snapshotId?: string
-  readonly reason?: "provider_region_unavailable" | "provider_toolbox_unreachable" | "provider_timeout" | "provider_refused" | "provider_error" | "box_stopped" | "box_destroyed" | "user_active_limit" | "global_capacity" | "admission_closed" | "budget_exhausted" | "gpu_budget_exhausted" | "spec_not_allowed" | "admission_unavailable" | "workspace_busy" | "source_apply_revoked" | "execution_cleanup_required" | "activation_pending" | "execution_limit_reached" | "manifest_invalid" | "plan_expired" | "blob_hash_mismatch" | "fetch_failed" | "apply_failed" | "path_conflict" | "disk_full" | "api_provider_storage_unavailable" | "account_store_full"
+  readonly conflictPaths?: readonly string[]
+  readonly conflictCount?: number
+  readonly gpuAlternatives?: readonly GpuAlternative[]
+  readonly providerCode?: string
+  readonly reason?: "provider_region_unavailable" | "provider_toolbox_unreachable" | "provider_timeout" | "provider_refused" | "provider_error" | "box_stopped" | "box_destroyed" | "user_active_limit" | "global_capacity" | "admission_closed" | "budget_exhausted" | "gpu_budget_exhausted" | "gpu_unavailable" | "billing_required" | "credit_exhausted" | "plan_hours_exhausted" | "spec_not_allowed" | "admission_unavailable" | "workspace_busy" | "source_apply_revoked" | "execution_cleanup_required" | "activation_pending" | "execution_limit_reached" | "manifest_invalid" | "plan_expired" | "blob_hash_mismatch" | "fetch_failed" | "apply_failed" | "path_conflict" | "disk_full" | "api_provider_storage_unavailable" | "account_store_full"
 }
 
 export interface User {
@@ -267,7 +273,7 @@ export interface Session {
   readonly rawState: string
   readonly sandboxes: readonly SandboxBinding[]
   readonly primarySandboxId: string | null
-  readonly failure?: { readonly reasonCode: string; readonly nextStep: string }
+  readonly failure?: { readonly reasonCode: string; readonly nextStep: string; readonly limitName?: string; readonly limitValue?: number; readonly retryAfterSeconds?: number; readonly providerCode?: string }
 }
 
 export interface ResourceLink {
@@ -313,7 +319,7 @@ export interface Execution {
   readonly state: "pending" | "running" | "completed" | "cancelled" | "failed"
   readonly command: string
   readonly exitCode: number | null
-  readonly failureKind: "command" | "infrastructure" | null
+  readonly failureKind: "command" | "timeout" | "infrastructure" | null
   readonly failure: SafeError | null
   readonly hold?: SafeError
   readonly truncated: boolean
@@ -347,6 +353,12 @@ export interface InfrastructureResult {
 
 export interface CancelledResult {
   readonly kind: "cancelled"
+  readonly stdout?: string
+  readonly stderr?: string
+  readonly truncated?: boolean
+  readonly outputBytes?: number
+  readonly outputLimitBytes?: number
+  readonly encoding?: { readonly stdout: "utf-8" | "utf-8-lossy"; readonly stderr: "utf-8" | "utf-8-lossy" }
 }
 
 export type ExecutionResult = CommandResult | InfrastructureResult | CancelledResult
@@ -378,17 +390,6 @@ export interface SourceVerification {
   readonly verified: boolean
 }
 
-export interface Preview {
-  readonly id: string
-  readonly createdAt: string
-  readonly updatedAt: string
-  readonly sessionId: string
-  readonly state: "active" | "deleted"
-  readonly url: string
-  readonly port: number
-  readonly expiresAt: string
-}
-
 export interface BoxSizePrice {
   readonly microUsdPerHour: number
 }
@@ -415,6 +416,11 @@ export interface GpuCheckProblem {
   readonly message: string
   readonly requested: string
   readonly availableNow: readonly string[]
+}
+
+export interface GpuAlternative {
+  readonly sizeId: string
+  readonly gpu: GpuShape
 }
 
 export interface GpuCheckAlternative {
@@ -456,6 +462,17 @@ export interface EnvironmentPage {
 export interface SessionPage {
   readonly data: readonly Session[]
   readonly nextCursor: string | null
+}
+
+export interface SessionSnapshot {
+  readonly id: string
+  readonly createdAt: string
+  readonly sizeBytes?: number
+  readonly memoryBytes?: number
+}
+
+export interface SessionSnapshotList {
+  readonly snapshots: readonly SessionSnapshot[]
 }
 
 export interface OperationPage {
@@ -512,11 +529,6 @@ export interface UploadSourceChunkRequest {
   readonly checksum: string
 }
 
-export interface CreatePreviewRequest {
-  readonly port: number
-  readonly ttlSeconds?: number
-}
-
 export interface SecretReferencePage {
   readonly data: readonly SecretReference[]
   readonly nextCursor: string | null
@@ -546,308 +558,173 @@ export interface DeleteConfirmationRequest {
   readonly confirmInUse?: boolean
 }
 
-export interface EnvironmentConfiguration {
-  readonly environmentId: string
-  readonly projectId: string
-  readonly variables: readonly NonSecretVariable[]
-  readonly policy: EnvironmentPolicy
-  readonly secretOrder: readonly string[]
-  readonly updatedAt: string
+export interface ActorResponse {
+  readonly actor: Actor
 }
 
-export interface NonSecretVariable {
-  readonly name: string
-  readonly value: string
-}
-
-export interface EnvironmentPolicy {
-  readonly egressMode: "open"
-  readonly requireHostAllowlist: boolean
-}
-
-export interface UpdateEnvironmentConfigurationRequest {
-  readonly variables: readonly NonSecretVariable[]
-  readonly secretOrder: readonly string[]
-}
-
-export interface RequestMagicLinkRequest {
-  readonly email: string
-  readonly redirectTo?: string
-}
-
-export interface MagicLinkAccepted {
-  readonly accepted: boolean
-}
-
-export interface ConsumeMagicLinkRequest {
-  readonly token: string
-}
-
-export interface StartGithubLoginRequest {
-  readonly redirectTo: string
-}
-
-export interface GithubLoginStart {
-  readonly authorizationUrl: string
-  readonly state: string
-}
-
-export interface CompleteGithubLoginRequest {
-  readonly state: string
-  readonly providerCode: string
-}
-
-export interface AuthIdentity {
-  readonly subject: string
-  readonly audience: "cli" | "mcp"
-  readonly scopes: readonly string[]
-  readonly expiresAt: string
-}
-
-export interface WebSession {
-  readonly id: string
+export interface Actor {
   readonly userId: string
-  readonly authMethod: "github" | "magic_link"
-  readonly createdAt: string
-  readonly expiresAt: string
-}
-
-export interface WebSessionIssued {
-  readonly session: WebSession
-  readonly csrfToken: string
-  readonly redirectTo?: string
-}
-
-export interface StartCliAuthorizationRequest {
-  readonly clientId: string
-  readonly redirectUri: string
-  readonly codeChallenge: string
-  readonly codeChallengeMethod: "S256"
-  readonly audience: "cli" | "mcp"
-  readonly scope: string
-  readonly state: string
-  readonly consent?: { readonly consentId: string; readonly approve: boolean }
-}
-
-export type CliAuthorizationStart = { readonly status: "consent_required"; readonly consentId: string; readonly clientId: string; readonly audience: "cli" | "mcp"; readonly scopes: readonly string[] } | { readonly status: "authorized"; readonly redirectUri: string; readonly expiresAt: string }
-
-export interface CliTokenRequest {
-  readonly clientId: string
-  readonly grantType: "authorization_code" | "refresh_token"
-  readonly code?: string
-  readonly redirectUri?: string
-  readonly codeVerifier?: string
-  readonly refreshToken?: string
-}
-
-export interface CliTokenPair {
-  readonly accessToken: string
-  readonly tokenType: "Bearer"
-  readonly expiresIn: number
-  readonly scope: string
-  readonly refreshToken: string
-}
-
-export interface RevokeTokenRequest {
+  readonly email: string
+  readonly role: string
+  readonly via: "session" | "bearer"
   readonly clientId?: string
+  readonly scopes: readonly string[] | "all"
+  readonly expiresAt?: string
+}
+
+export interface ApiMeta {
+  readonly minCliVersion: string
+}
+
+export interface AuthRefusal {
+  readonly code: "AUTH_REFUSED" | "RATE_LIMITED"
+  readonly reasonCode: string
+  readonly message: string
+  readonly nextStep: string
+  readonly retryable: boolean
+  readonly requestId: string
+}
+
+export interface AuthorizeHop {
+  readonly redirect: boolean
+  readonly url: string
+}
+
+export interface AuthorizeRequest {
+  readonly response_type?: "code"
+  readonly client_id: string
+  readonly redirect_uri?: string
+  readonly scope?: string
+  readonly state?: string
+  readonly code_challenge?: string
+  readonly code_challenge_method?: "S256"
+  readonly resource?: string
+  readonly prompt?: string
+  readonly oauth_query?: string
+}
+
+export interface OAuthTokenRequest {
+  readonly grant_type: "authorization_code" | "refresh_token"
+  readonly client_id?: string
+  readonly client_secret?: string
+  readonly code?: string
+  readonly code_verifier?: string
+  readonly redirect_uri?: string
+  readonly refresh_token?: string
+  readonly resource?: string
+  readonly scope?: string
+}
+
+export interface OAuthTokenResponse {
+  readonly access_token: string
+  readonly token_type: "Bearer"
+  readonly expires_in: number
+  readonly expires_at?: number
+  readonly refresh_token?: string
+  readonly scope: string
+}
+
+export interface OAuthRevokeRequest {
+  readonly client_id: string
+  readonly client_secret?: string
   readonly token: string
+  readonly token_type_hint?: "access_token" | "refresh_token"
 }
 
-export interface GithubInstallation {
-  readonly id: string
-  readonly accountLogin: string
-  readonly status: "active" | "suspended" | "uninstalled"
-  readonly repositorySelection: "all" | "selected"
-  readonly createdAt: string
-  readonly updatedAt: string
-  readonly permissions: { readonly contents: "read"; readonly metadata: "read" }
-  readonly selectedRepositories: readonly GithubRepository[]
+export interface OAuthTokenError {
+  readonly error: string
+  readonly error_description?: string
+  readonly code: "AUTH_REFUSED" | "RATE_LIMITED"
+  readonly reasonCode: string
+  readonly message: string
+  readonly nextStep: string
+  readonly retryable: boolean
+  readonly requestId: string
 }
 
-export interface GithubRepository {
-  readonly ownerLogin: string
-  readonly name: string
+export interface OAuthClientRegistrationRequest {
+  readonly redirect_uris?: readonly string[]
+  readonly scope?: string
+  readonly client_name?: string
+  readonly client_uri?: string
+  readonly logo_uri?: string
+  readonly contacts?: readonly string[]
+  readonly tos_uri?: string
+  readonly policy_uri?: string
+  readonly software_id?: string
+  readonly software_version?: string
+  readonly software_statement?: string
+  readonly post_logout_redirect_uris?: readonly string[]
+  readonly backchannel_logout_uri?: string
+  readonly backchannel_logout_session_required?: boolean
+  readonly token_endpoint_auth_method?: "none" | "client_secret_post" | "client_secret_basic" | "private_key_jwt"
+  readonly jwks?: Record<string, unknown>
+  readonly jwks_uri?: string
+  readonly grant_types?: readonly ("authorization_code" | "refresh_token" | "implicit" | "client_credentials")[]
+  readonly response_types?: readonly "code"[]
+  readonly application_type?: "web" | "native"
+  readonly subject_type?: "public" | "pairwise"
+  readonly dpop_bound_access_tokens?: boolean
+  readonly resources?: readonly string[]
 }
 
-export interface GithubInstallationPage {
-  readonly data: readonly GithubInstallation[]
-  readonly nextCursor: string | null
+export interface OAuthClientRegistration {
+  readonly client_id: string
+  readonly client_secret?: string
+  readonly client_secret_expires_at?: number
+  readonly client_id_issued_at?: number
+  readonly scope?: string
+  readonly client_name?: string
+  readonly redirect_uris?: readonly string[]
+  readonly token_endpoint_auth_method?: "none" | "client_secret_post" | "client_secret_basic" | "private_key_jwt"
+  readonly grant_types?: readonly string[]
+  readonly response_types?: readonly string[]
+  readonly application_type?: "web" | "native"
+  readonly disabled?: boolean
+  readonly dpop_bound_access_tokens?: boolean
 }
 
-export interface ResolveGithubSourceRequest {
-  readonly repositoryOwner: string
-  readonly repositoryName: string
-  readonly ref: string
+export interface OAuthClientRegistrationFailure {
+  readonly error?: string
+  readonly error_description?: string
+  readonly code: "AUTH_REFUSED" | "RATE_LIMITED"
+  readonly reasonCode: string
+  readonly message: string
+  readonly nextStep: string
+  readonly retryable: boolean
+  readonly requestId: string
 }
 
-export interface GithubSourceResolution {
-  readonly resolutionId: string
-  readonly cloneUrl: string
-  readonly commitSha: string
-  readonly ref: string
-  readonly resolvedAt: string
+export interface SignOutResult {
+  readonly success: boolean
 }
 
-export interface BillingWallet {
-  readonly ownerId: string
-  readonly availableMicrocredits: string
-  readonly reservedMicrocredits: string
-  readonly consumedMicrocredits: string
-  readonly expiredMicrocredits: string
-  readonly grantedMicrocredits: string
-  readonly adjustmentsMicrocredits: string
+export interface BillingState {
+  readonly plan: string
+  readonly billing: "none" | "credit" | "exempt"
+  readonly creditMicroUsd: string
+  readonly boxHoursUsed: number
+  readonly boxHoursCap: number | null
+  readonly maxActiveBoxes: number
+  readonly month: string
 }
 
-export interface BillingLot {
-  readonly id: string
-  readonly ownerId: string
-  readonly source: "onboarding" | "purchase" | "campaign" | "refund" | "adjustment"
-  readonly issuedMicrocredits: string
-  readonly remainingMicrocredits: string
-  readonly issuedAt: string
-  readonly expiresAt: string
-  readonly restrictions?: string | null
-  readonly externalRef?: string | null
+export interface BillingCheckoutRequest {
+  readonly product: "credit" | "starter"
 }
 
-export interface BillingLotPage {
-  readonly data: readonly BillingLot[]
-  readonly nextCursor: string | null
+export interface BillingUrl {
+  readonly url: string
 }
 
-export interface BillingLedgerLeg {
-  readonly account: "wallet" | "issuance" | "revenue" | "forfeiture" | "adjustment"
-  readonly amountMicrocredits: string
-  readonly sign: number
+export interface BillingLimitRequestCreate {
+  readonly maxActiveBoxes: number
+  readonly note?: string
 }
 
-export interface BillingLedgerEntry {
-  readonly id: string
-  readonly businessEventId: string
-  readonly kind: "grant" | "purchase" | "refund" | "adjustment" | "correction" | "capture" | "expire" | "release"
-  readonly legs: readonly BillingLedgerLeg[]
-  readonly at: string
-  readonly ownerId: string
-}
-
-export interface BillingLedgerPage {
-  readonly data: readonly BillingLedgerEntry[]
-  readonly nextCursor: string | null
-}
-
-export interface BillingReservation {
-  readonly id: string
-  readonly ownerId: string
-  readonly state: "active" | "captured" | "expired" | "released"
-  readonly reservedMicrocredits: string
-  readonly remainingMicrocredits: string
-  readonly settledMicrocredits: string
-  readonly rateCardVersion: string
-  readonly rateMicrocreditsPerMinute: string
-  readonly createdAt: string
-  readonly updatedAt: string
-  readonly expiresAt: string
-}
-
-export interface CreateBillingReservationRequest {
-  readonly minutes?: number
-  readonly minimumMicrocredits?: string
-  readonly rateCardVersion?: string
-  readonly rateMicrocreditsPerMinute?: string
-}
-
-export interface SettleBillingReservationRequest {
-  readonly minutes?: number
-}
-
-export interface BillingSettlement {
-  readonly reservationId: string
-  readonly captureMicrocredits: string
-  readonly refilled: boolean
-}
-
-export interface BillingUsage {
-  readonly eventId: string
-  readonly ownerId: string
-  readonly billingMode: "managed" | "byok"
-  readonly billable: boolean
-  readonly quantity: string
-  readonly unit: string
-  readonly source: string
-  readonly windowStart: string
-  readonly windowEnd: string
-  readonly ingestedAt: string
-  readonly providerReportId?: string | null
-  readonly sessionId?: string | null
-}
-
-export interface BillingUsagePage {
-  readonly data: readonly BillingUsage[]
-  readonly nextCursor: string | null
-}
-
-export interface IngestBillingUsageRequest {
-  readonly eventId: string
-  readonly billingMode: "managed" | "byok"
-  readonly quantity: string
-  readonly unit: string
-  readonly source: string
-  readonly windowStart: string
-  readonly windowEnd: string
-  readonly providerReportId?: string
-  readonly sessionId?: string
-}
-
-export interface BillingRateCard {
-  readonly version: string
-  readonly kind: string
-  readonly effectiveFrom: string
-  readonly enabled: boolean
-  readonly fixture: boolean
-  readonly microcreditsPerMinute: string
-}
-
-export interface BillingRateCardPage {
-  readonly data: readonly BillingRateCard[]
-  readonly nextCursor: string | null
-}
-
-export interface BillingReconciliation {
-  readonly ownerId: string
-  readonly quarantined: boolean
-  readonly mismatches: readonly string[]
-  readonly alert?: string | null
-  readonly reconciledAt: string
-}
-
-export interface CreateBillingCheckoutRequest {
-  readonly credits: number
-}
-
-export interface BillingCheckout {
-  readonly attemptId: string
-  readonly ownerId: string
-  readonly credits: number
-  readonly amountMinorUnits: string
-  readonly currency: string
-  readonly catalogVersion: string
-  readonly status: "created" | "pending" | "paid" | "failed" | "cancelled" | "verification_required" | "partially_refunded" | "refunded" | "disputed"
-  readonly providerPaymentId: string | null
-  readonly checkoutUrl: string | null
-  readonly createdAt: string
-  readonly updatedAt: string
-}
-
-export interface DodoWebhookAck {
-  readonly received: boolean
-  readonly duplicate: boolean
-}
-
-export interface PaymentReconciliation {
-  readonly checked: number
-  readonly repaired: number
-  readonly mismatches: readonly string[]
-  readonly reconciledAt: string
+export interface BillingLimitRequestAccepted {
+  readonly requestId: string
+  readonly status: "pending"
 }
 
 export interface ErrorEnvelope {
@@ -856,34 +733,36 @@ export interface ErrorEnvelope {
 }
 
 export interface OpenCloudBoxClient {
-  listSizes(args?: { readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  checkGpuSpec(args?: { readonly query?: { readonly gpuType?: string; readonly gpuCount?: number; readonly lifetimeSeconds?: number; readonly cpu?: number; readonly memoryMib?: number; readonly diskGib?: number }; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  listProjects(args?: { readonly query?: { readonly cursor?: string; readonly limit?: number; readonly order?: string }; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  createProject(args: { readonly body: CreateProjectRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  getProject(args: { readonly path: { readonly projectId: string }; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  updateProject(args: { readonly path: { readonly projectId: string }; readonly body: UpdateProjectRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  deleteProject(args: { readonly path: { readonly projectId: string }; readonly body?: DeleteConfirmationRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  listEnvironments(args: { readonly path: { readonly projectId: string }; readonly query?: { readonly cursor?: string; readonly limit?: number }; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  createEnvironment(args: { readonly path: { readonly projectId: string }; readonly body: CreateEnvironmentRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  getEnvironment(args: { readonly path: { readonly environmentId: string }; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  updateEnvironment(args: { readonly path: { readonly environmentId: string }; readonly body: UpdateEnvironmentRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  deleteEnvironment(args: { readonly path: { readonly environmentId: string }; readonly body?: DeleteConfirmationRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  listSessions(args: { readonly path: { readonly projectId: string }; readonly query?: { readonly cursor?: string; readonly limit?: number; readonly includeDestroyed?: string }; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
+  listSizes(args?: { readonly signal?: AbortSignal }): Promise<ApiResult<BoxSizePage | ErrorEnvelope>>
+  checkGpuSpec(args?: { readonly query?: { readonly gpuType?: string; readonly gpuCount?: number; readonly lifetimeSeconds?: number; readonly cpu?: number; readonly memoryMib?: number; readonly diskGib?: number }; readonly signal?: AbortSignal }): Promise<ApiResult<GpuCheck | ErrorEnvelope>>
+  listProjects(args?: { readonly query?: { readonly cursor?: string; readonly limit?: number; readonly order?: string }; readonly signal?: AbortSignal }): Promise<ApiResult<ProjectPage | ErrorEnvelope>>
+  createProject(args: { readonly body: CreateProjectRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<Project | ErrorEnvelope>>
+  getProject(args: { readonly path: { readonly projectId: string }; readonly signal?: AbortSignal }): Promise<ApiResult<Project | ErrorEnvelope>>
+  updateProject(args: { readonly path: { readonly projectId: string }; readonly body: UpdateProjectRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<Project | ErrorEnvelope>>
+  deleteProject(args: { readonly path: { readonly projectId: string }; readonly body?: DeleteConfirmationRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<Operation | ErrorEnvelope>>
+  listEnvironments(args: { readonly path: { readonly projectId: string }; readonly query?: { readonly cursor?: string; readonly limit?: number }; readonly signal?: AbortSignal }): Promise<ApiResult<EnvironmentPage | ErrorEnvelope>>
+  createEnvironment(args: { readonly path: { readonly projectId: string }; readonly body: CreateEnvironmentRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<Environment | ErrorEnvelope>>
+  getEnvironment(args: { readonly path: { readonly environmentId: string }; readonly signal?: AbortSignal }): Promise<ApiResult<Environment | ErrorEnvelope>>
+  updateEnvironment(args: { readonly path: { readonly environmentId: string }; readonly body: UpdateEnvironmentRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<Environment | ErrorEnvelope>>
+  listSessions(args: { readonly path: { readonly projectId: string }; readonly query?: { readonly cursor?: string; readonly limit?: number; readonly includeDestroyed?: string }; readonly signal?: AbortSignal }): Promise<ApiResult<SessionPage | ErrorEnvelope>>
   createSession(args: { readonly path: { readonly projectId: string }; readonly body: CreateSessionRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<SessionCreateResponse | ErrorEnvelope>>
-  listOwnerSessions(args?: { readonly query?: { readonly cursor?: string; readonly limit?: number; readonly includeDestroyed?: string }; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  getSession(args: { readonly path: { readonly sessionId: string }; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  startSession(args: { readonly path: { readonly sessionId: string }; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  pauseSession(args: { readonly path: { readonly sessionId: string }; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  stopSession(args: { readonly path: { readonly sessionId: string }; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  destroySession(args: { readonly path: { readonly sessionId: string }; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  listOperations(args?: { readonly query?: { readonly cursor?: string; readonly limit?: number; readonly sessionId?: string }; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  getOperation(args: { readonly path: { readonly operationId: string }; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  cancelOperation(args: { readonly path: { readonly operationId: string }; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  createExecution(args: { readonly path: { readonly sessionId: string }; readonly body: CreateExecutionRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  getExecution(args: { readonly path: { readonly executionId: string }; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  listExecutionEvents(args: { readonly path: { readonly executionId: string }; readonly query?: { readonly cursor?: string; readonly limit?: number }; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  getExecutionResult(args: { readonly path: { readonly executionId: string }; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  cancelExecution(args: { readonly path: { readonly executionId: string }; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
+  listOwnerSessions(args?: { readonly query?: { readonly cursor?: string; readonly limit?: number; readonly includeDestroyed?: string }; readonly signal?: AbortSignal }): Promise<ApiResult<SessionPage | ErrorEnvelope>>
+  getSession(args: { readonly path: { readonly sessionId: string }; readonly signal?: AbortSignal }): Promise<ApiResult<Session | ErrorEnvelope>>
+  startSession(args: { readonly path: { readonly sessionId: string }; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<Operation | ErrorEnvelope>>
+  stopSession(args: { readonly path: { readonly sessionId: string }; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<Operation | ErrorEnvelope>>
+  destroySession(args: { readonly path: { readonly sessionId: string }; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<Operation | ErrorEnvelope>>
+  listSnapshots(args: { readonly path: { readonly sessionId: string }; readonly signal?: AbortSignal }): Promise<ApiResult<SessionSnapshotList | ErrorEnvelope>>
+  createSnapshot(args: { readonly path: { readonly sessionId: string }; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<Operation | ErrorEnvelope>>
+  restoreSnapshot(args: { readonly path: { readonly sessionId: string; readonly snapshotId: string }; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<Operation | ErrorEnvelope>>
+  deleteSnapshot(args: { readonly path: { readonly sessionId: string; readonly snapshotId: string }; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<Operation | ErrorEnvelope>>
+  listOperations(args?: { readonly query?: { readonly cursor?: string; readonly limit?: number; readonly sessionId?: string }; readonly signal?: AbortSignal }): Promise<ApiResult<OperationPage | ErrorEnvelope>>
+  getOperation(args: { readonly path: { readonly operationId: string }; readonly signal?: AbortSignal }): Promise<ApiResult<Operation | ErrorEnvelope>>
+  cancelOperation(args: { readonly path: { readonly operationId: string }; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<Operation | ErrorEnvelope>>
+  createExecution(args: { readonly path: { readonly sessionId: string }; readonly body: CreateExecutionRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<Execution | ErrorEnvelope>>
+  getExecution(args: { readonly path: { readonly executionId: string }; readonly signal?: AbortSignal }): Promise<ApiResult<Execution | ErrorEnvelope>>
+  listExecutionEvents(args: { readonly path: { readonly executionId: string }; readonly query?: { readonly cursor?: string; readonly limit?: number }; readonly signal?: AbortSignal }): Promise<ApiResult<ExecutionEventPage | ErrorEnvelope>>
+  getExecutionResult(args: { readonly path: { readonly executionId: string }; readonly signal?: AbortSignal }): Promise<ApiResult<ExecutionResult | ErrorEnvelope>>
+  cancelExecution(args: { readonly path: { readonly executionId: string }; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<Execution | ErrorEnvelope>>
   planSourceCas(args: { readonly path: { readonly sessionId: string }; readonly body: CasPlanRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<CasSourceResult | ErrorEnvelope>>
   applySourceCas(args: { readonly path: { readonly sessionId: string }; readonly body: CasApplyRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<CasSourceResult | ErrorEnvelope>>
   pushSourceFiles(args: { readonly path: { readonly sessionId: string }; readonly body: SourceFilesPushRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<CasSourceResult | ErrorEnvelope>>
@@ -892,49 +771,28 @@ export interface OpenCloudBoxClient {
   readSourceSnapshotPage(args: { readonly path: { readonly sessionId: string }; readonly body: CasSnapshotPageRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<CasSnapshotPageResult | ErrorEnvelope>>
   fastApplySourceCas(args: { readonly path: { readonly sessionId: string }; readonly body: CasFastApplyRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<CasFastApplyResult | ErrorEnvelope>>
   createSourcePull(args: { readonly path: { readonly sessionId: string }; readonly body: CasPullRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<CasPullResult | ErrorEnvelope>>
-  listSourceManifests(args: { readonly path: { readonly sessionId: string }; readonly query?: { readonly cursor?: string; readonly limit?: number }; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  createSourceManifest(args: { readonly path: { readonly sessionId: string }; readonly body: CreateSourceManifestRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  uploadSourceChunk(args: { readonly path: { readonly manifestId: string; readonly chunkIndex: number }; readonly body: UploadSourceChunkRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  verifySourceChecksum(args: { readonly path: { readonly manifestId: string }; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  createPreview(args: { readonly path: { readonly sessionId: string }; readonly body: CreatePreviewRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  deletePreview(args: { readonly path: { readonly previewId: string }; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  listSecretReferences(args: { readonly path: { readonly environmentId: string }; readonly query?: { readonly cursor?: string; readonly limit?: number }; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  createSecretReference(args: { readonly path: { readonly environmentId: string }; readonly body: CreateSecretReferenceRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  getEnvironmentConfiguration(args: { readonly path: { readonly environmentId: string }; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  updateEnvironmentConfiguration(args: { readonly path: { readonly environmentId: string }; readonly body: UpdateEnvironmentConfigurationRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  getSecretReference(args: { readonly path: { readonly secretReferenceId: string }; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  deleteSecretReference(args: { readonly path: { readonly secretReferenceId: string }; readonly body?: DeleteSecretReferenceRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  rotateSecretReference(args: { readonly path: { readonly secretReferenceId: string }; readonly body: RotateSecretReferenceRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  reconcileSecretReference(args: { readonly path: { readonly secretReferenceId: string }; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  getBillingWallet(args?: { readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  listBillingLots(args?: { readonly query?: { readonly cursor?: string; readonly limit?: number }; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  listBillingLedger(args?: { readonly query?: { readonly cursor?: string; readonly limit?: number }; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  grantOnboardingCredits(args: { readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  createBillingReservation(args: { readonly body: CreateBillingReservationRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  settleBillingReservation(args: { readonly path: { readonly reservationId: string }; readonly body: SettleBillingReservationRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  releaseBillingReservation(args: { readonly path: { readonly reservationId: string }; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  listBillingUsage(args?: { readonly query?: { readonly cursor?: string; readonly limit?: number }; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  ingestBillingUsage(args: { readonly body: IngestBillingUsageRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  listBillingRateCards(args?: { readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  getBillingReconciliation(args?: { readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  createBillingCheckout(args: { readonly body: CreateBillingCheckoutRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  getBillingCheckout(args: { readonly path: { readonly attemptId: string }; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  handleDodoWebhook(args: { readonly body: Record<string, unknown>; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  reconcileBillingPayments(args: { readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  requestMagicLink(args: { readonly body: RequestMagicLinkRequest; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  consumeMagicLink(args: { readonly body: ConsumeMagicLinkRequest; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  startGithubWebLogin(args: { readonly body: StartGithubLoginRequest; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  completeGithubWebLogin(args: { readonly body: CompleteGithubLoginRequest; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  getCurrentWebSession(args?: { readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  revokeCurrentWebSession(args?: { readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  renewWebSession(args?: { readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  getAuthMe(args?: { readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  startCliAuthorization(args: { readonly body: StartCliAuthorizationRequest; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  exchangeCliToken(args: { readonly body: CliTokenRequest; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  revokeCliToken(args: { readonly body: RevokeTokenRequest; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  listGithubInstallations(args?: { readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  getGithubInstallation(args: { readonly path: { readonly installationId: string }; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
-  resolveGithubSource(args: { readonly path: { readonly installationId: string }; readonly body: ResolveGithubSourceRequest; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
+  listSourceManifests(args: { readonly path: { readonly sessionId: string }; readonly query?: { readonly cursor?: string; readonly limit?: number }; readonly signal?: AbortSignal }): Promise<ApiResult<SourceManifestPage | ErrorEnvelope>>
+  createSourceManifest(args: { readonly path: { readonly sessionId: string }; readonly body: CreateSourceManifestRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<SourceManifest | ErrorEnvelope>>
+  uploadSourceChunk(args: { readonly path: { readonly manifestId: string; readonly chunkIndex: number }; readonly body: UploadSourceChunkRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<ChunkReceipt | ErrorEnvelope>>
+  verifySourceChecksum(args: { readonly path: { readonly manifestId: string }; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<SourceVerification | ErrorEnvelope>>
+  listSecretReferences(args: { readonly path: { readonly environmentId: string }; readonly query?: { readonly cursor?: string; readonly limit?: number }; readonly signal?: AbortSignal }): Promise<ApiResult<SecretReferencePage | ErrorEnvelope>>
+  createSecretReference(args: { readonly path: { readonly environmentId: string }; readonly body: CreateSecretReferenceRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<SecretReference | ErrorEnvelope>>
+  getSecretReference(args: { readonly path: { readonly secretReferenceId: string }; readonly signal?: AbortSignal }): Promise<ApiResult<SecretReference | ErrorEnvelope>>
+  deleteSecretReference(args: { readonly path: { readonly secretReferenceId: string }; readonly body?: DeleteSecretReferenceRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<SecretReference | ErrorEnvelope>>
+  rotateSecretReference(args: { readonly path: { readonly secretReferenceId: string }; readonly body: RotateSecretReferenceRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<SecretReference | ErrorEnvelope>>
+  reconcileSecretReference(args: { readonly path: { readonly secretReferenceId: string }; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<SecretReference | ErrorEnvelope>>
+  getBilling(args?: { readonly signal?: AbortSignal }): Promise<ApiResult<BillingState | ErrorEnvelope>>
+  createBillingCheckout(args: { readonly body: BillingCheckoutRequest; readonly signal?: AbortSignal }): Promise<ApiResult<BillingUrl | ErrorEnvelope>>
+  createBillingPortal(args?: { readonly signal?: AbortSignal }): Promise<ApiResult<BillingUrl | ErrorEnvelope>>
+  createBillingLimitRequest(args: { readonly body: BillingLimitRequestCreate; readonly signal?: AbortSignal }): Promise<ApiResult<BillingLimitRequestAccepted | ErrorEnvelope>>
+  getMe(args?: { readonly signal?: AbortSignal }): Promise<ApiResult<ActorResponse | ErrorEnvelope | AuthRefusal>>
+  getMeta(args?: { readonly signal?: AbortSignal }): Promise<ApiResult<ApiMeta | ErrorEnvelope>>
+  authorizeOAuth(args?: { readonly query?: { readonly response_type?: string; readonly client_id?: string; readonly redirect_uri?: string; readonly scope?: string; readonly state?: string; readonly code_challenge?: string; readonly code_challenge_method?: string; readonly resource?: string; readonly prompt?: string }; readonly signal?: AbortSignal }): Promise<ApiResult<AuthorizeHop | ErrorEnvelope>>
+  authorizeOAuthForm(args: { readonly body: AuthorizeRequest; readonly signal?: AbortSignal }): Promise<ApiResult<AuthorizeHop | ErrorEnvelope | AuthRefusal>>
+  exchangeOAuthToken(args: { readonly body: OAuthTokenRequest; readonly signal?: AbortSignal }): Promise<ApiResult<OAuthTokenResponse | ErrorEnvelope | OAuthTokenError | AuthRefusal>>
+  revokeOAuthToken(args: { readonly body: OAuthRevokeRequest; readonly signal?: AbortSignal }): Promise<ApiResult<null | ErrorEnvelope | OAuthTokenError | AuthRefusal>>
+  registerOAuthClient(args: { readonly body: OAuthClientRegistrationRequest; readonly signal?: AbortSignal }): Promise<ApiResult<OAuthClientRegistration | ErrorEnvelope | OAuthTokenError | AuthRefusal | OAuthClientRegistrationFailure>>
+  signOut(args?: { readonly signal?: AbortSignal }): Promise<ApiResult<SignOutResult | ErrorEnvelope | AuthRefusal>>
 }
 
 export interface ClientOptions {
@@ -947,7 +805,7 @@ export function createClient(baseUrl: string, options: ClientOptions = {}): Open
   const defaultHeaders = options.headers ?? {}
   const normalizedBase = baseUrl.replace(/\/v1\/?$/, '').replace(/\/$/, '')
   return {
-    async listSizes(args?: { readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
+    async listSizes(args?: { readonly signal?: AbortSignal }): Promise<ApiResult<BoxSizePage | ErrorEnvelope>> {
       const url = new URL(`${normalizedBase}/v1/sizes`)
       const headers: Record<string, string> = { ...defaultHeaders }
       const response = await transport.fetch(url, {
@@ -958,14 +816,14 @@ export function createClient(baseUrl: string, options: ClientOptions = {}): Open
       const text = await response.text()
       const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
       return {
-        body: parsed as unknown,
+        body: parsed as BoxSizePage | ErrorEnvelope,
         requestId: response.headers.get('x-request-id'),
         replay: response.headers.get('idempotency-replayed') === 'true',
         retryAfter: response.headers.get('retry-after'),
         status: response.status,
       }
     },
-    async checkGpuSpec(args?: { readonly query?: { readonly gpuType?: string; readonly gpuCount?: number; readonly lifetimeSeconds?: number; readonly cpu?: number; readonly memoryMib?: number; readonly diskGib?: number }; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
+    async checkGpuSpec(args?: { readonly query?: { readonly gpuType?: string; readonly gpuCount?: number; readonly lifetimeSeconds?: number; readonly cpu?: number; readonly memoryMib?: number; readonly diskGib?: number }; readonly signal?: AbortSignal }): Promise<ApiResult<GpuCheck | ErrorEnvelope>> {
       const url = new URL(`${normalizedBase}/v1/gpu-check`)
       if (args?.query !== undefined) {
         if (args.query.gpuType !== undefined) url.searchParams.set("gpuType", String(args.query.gpuType))
@@ -984,14 +842,14 @@ export function createClient(baseUrl: string, options: ClientOptions = {}): Open
       const text = await response.text()
       const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
       return {
-        body: parsed as unknown,
+        body: parsed as GpuCheck | ErrorEnvelope,
         requestId: response.headers.get('x-request-id'),
         replay: response.headers.get('idempotency-replayed') === 'true',
         retryAfter: response.headers.get('retry-after'),
         status: response.status,
       }
     },
-    async listProjects(args?: { readonly query?: { readonly cursor?: string; readonly limit?: number; readonly order?: string }; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
+    async listProjects(args?: { readonly query?: { readonly cursor?: string; readonly limit?: number; readonly order?: string }; readonly signal?: AbortSignal }): Promise<ApiResult<ProjectPage | ErrorEnvelope>> {
       const url = new URL(`${normalizedBase}/v1/projects`)
       if (args?.query !== undefined) {
         if (args.query.cursor !== undefined) url.searchParams.set("cursor", String(args.query.cursor))
@@ -1007,14 +865,14 @@ export function createClient(baseUrl: string, options: ClientOptions = {}): Open
       const text = await response.text()
       const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
       return {
-        body: parsed as unknown,
+        body: parsed as ProjectPage | ErrorEnvelope,
         requestId: response.headers.get('x-request-id'),
         replay: response.headers.get('idempotency-replayed') === 'true',
         retryAfter: response.headers.get('retry-after'),
         status: response.status,
       }
     },
-    async createProject(args: { readonly body: CreateProjectRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
+    async createProject(args: { readonly body: CreateProjectRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<Project | ErrorEnvelope>> {
       const url = new URL(`${normalizedBase}/v1/projects`)
       const headers: Record<string, string> = { ...defaultHeaders }
       if (args?.body !== undefined) headers['content-type'] = 'application/json'
@@ -1028,14 +886,14 @@ export function createClient(baseUrl: string, options: ClientOptions = {}): Open
       const text = await response.text()
       const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
       return {
-        body: parsed as unknown,
+        body: parsed as Project | ErrorEnvelope,
         requestId: response.headers.get('x-request-id'),
         replay: response.headers.get('idempotency-replayed') === 'true',
         retryAfter: response.headers.get('retry-after'),
         status: response.status,
       }
     },
-    async getProject(args: { readonly path: { readonly projectId: string }; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
+    async getProject(args: { readonly path: { readonly projectId: string }; readonly signal?: AbortSignal }): Promise<ApiResult<Project | ErrorEnvelope>> {
       const url = new URL(`${normalizedBase}/v1/projects/${encodeURIComponent(String(args.path.projectId))}`)
       const headers: Record<string, string> = { ...defaultHeaders }
       const response = await transport.fetch(url, {
@@ -1046,14 +904,14 @@ export function createClient(baseUrl: string, options: ClientOptions = {}): Open
       const text = await response.text()
       const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
       return {
-        body: parsed as unknown,
+        body: parsed as Project | ErrorEnvelope,
         requestId: response.headers.get('x-request-id'),
         replay: response.headers.get('idempotency-replayed') === 'true',
         retryAfter: response.headers.get('retry-after'),
         status: response.status,
       }
     },
-    async updateProject(args: { readonly path: { readonly projectId: string }; readonly body: UpdateProjectRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
+    async updateProject(args: { readonly path: { readonly projectId: string }; readonly body: UpdateProjectRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<Project | ErrorEnvelope>> {
       const url = new URL(`${normalizedBase}/v1/projects/${encodeURIComponent(String(args.path.projectId))}`)
       const headers: Record<string, string> = { ...defaultHeaders }
       if (args?.body !== undefined) headers['content-type'] = 'application/json'
@@ -1067,14 +925,14 @@ export function createClient(baseUrl: string, options: ClientOptions = {}): Open
       const text = await response.text()
       const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
       return {
-        body: parsed as unknown,
+        body: parsed as Project | ErrorEnvelope,
         requestId: response.headers.get('x-request-id'),
         replay: response.headers.get('idempotency-replayed') === 'true',
         retryAfter: response.headers.get('retry-after'),
         status: response.status,
       }
     },
-    async deleteProject(args: { readonly path: { readonly projectId: string }; readonly body?: DeleteConfirmationRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
+    async deleteProject(args: { readonly path: { readonly projectId: string }; readonly body?: DeleteConfirmationRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<Operation | ErrorEnvelope>> {
       const url = new URL(`${normalizedBase}/v1/projects/${encodeURIComponent(String(args.path.projectId))}`)
       const headers: Record<string, string> = { ...defaultHeaders }
       if (args?.body !== undefined) headers['content-type'] = 'application/json'
@@ -1088,14 +946,14 @@ export function createClient(baseUrl: string, options: ClientOptions = {}): Open
       const text = await response.text()
       const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
       return {
-        body: parsed as unknown,
+        body: parsed as Operation | ErrorEnvelope,
         requestId: response.headers.get('x-request-id'),
         replay: response.headers.get('idempotency-replayed') === 'true',
         retryAfter: response.headers.get('retry-after'),
         status: response.status,
       }
     },
-    async listEnvironments(args: { readonly path: { readonly projectId: string }; readonly query?: { readonly cursor?: string; readonly limit?: number }; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
+    async listEnvironments(args: { readonly path: { readonly projectId: string }; readonly query?: { readonly cursor?: string; readonly limit?: number }; readonly signal?: AbortSignal }): Promise<ApiResult<EnvironmentPage | ErrorEnvelope>> {
       const url = new URL(`${normalizedBase}/v1/projects/${encodeURIComponent(String(args.path.projectId))}/environments`)
       if (args?.query !== undefined) {
         if (args.query.cursor !== undefined) url.searchParams.set("cursor", String(args.query.cursor))
@@ -1110,14 +968,14 @@ export function createClient(baseUrl: string, options: ClientOptions = {}): Open
       const text = await response.text()
       const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
       return {
-        body: parsed as unknown,
+        body: parsed as EnvironmentPage | ErrorEnvelope,
         requestId: response.headers.get('x-request-id'),
         replay: response.headers.get('idempotency-replayed') === 'true',
         retryAfter: response.headers.get('retry-after'),
         status: response.status,
       }
     },
-    async createEnvironment(args: { readonly path: { readonly projectId: string }; readonly body: CreateEnvironmentRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
+    async createEnvironment(args: { readonly path: { readonly projectId: string }; readonly body: CreateEnvironmentRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<Environment | ErrorEnvelope>> {
       const url = new URL(`${normalizedBase}/v1/projects/${encodeURIComponent(String(args.path.projectId))}/environments`)
       const headers: Record<string, string> = { ...defaultHeaders }
       if (args?.body !== undefined) headers['content-type'] = 'application/json'
@@ -1131,14 +989,14 @@ export function createClient(baseUrl: string, options: ClientOptions = {}): Open
       const text = await response.text()
       const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
       return {
-        body: parsed as unknown,
+        body: parsed as Environment | ErrorEnvelope,
         requestId: response.headers.get('x-request-id'),
         replay: response.headers.get('idempotency-replayed') === 'true',
         retryAfter: response.headers.get('retry-after'),
         status: response.status,
       }
     },
-    async getEnvironment(args: { readonly path: { readonly environmentId: string }; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
+    async getEnvironment(args: { readonly path: { readonly environmentId: string }; readonly signal?: AbortSignal }): Promise<ApiResult<Environment | ErrorEnvelope>> {
       const url = new URL(`${normalizedBase}/v1/environments/${encodeURIComponent(String(args.path.environmentId))}`)
       const headers: Record<string, string> = { ...defaultHeaders }
       const response = await transport.fetch(url, {
@@ -1149,14 +1007,14 @@ export function createClient(baseUrl: string, options: ClientOptions = {}): Open
       const text = await response.text()
       const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
       return {
-        body: parsed as unknown,
+        body: parsed as Environment | ErrorEnvelope,
         requestId: response.headers.get('x-request-id'),
         replay: response.headers.get('idempotency-replayed') === 'true',
         retryAfter: response.headers.get('retry-after'),
         status: response.status,
       }
     },
-    async updateEnvironment(args: { readonly path: { readonly environmentId: string }; readonly body: UpdateEnvironmentRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
+    async updateEnvironment(args: { readonly path: { readonly environmentId: string }; readonly body: UpdateEnvironmentRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<Environment | ErrorEnvelope>> {
       const url = new URL(`${normalizedBase}/v1/environments/${encodeURIComponent(String(args.path.environmentId))}`)
       const headers: Record<string, string> = { ...defaultHeaders }
       if (args?.body !== undefined) headers['content-type'] = 'application/json'
@@ -1170,35 +1028,14 @@ export function createClient(baseUrl: string, options: ClientOptions = {}): Open
       const text = await response.text()
       const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
       return {
-        body: parsed as unknown,
+        body: parsed as Environment | ErrorEnvelope,
         requestId: response.headers.get('x-request-id'),
         replay: response.headers.get('idempotency-replayed') === 'true',
         retryAfter: response.headers.get('retry-after'),
         status: response.status,
       }
     },
-    async deleteEnvironment(args: { readonly path: { readonly environmentId: string }; readonly body?: DeleteConfirmationRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
-      const url = new URL(`${normalizedBase}/v1/environments/${encodeURIComponent(String(args.path.environmentId))}`)
-      const headers: Record<string, string> = { ...defaultHeaders }
-      if (args?.body !== undefined) headers['content-type'] = 'application/json'
-      headers['idempotency-key'] = args.idempotencyKey
-      const response = await transport.fetch(url, {
-        method: "DELETE",
-        headers,
-        ...(args?.body === undefined ? {} : { body: JSON.stringify(args.body) }),
-        ...(args?.signal === undefined ? {} : { signal: args.signal }),
-      })
-      const text = await response.text()
-      const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
-      return {
-        body: parsed as unknown,
-        requestId: response.headers.get('x-request-id'),
-        replay: response.headers.get('idempotency-replayed') === 'true',
-        retryAfter: response.headers.get('retry-after'),
-        status: response.status,
-      }
-    },
-    async listSessions(args: { readonly path: { readonly projectId: string }; readonly query?: { readonly cursor?: string; readonly limit?: number; readonly includeDestroyed?: string }; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
+    async listSessions(args: { readonly path: { readonly projectId: string }; readonly query?: { readonly cursor?: string; readonly limit?: number; readonly includeDestroyed?: string }; readonly signal?: AbortSignal }): Promise<ApiResult<SessionPage | ErrorEnvelope>> {
       const url = new URL(`${normalizedBase}/v1/projects/${encodeURIComponent(String(args.path.projectId))}/sessions`)
       if (args?.query !== undefined) {
         if (args.query.cursor !== undefined) url.searchParams.set("cursor", String(args.query.cursor))
@@ -1214,7 +1051,7 @@ export function createClient(baseUrl: string, options: ClientOptions = {}): Open
       const text = await response.text()
       const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
       return {
-        body: parsed as unknown,
+        body: parsed as SessionPage | ErrorEnvelope,
         requestId: response.headers.get('x-request-id'),
         replay: response.headers.get('idempotency-replayed') === 'true',
         retryAfter: response.headers.get('retry-after'),
@@ -1242,7 +1079,7 @@ export function createClient(baseUrl: string, options: ClientOptions = {}): Open
         status: response.status,
       }
     },
-    async listOwnerSessions(args?: { readonly query?: { readonly cursor?: string; readonly limit?: number; readonly includeDestroyed?: string }; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
+    async listOwnerSessions(args?: { readonly query?: { readonly cursor?: string; readonly limit?: number; readonly includeDestroyed?: string }; readonly signal?: AbortSignal }): Promise<ApiResult<SessionPage | ErrorEnvelope>> {
       const url = new URL(`${normalizedBase}/v1/sessions`)
       if (args?.query !== undefined) {
         if (args.query.cursor !== undefined) url.searchParams.set("cursor", String(args.query.cursor))
@@ -1258,14 +1095,14 @@ export function createClient(baseUrl: string, options: ClientOptions = {}): Open
       const text = await response.text()
       const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
       return {
-        body: parsed as unknown,
+        body: parsed as SessionPage | ErrorEnvelope,
         requestId: response.headers.get('x-request-id'),
         replay: response.headers.get('idempotency-replayed') === 'true',
         retryAfter: response.headers.get('retry-after'),
         status: response.status,
       }
     },
-    async getSession(args: { readonly path: { readonly sessionId: string }; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
+    async getSession(args: { readonly path: { readonly sessionId: string }; readonly signal?: AbortSignal }): Promise<ApiResult<Session | ErrorEnvelope>> {
       const url = new URL(`${normalizedBase}/v1/sessions/${encodeURIComponent(String(args.path.sessionId))}`)
       const headers: Record<string, string> = { ...defaultHeaders }
       const response = await transport.fetch(url, {
@@ -1276,14 +1113,14 @@ export function createClient(baseUrl: string, options: ClientOptions = {}): Open
       const text = await response.text()
       const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
       return {
-        body: parsed as unknown,
+        body: parsed as Session | ErrorEnvelope,
         requestId: response.headers.get('x-request-id'),
         replay: response.headers.get('idempotency-replayed') === 'true',
         retryAfter: response.headers.get('retry-after'),
         status: response.status,
       }
     },
-    async startSession(args: { readonly path: { readonly sessionId: string }; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
+    async startSession(args: { readonly path: { readonly sessionId: string }; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<Operation | ErrorEnvelope>> {
       const url = new URL(`${normalizedBase}/v1/sessions/${encodeURIComponent(String(args.path.sessionId))}/start`)
       const headers: Record<string, string> = { ...defaultHeaders }
       headers['idempotency-key'] = args.idempotencyKey
@@ -1295,33 +1132,14 @@ export function createClient(baseUrl: string, options: ClientOptions = {}): Open
       const text = await response.text()
       const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
       return {
-        body: parsed as unknown,
+        body: parsed as Operation | ErrorEnvelope,
         requestId: response.headers.get('x-request-id'),
         replay: response.headers.get('idempotency-replayed') === 'true',
         retryAfter: response.headers.get('retry-after'),
         status: response.status,
       }
     },
-    async pauseSession(args: { readonly path: { readonly sessionId: string }; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
-      const url = new URL(`${normalizedBase}/v1/sessions/${encodeURIComponent(String(args.path.sessionId))}/pause`)
-      const headers: Record<string, string> = { ...defaultHeaders }
-      headers['idempotency-key'] = args.idempotencyKey
-      const response = await transport.fetch(url, {
-        method: "POST",
-        headers,
-        ...(args?.signal === undefined ? {} : { signal: args.signal }),
-      })
-      const text = await response.text()
-      const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
-      return {
-        body: parsed as unknown,
-        requestId: response.headers.get('x-request-id'),
-        replay: response.headers.get('idempotency-replayed') === 'true',
-        retryAfter: response.headers.get('retry-after'),
-        status: response.status,
-      }
-    },
-    async stopSession(args: { readonly path: { readonly sessionId: string }; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
+    async stopSession(args: { readonly path: { readonly sessionId: string }; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<Operation | ErrorEnvelope>> {
       const url = new URL(`${normalizedBase}/v1/sessions/${encodeURIComponent(String(args.path.sessionId))}/stop`)
       const headers: Record<string, string> = { ...defaultHeaders }
       headers['idempotency-key'] = args.idempotencyKey
@@ -1333,14 +1151,14 @@ export function createClient(baseUrl: string, options: ClientOptions = {}): Open
       const text = await response.text()
       const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
       return {
-        body: parsed as unknown,
+        body: parsed as Operation | ErrorEnvelope,
         requestId: response.headers.get('x-request-id'),
         replay: response.headers.get('idempotency-replayed') === 'true',
         retryAfter: response.headers.get('retry-after'),
         status: response.status,
       }
     },
-    async destroySession(args: { readonly path: { readonly sessionId: string }; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
+    async destroySession(args: { readonly path: { readonly sessionId: string }; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<Operation | ErrorEnvelope>> {
       const url = new URL(`${normalizedBase}/v1/sessions/${encodeURIComponent(String(args.path.sessionId))}/destroy`)
       const headers: Record<string, string> = { ...defaultHeaders }
       headers['idempotency-key'] = args.idempotencyKey
@@ -1352,14 +1170,89 @@ export function createClient(baseUrl: string, options: ClientOptions = {}): Open
       const text = await response.text()
       const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
       return {
-        body: parsed as unknown,
+        body: parsed as Operation | ErrorEnvelope,
         requestId: response.headers.get('x-request-id'),
         replay: response.headers.get('idempotency-replayed') === 'true',
         retryAfter: response.headers.get('retry-after'),
         status: response.status,
       }
     },
-    async listOperations(args?: { readonly query?: { readonly cursor?: string; readonly limit?: number; readonly sessionId?: string }; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
+    async listSnapshots(args: { readonly path: { readonly sessionId: string }; readonly signal?: AbortSignal }): Promise<ApiResult<SessionSnapshotList | ErrorEnvelope>> {
+      const url = new URL(`${normalizedBase}/v1/sessions/${encodeURIComponent(String(args.path.sessionId))}/snapshots`)
+      const headers: Record<string, string> = { ...defaultHeaders }
+      const response = await transport.fetch(url, {
+        method: "GET",
+        headers,
+        ...(args?.signal === undefined ? {} : { signal: args.signal }),
+      })
+      const text = await response.text()
+      const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
+      return {
+        body: parsed as SessionSnapshotList | ErrorEnvelope,
+        requestId: response.headers.get('x-request-id'),
+        replay: response.headers.get('idempotency-replayed') === 'true',
+        retryAfter: response.headers.get('retry-after'),
+        status: response.status,
+      }
+    },
+    async createSnapshot(args: { readonly path: { readonly sessionId: string }; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<Operation | ErrorEnvelope>> {
+      const url = new URL(`${normalizedBase}/v1/sessions/${encodeURIComponent(String(args.path.sessionId))}/snapshots`)
+      const headers: Record<string, string> = { ...defaultHeaders }
+      headers['idempotency-key'] = args.idempotencyKey
+      const response = await transport.fetch(url, {
+        method: "POST",
+        headers,
+        ...(args?.signal === undefined ? {} : { signal: args.signal }),
+      })
+      const text = await response.text()
+      const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
+      return {
+        body: parsed as Operation | ErrorEnvelope,
+        requestId: response.headers.get('x-request-id'),
+        replay: response.headers.get('idempotency-replayed') === 'true',
+        retryAfter: response.headers.get('retry-after'),
+        status: response.status,
+      }
+    },
+    async restoreSnapshot(args: { readonly path: { readonly sessionId: string; readonly snapshotId: string }; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<Operation | ErrorEnvelope>> {
+      const url = new URL(`${normalizedBase}/v1/sessions/${encodeURIComponent(String(args.path.sessionId))}/snapshots/${encodeURIComponent(String(args.path.snapshotId))}/restore`)
+      const headers: Record<string, string> = { ...defaultHeaders }
+      headers['idempotency-key'] = args.idempotencyKey
+      const response = await transport.fetch(url, {
+        method: "POST",
+        headers,
+        ...(args?.signal === undefined ? {} : { signal: args.signal }),
+      })
+      const text = await response.text()
+      const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
+      return {
+        body: parsed as Operation | ErrorEnvelope,
+        requestId: response.headers.get('x-request-id'),
+        replay: response.headers.get('idempotency-replayed') === 'true',
+        retryAfter: response.headers.get('retry-after'),
+        status: response.status,
+      }
+    },
+    async deleteSnapshot(args: { readonly path: { readonly sessionId: string; readonly snapshotId: string }; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<Operation | ErrorEnvelope>> {
+      const url = new URL(`${normalizedBase}/v1/sessions/${encodeURIComponent(String(args.path.sessionId))}/snapshots/${encodeURIComponent(String(args.path.snapshotId))}`)
+      const headers: Record<string, string> = { ...defaultHeaders }
+      headers['idempotency-key'] = args.idempotencyKey
+      const response = await transport.fetch(url, {
+        method: "DELETE",
+        headers,
+        ...(args?.signal === undefined ? {} : { signal: args.signal }),
+      })
+      const text = await response.text()
+      const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
+      return {
+        body: parsed as Operation | ErrorEnvelope,
+        requestId: response.headers.get('x-request-id'),
+        replay: response.headers.get('idempotency-replayed') === 'true',
+        retryAfter: response.headers.get('retry-after'),
+        status: response.status,
+      }
+    },
+    async listOperations(args?: { readonly query?: { readonly cursor?: string; readonly limit?: number; readonly sessionId?: string }; readonly signal?: AbortSignal }): Promise<ApiResult<OperationPage | ErrorEnvelope>> {
       const url = new URL(`${normalizedBase}/v1/operations`)
       if (args?.query !== undefined) {
         if (args.query.cursor !== undefined) url.searchParams.set("cursor", String(args.query.cursor))
@@ -1375,14 +1268,14 @@ export function createClient(baseUrl: string, options: ClientOptions = {}): Open
       const text = await response.text()
       const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
       return {
-        body: parsed as unknown,
+        body: parsed as OperationPage | ErrorEnvelope,
         requestId: response.headers.get('x-request-id'),
         replay: response.headers.get('idempotency-replayed') === 'true',
         retryAfter: response.headers.get('retry-after'),
         status: response.status,
       }
     },
-    async getOperation(args: { readonly path: { readonly operationId: string }; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
+    async getOperation(args: { readonly path: { readonly operationId: string }; readonly signal?: AbortSignal }): Promise<ApiResult<Operation | ErrorEnvelope>> {
       const url = new URL(`${normalizedBase}/v1/operations/${encodeURIComponent(String(args.path.operationId))}`)
       const headers: Record<string, string> = { ...defaultHeaders }
       const response = await transport.fetch(url, {
@@ -1393,14 +1286,14 @@ export function createClient(baseUrl: string, options: ClientOptions = {}): Open
       const text = await response.text()
       const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
       return {
-        body: parsed as unknown,
+        body: parsed as Operation | ErrorEnvelope,
         requestId: response.headers.get('x-request-id'),
         replay: response.headers.get('idempotency-replayed') === 'true',
         retryAfter: response.headers.get('retry-after'),
         status: response.status,
       }
     },
-    async cancelOperation(args: { readonly path: { readonly operationId: string }; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
+    async cancelOperation(args: { readonly path: { readonly operationId: string }; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<Operation | ErrorEnvelope>> {
       const url = new URL(`${normalizedBase}/v1/operations/${encodeURIComponent(String(args.path.operationId))}/cancel`)
       const headers: Record<string, string> = { ...defaultHeaders }
       headers['idempotency-key'] = args.idempotencyKey
@@ -1412,14 +1305,14 @@ export function createClient(baseUrl: string, options: ClientOptions = {}): Open
       const text = await response.text()
       const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
       return {
-        body: parsed as unknown,
+        body: parsed as Operation | ErrorEnvelope,
         requestId: response.headers.get('x-request-id'),
         replay: response.headers.get('idempotency-replayed') === 'true',
         retryAfter: response.headers.get('retry-after'),
         status: response.status,
       }
     },
-    async createExecution(args: { readonly path: { readonly sessionId: string }; readonly body: CreateExecutionRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
+    async createExecution(args: { readonly path: { readonly sessionId: string }; readonly body: CreateExecutionRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<Execution | ErrorEnvelope>> {
       const url = new URL(`${normalizedBase}/v1/sessions/${encodeURIComponent(String(args.path.sessionId))}/executions`)
       const headers: Record<string, string> = { ...defaultHeaders }
       if (args?.body !== undefined) headers['content-type'] = 'application/json'
@@ -1433,14 +1326,14 @@ export function createClient(baseUrl: string, options: ClientOptions = {}): Open
       const text = await response.text()
       const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
       return {
-        body: parsed as unknown,
+        body: parsed as Execution | ErrorEnvelope,
         requestId: response.headers.get('x-request-id'),
         replay: response.headers.get('idempotency-replayed') === 'true',
         retryAfter: response.headers.get('retry-after'),
         status: response.status,
       }
     },
-    async getExecution(args: { readonly path: { readonly executionId: string }; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
+    async getExecution(args: { readonly path: { readonly executionId: string }; readonly signal?: AbortSignal }): Promise<ApiResult<Execution | ErrorEnvelope>> {
       const url = new URL(`${normalizedBase}/v1/executions/${encodeURIComponent(String(args.path.executionId))}`)
       const headers: Record<string, string> = { ...defaultHeaders }
       const response = await transport.fetch(url, {
@@ -1451,14 +1344,14 @@ export function createClient(baseUrl: string, options: ClientOptions = {}): Open
       const text = await response.text()
       const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
       return {
-        body: parsed as unknown,
+        body: parsed as Execution | ErrorEnvelope,
         requestId: response.headers.get('x-request-id'),
         replay: response.headers.get('idempotency-replayed') === 'true',
         retryAfter: response.headers.get('retry-after'),
         status: response.status,
       }
     },
-    async listExecutionEvents(args: { readonly path: { readonly executionId: string }; readonly query?: { readonly cursor?: string; readonly limit?: number }; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
+    async listExecutionEvents(args: { readonly path: { readonly executionId: string }; readonly query?: { readonly cursor?: string; readonly limit?: number }; readonly signal?: AbortSignal }): Promise<ApiResult<ExecutionEventPage | ErrorEnvelope>> {
       const url = new URL(`${normalizedBase}/v1/executions/${encodeURIComponent(String(args.path.executionId))}/events`)
       if (args?.query !== undefined) {
         if (args.query.cursor !== undefined) url.searchParams.set("cursor", String(args.query.cursor))
@@ -1473,14 +1366,14 @@ export function createClient(baseUrl: string, options: ClientOptions = {}): Open
       const text = await response.text()
       const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
       return {
-        body: parsed as unknown,
+        body: parsed as ExecutionEventPage | ErrorEnvelope,
         requestId: response.headers.get('x-request-id'),
         replay: response.headers.get('idempotency-replayed') === 'true',
         retryAfter: response.headers.get('retry-after'),
         status: response.status,
       }
     },
-    async getExecutionResult(args: { readonly path: { readonly executionId: string }; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
+    async getExecutionResult(args: { readonly path: { readonly executionId: string }; readonly signal?: AbortSignal }): Promise<ApiResult<ExecutionResult | ErrorEnvelope>> {
       const url = new URL(`${normalizedBase}/v1/executions/${encodeURIComponent(String(args.path.executionId))}/result`)
       const headers: Record<string, string> = { ...defaultHeaders }
       const response = await transport.fetch(url, {
@@ -1491,14 +1384,14 @@ export function createClient(baseUrl: string, options: ClientOptions = {}): Open
       const text = await response.text()
       const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
       return {
-        body: parsed as unknown,
+        body: parsed as ExecutionResult | ErrorEnvelope,
         requestId: response.headers.get('x-request-id'),
         replay: response.headers.get('idempotency-replayed') === 'true',
         retryAfter: response.headers.get('retry-after'),
         status: response.status,
       }
     },
-    async cancelExecution(args: { readonly path: { readonly executionId: string }; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
+    async cancelExecution(args: { readonly path: { readonly executionId: string }; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<Execution | ErrorEnvelope>> {
       const url = new URL(`${normalizedBase}/v1/executions/${encodeURIComponent(String(args.path.executionId))}/cancel`)
       const headers: Record<string, string> = { ...defaultHeaders }
       headers['idempotency-key'] = args.idempotencyKey
@@ -1510,7 +1403,7 @@ export function createClient(baseUrl: string, options: ClientOptions = {}): Open
       const text = await response.text()
       const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
       return {
-        body: parsed as unknown,
+        body: parsed as Execution | ErrorEnvelope,
         requestId: response.headers.get('x-request-id'),
         replay: response.headers.get('idempotency-replayed') === 'true',
         retryAfter: response.headers.get('retry-after'),
@@ -1685,7 +1578,7 @@ export function createClient(baseUrl: string, options: ClientOptions = {}): Open
         status: response.status,
       }
     },
-    async listSourceManifests(args: { readonly path: { readonly sessionId: string }; readonly query?: { readonly cursor?: string; readonly limit?: number }; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
+    async listSourceManifests(args: { readonly path: { readonly sessionId: string }; readonly query?: { readonly cursor?: string; readonly limit?: number }; readonly signal?: AbortSignal }): Promise<ApiResult<SourceManifestPage | ErrorEnvelope>> {
       const url = new URL(`${normalizedBase}/v1/sessions/${encodeURIComponent(String(args.path.sessionId))}/source/manifests`)
       if (args?.query !== undefined) {
         if (args.query.cursor !== undefined) url.searchParams.set("cursor", String(args.query.cursor))
@@ -1700,14 +1593,14 @@ export function createClient(baseUrl: string, options: ClientOptions = {}): Open
       const text = await response.text()
       const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
       return {
-        body: parsed as unknown,
+        body: parsed as SourceManifestPage | ErrorEnvelope,
         requestId: response.headers.get('x-request-id'),
         replay: response.headers.get('idempotency-replayed') === 'true',
         retryAfter: response.headers.get('retry-after'),
         status: response.status,
       }
     },
-    async createSourceManifest(args: { readonly path: { readonly sessionId: string }; readonly body: CreateSourceManifestRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
+    async createSourceManifest(args: { readonly path: { readonly sessionId: string }; readonly body: CreateSourceManifestRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<SourceManifest | ErrorEnvelope>> {
       const url = new URL(`${normalizedBase}/v1/sessions/${encodeURIComponent(String(args.path.sessionId))}/source/manifests`)
       const headers: Record<string, string> = { ...defaultHeaders }
       if (args?.body !== undefined) headers['content-type'] = 'application/json'
@@ -1721,14 +1614,14 @@ export function createClient(baseUrl: string, options: ClientOptions = {}): Open
       const text = await response.text()
       const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
       return {
-        body: parsed as unknown,
+        body: parsed as SourceManifest | ErrorEnvelope,
         requestId: response.headers.get('x-request-id'),
         replay: response.headers.get('idempotency-replayed') === 'true',
         retryAfter: response.headers.get('retry-after'),
         status: response.status,
       }
     },
-    async uploadSourceChunk(args: { readonly path: { readonly manifestId: string; readonly chunkIndex: number }; readonly body: UploadSourceChunkRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
+    async uploadSourceChunk(args: { readonly path: { readonly manifestId: string; readonly chunkIndex: number }; readonly body: UploadSourceChunkRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<ChunkReceipt | ErrorEnvelope>> {
       const url = new URL(`${normalizedBase}/v1/source/manifests/${encodeURIComponent(String(args.path.manifestId))}/chunks/${encodeURIComponent(String(args.path.chunkIndex))}`)
       const headers: Record<string, string> = { ...defaultHeaders }
       if (args?.body !== undefined) headers['content-type'] = 'application/json'
@@ -1742,14 +1635,14 @@ export function createClient(baseUrl: string, options: ClientOptions = {}): Open
       const text = await response.text()
       const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
       return {
-        body: parsed as unknown,
+        body: parsed as ChunkReceipt | ErrorEnvelope,
         requestId: response.headers.get('x-request-id'),
         replay: response.headers.get('idempotency-replayed') === 'true',
         retryAfter: response.headers.get('retry-after'),
         status: response.status,
       }
     },
-    async verifySourceChecksum(args: { readonly path: { readonly manifestId: string }; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
+    async verifySourceChecksum(args: { readonly path: { readonly manifestId: string }; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<SourceVerification | ErrorEnvelope>> {
       const url = new URL(`${normalizedBase}/v1/source/manifests/${encodeURIComponent(String(args.path.manifestId))}/checksum`)
       const headers: Record<string, string> = { ...defaultHeaders }
       headers['idempotency-key'] = args.idempotencyKey
@@ -1761,54 +1654,14 @@ export function createClient(baseUrl: string, options: ClientOptions = {}): Open
       const text = await response.text()
       const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
       return {
-        body: parsed as unknown,
+        body: parsed as SourceVerification | ErrorEnvelope,
         requestId: response.headers.get('x-request-id'),
         replay: response.headers.get('idempotency-replayed') === 'true',
         retryAfter: response.headers.get('retry-after'),
         status: response.status,
       }
     },
-    async createPreview(args: { readonly path: { readonly sessionId: string }; readonly body: CreatePreviewRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
-      const url = new URL(`${normalizedBase}/v1/sessions/${encodeURIComponent(String(args.path.sessionId))}/previews`)
-      const headers: Record<string, string> = { ...defaultHeaders }
-      if (args?.body !== undefined) headers['content-type'] = 'application/json'
-      headers['idempotency-key'] = args.idempotencyKey
-      const response = await transport.fetch(url, {
-        method: "POST",
-        headers,
-        ...(args?.body === undefined ? {} : { body: JSON.stringify(args.body) }),
-        ...(args?.signal === undefined ? {} : { signal: args.signal }),
-      })
-      const text = await response.text()
-      const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
-      return {
-        body: parsed as unknown,
-        requestId: response.headers.get('x-request-id'),
-        replay: response.headers.get('idempotency-replayed') === 'true',
-        retryAfter: response.headers.get('retry-after'),
-        status: response.status,
-      }
-    },
-    async deletePreview(args: { readonly path: { readonly previewId: string }; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
-      const url = new URL(`${normalizedBase}/v1/previews/${encodeURIComponent(String(args.path.previewId))}`)
-      const headers: Record<string, string> = { ...defaultHeaders }
-      headers['idempotency-key'] = args.idempotencyKey
-      const response = await transport.fetch(url, {
-        method: "DELETE",
-        headers,
-        ...(args?.signal === undefined ? {} : { signal: args.signal }),
-      })
-      const text = await response.text()
-      const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
-      return {
-        body: parsed as unknown,
-        requestId: response.headers.get('x-request-id'),
-        replay: response.headers.get('idempotency-replayed') === 'true',
-        retryAfter: response.headers.get('retry-after'),
-        status: response.status,
-      }
-    },
-    async listSecretReferences(args: { readonly path: { readonly environmentId: string }; readonly query?: { readonly cursor?: string; readonly limit?: number }; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
+    async listSecretReferences(args: { readonly path: { readonly environmentId: string }; readonly query?: { readonly cursor?: string; readonly limit?: number }; readonly signal?: AbortSignal }): Promise<ApiResult<SecretReferencePage | ErrorEnvelope>> {
       const url = new URL(`${normalizedBase}/v1/environments/${encodeURIComponent(String(args.path.environmentId))}/secret-references`)
       if (args?.query !== undefined) {
         if (args.query.cursor !== undefined) url.searchParams.set("cursor", String(args.query.cursor))
@@ -1823,14 +1676,14 @@ export function createClient(baseUrl: string, options: ClientOptions = {}): Open
       const text = await response.text()
       const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
       return {
-        body: parsed as unknown,
+        body: parsed as SecretReferencePage | ErrorEnvelope,
         requestId: response.headers.get('x-request-id'),
         replay: response.headers.get('idempotency-replayed') === 'true',
         retryAfter: response.headers.get('retry-after'),
         status: response.status,
       }
     },
-    async createSecretReference(args: { readonly path: { readonly environmentId: string }; readonly body: CreateSecretReferenceRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
+    async createSecretReference(args: { readonly path: { readonly environmentId: string }; readonly body: CreateSecretReferenceRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<SecretReference | ErrorEnvelope>> {
       const url = new URL(`${normalizedBase}/v1/environments/${encodeURIComponent(String(args.path.environmentId))}/secret-references`)
       const headers: Record<string, string> = { ...defaultHeaders }
       if (args?.body !== undefined) headers['content-type'] = 'application/json'
@@ -1844,53 +1697,14 @@ export function createClient(baseUrl: string, options: ClientOptions = {}): Open
       const text = await response.text()
       const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
       return {
-        body: parsed as unknown,
+        body: parsed as SecretReference | ErrorEnvelope,
         requestId: response.headers.get('x-request-id'),
         replay: response.headers.get('idempotency-replayed') === 'true',
         retryAfter: response.headers.get('retry-after'),
         status: response.status,
       }
     },
-    async getEnvironmentConfiguration(args: { readonly path: { readonly environmentId: string }; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
-      const url = new URL(`${normalizedBase}/v1/environments/${encodeURIComponent(String(args.path.environmentId))}/configuration`)
-      const headers: Record<string, string> = { ...defaultHeaders }
-      const response = await transport.fetch(url, {
-        method: "GET",
-        headers,
-        ...(args?.signal === undefined ? {} : { signal: args.signal }),
-      })
-      const text = await response.text()
-      const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
-      return {
-        body: parsed as unknown,
-        requestId: response.headers.get('x-request-id'),
-        replay: response.headers.get('idempotency-replayed') === 'true',
-        retryAfter: response.headers.get('retry-after'),
-        status: response.status,
-      }
-    },
-    async updateEnvironmentConfiguration(args: { readonly path: { readonly environmentId: string }; readonly body: UpdateEnvironmentConfigurationRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
-      const url = new URL(`${normalizedBase}/v1/environments/${encodeURIComponent(String(args.path.environmentId))}/configuration`)
-      const headers: Record<string, string> = { ...defaultHeaders }
-      if (args?.body !== undefined) headers['content-type'] = 'application/json'
-      headers['idempotency-key'] = args.idempotencyKey
-      const response = await transport.fetch(url, {
-        method: "PATCH",
-        headers,
-        ...(args?.body === undefined ? {} : { body: JSON.stringify(args.body) }),
-        ...(args?.signal === undefined ? {} : { signal: args.signal }),
-      })
-      const text = await response.text()
-      const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
-      return {
-        body: parsed as unknown,
-        requestId: response.headers.get('x-request-id'),
-        replay: response.headers.get('idempotency-replayed') === 'true',
-        retryAfter: response.headers.get('retry-after'),
-        status: response.status,
-      }
-    },
-    async getSecretReference(args: { readonly path: { readonly secretReferenceId: string }; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
+    async getSecretReference(args: { readonly path: { readonly secretReferenceId: string }; readonly signal?: AbortSignal }): Promise<ApiResult<SecretReference | ErrorEnvelope>> {
       const url = new URL(`${normalizedBase}/v1/secret-references/${encodeURIComponent(String(args.path.secretReferenceId))}`)
       const headers: Record<string, string> = { ...defaultHeaders }
       const response = await transport.fetch(url, {
@@ -1901,14 +1715,14 @@ export function createClient(baseUrl: string, options: ClientOptions = {}): Open
       const text = await response.text()
       const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
       return {
-        body: parsed as unknown,
+        body: parsed as SecretReference | ErrorEnvelope,
         requestId: response.headers.get('x-request-id'),
         replay: response.headers.get('idempotency-replayed') === 'true',
         retryAfter: response.headers.get('retry-after'),
         status: response.status,
       }
     },
-    async deleteSecretReference(args: { readonly path: { readonly secretReferenceId: string }; readonly body?: DeleteSecretReferenceRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
+    async deleteSecretReference(args: { readonly path: { readonly secretReferenceId: string }; readonly body?: DeleteSecretReferenceRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<SecretReference | ErrorEnvelope>> {
       const url = new URL(`${normalizedBase}/v1/secret-references/${encodeURIComponent(String(args.path.secretReferenceId))}`)
       const headers: Record<string, string> = { ...defaultHeaders }
       if (args?.body !== undefined) headers['content-type'] = 'application/json'
@@ -1922,14 +1736,14 @@ export function createClient(baseUrl: string, options: ClientOptions = {}): Open
       const text = await response.text()
       const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
       return {
-        body: parsed as unknown,
+        body: parsed as SecretReference | ErrorEnvelope,
         requestId: response.headers.get('x-request-id'),
         replay: response.headers.get('idempotency-replayed') === 'true',
         retryAfter: response.headers.get('retry-after'),
         status: response.status,
       }
     },
-    async rotateSecretReference(args: { readonly path: { readonly secretReferenceId: string }; readonly body: RotateSecretReferenceRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
+    async rotateSecretReference(args: { readonly path: { readonly secretReferenceId: string }; readonly body: RotateSecretReferenceRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<SecretReference | ErrorEnvelope>> {
       const url = new URL(`${normalizedBase}/v1/secret-references/${encodeURIComponent(String(args.path.secretReferenceId))}/rotate`)
       const headers: Record<string, string> = { ...defaultHeaders }
       if (args?.body !== undefined) headers['content-type'] = 'application/json'
@@ -1943,14 +1757,14 @@ export function createClient(baseUrl: string, options: ClientOptions = {}): Open
       const text = await response.text()
       const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
       return {
-        body: parsed as unknown,
+        body: parsed as SecretReference | ErrorEnvelope,
         requestId: response.headers.get('x-request-id'),
         replay: response.headers.get('idempotency-replayed') === 'true',
         retryAfter: response.headers.get('retry-after'),
         status: response.status,
       }
     },
-    async reconcileSecretReference(args: { readonly path: { readonly secretReferenceId: string }; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
+    async reconcileSecretReference(args: { readonly path: { readonly secretReferenceId: string }; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<SecretReference | ErrorEnvelope>> {
       const url = new URL(`${normalizedBase}/v1/secret-references/${encodeURIComponent(String(args.path.secretReferenceId))}/reconcile`)
       const headers: Record<string, string> = { ...defaultHeaders }
       headers['idempotency-key'] = args.idempotencyKey
@@ -1962,15 +1776,15 @@ export function createClient(baseUrl: string, options: ClientOptions = {}): Open
       const text = await response.text()
       const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
       return {
-        body: parsed as unknown,
+        body: parsed as SecretReference | ErrorEnvelope,
         requestId: response.headers.get('x-request-id'),
         replay: response.headers.get('idempotency-replayed') === 'true',
         retryAfter: response.headers.get('retry-after'),
         status: response.status,
       }
     },
-    async getBillingWallet(args?: { readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
-      const url = new URL(`${normalizedBase}/v1/billing/wallet`)
+    async getBilling(args?: { readonly signal?: AbortSignal }): Promise<ApiResult<BillingState | ErrorEnvelope>> {
+      const url = new URL(`${normalizedBase}/v1/billing`)
       const headers: Record<string, string> = { ...defaultHeaders }
       const response = await transport.fetch(url, {
         method: "GET",
@@ -1980,221 +1794,17 @@ export function createClient(baseUrl: string, options: ClientOptions = {}): Open
       const text = await response.text()
       const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
       return {
-        body: parsed as unknown,
+        body: parsed as BillingState | ErrorEnvelope,
         requestId: response.headers.get('x-request-id'),
         replay: response.headers.get('idempotency-replayed') === 'true',
         retryAfter: response.headers.get('retry-after'),
         status: response.status,
       }
     },
-    async listBillingLots(args?: { readonly query?: { readonly cursor?: string; readonly limit?: number }; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
-      const url = new URL(`${normalizedBase}/v1/billing/lots`)
-      if (args?.query !== undefined) {
-        if (args.query.cursor !== undefined) url.searchParams.set("cursor", String(args.query.cursor))
-        if (args.query.limit !== undefined) url.searchParams.set("limit", String(args.query.limit))
-      }
-      const headers: Record<string, string> = { ...defaultHeaders }
-      const response = await transport.fetch(url, {
-        method: "GET",
-        headers,
-        ...(args?.signal === undefined ? {} : { signal: args.signal }),
-      })
-      const text = await response.text()
-      const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
-      return {
-        body: parsed as unknown,
-        requestId: response.headers.get('x-request-id'),
-        replay: response.headers.get('idempotency-replayed') === 'true',
-        retryAfter: response.headers.get('retry-after'),
-        status: response.status,
-      }
-    },
-    async listBillingLedger(args?: { readonly query?: { readonly cursor?: string; readonly limit?: number }; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
-      const url = new URL(`${normalizedBase}/v1/billing/ledger`)
-      if (args?.query !== undefined) {
-        if (args.query.cursor !== undefined) url.searchParams.set("cursor", String(args.query.cursor))
-        if (args.query.limit !== undefined) url.searchParams.set("limit", String(args.query.limit))
-      }
-      const headers: Record<string, string> = { ...defaultHeaders }
-      const response = await transport.fetch(url, {
-        method: "GET",
-        headers,
-        ...(args?.signal === undefined ? {} : { signal: args.signal }),
-      })
-      const text = await response.text()
-      const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
-      return {
-        body: parsed as unknown,
-        requestId: response.headers.get('x-request-id'),
-        replay: response.headers.get('idempotency-replayed') === 'true',
-        retryAfter: response.headers.get('retry-after'),
-        status: response.status,
-      }
-    },
-    async grantOnboardingCredits(args: { readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
-      const url = new URL(`${normalizedBase}/v1/billing/grants/onboarding`)
-      const headers: Record<string, string> = { ...defaultHeaders }
-      headers['idempotency-key'] = args.idempotencyKey
-      const response = await transport.fetch(url, {
-        method: "POST",
-        headers,
-        ...(args?.signal === undefined ? {} : { signal: args.signal }),
-      })
-      const text = await response.text()
-      const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
-      return {
-        body: parsed as unknown,
-        requestId: response.headers.get('x-request-id'),
-        replay: response.headers.get('idempotency-replayed') === 'true',
-        retryAfter: response.headers.get('retry-after'),
-        status: response.status,
-      }
-    },
-    async createBillingReservation(args: { readonly body: CreateBillingReservationRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
-      const url = new URL(`${normalizedBase}/v1/billing/reservations`)
-      const headers: Record<string, string> = { ...defaultHeaders }
-      if (args?.body !== undefined) headers['content-type'] = 'application/json'
-      headers['idempotency-key'] = args.idempotencyKey
-      const response = await transport.fetch(url, {
-        method: "POST",
-        headers,
-        ...(args?.body === undefined ? {} : { body: JSON.stringify(args.body) }),
-        ...(args?.signal === undefined ? {} : { signal: args.signal }),
-      })
-      const text = await response.text()
-      const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
-      return {
-        body: parsed as unknown,
-        requestId: response.headers.get('x-request-id'),
-        replay: response.headers.get('idempotency-replayed') === 'true',
-        retryAfter: response.headers.get('retry-after'),
-        status: response.status,
-      }
-    },
-    async settleBillingReservation(args: { readonly path: { readonly reservationId: string }; readonly body: SettleBillingReservationRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
-      const url = new URL(`${normalizedBase}/v1/billing/reservations/${encodeURIComponent(String(args.path.reservationId))}/settle`)
-      const headers: Record<string, string> = { ...defaultHeaders }
-      if (args?.body !== undefined) headers['content-type'] = 'application/json'
-      headers['idempotency-key'] = args.idempotencyKey
-      const response = await transport.fetch(url, {
-        method: "POST",
-        headers,
-        ...(args?.body === undefined ? {} : { body: JSON.stringify(args.body) }),
-        ...(args?.signal === undefined ? {} : { signal: args.signal }),
-      })
-      const text = await response.text()
-      const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
-      return {
-        body: parsed as unknown,
-        requestId: response.headers.get('x-request-id'),
-        replay: response.headers.get('idempotency-replayed') === 'true',
-        retryAfter: response.headers.get('retry-after'),
-        status: response.status,
-      }
-    },
-    async releaseBillingReservation(args: { readonly path: { readonly reservationId: string }; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
-      const url = new URL(`${normalizedBase}/v1/billing/reservations/${encodeURIComponent(String(args.path.reservationId))}/release`)
-      const headers: Record<string, string> = { ...defaultHeaders }
-      headers['idempotency-key'] = args.idempotencyKey
-      const response = await transport.fetch(url, {
-        method: "POST",
-        headers,
-        ...(args?.signal === undefined ? {} : { signal: args.signal }),
-      })
-      const text = await response.text()
-      const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
-      return {
-        body: parsed as unknown,
-        requestId: response.headers.get('x-request-id'),
-        replay: response.headers.get('idempotency-replayed') === 'true',
-        retryAfter: response.headers.get('retry-after'),
-        status: response.status,
-      }
-    },
-    async listBillingUsage(args?: { readonly query?: { readonly cursor?: string; readonly limit?: number }; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
-      const url = new URL(`${normalizedBase}/v1/billing/usage`)
-      if (args?.query !== undefined) {
-        if (args.query.cursor !== undefined) url.searchParams.set("cursor", String(args.query.cursor))
-        if (args.query.limit !== undefined) url.searchParams.set("limit", String(args.query.limit))
-      }
-      const headers: Record<string, string> = { ...defaultHeaders }
-      const response = await transport.fetch(url, {
-        method: "GET",
-        headers,
-        ...(args?.signal === undefined ? {} : { signal: args.signal }),
-      })
-      const text = await response.text()
-      const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
-      return {
-        body: parsed as unknown,
-        requestId: response.headers.get('x-request-id'),
-        replay: response.headers.get('idempotency-replayed') === 'true',
-        retryAfter: response.headers.get('retry-after'),
-        status: response.status,
-      }
-    },
-    async ingestBillingUsage(args: { readonly body: IngestBillingUsageRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
-      const url = new URL(`${normalizedBase}/v1/billing/usage`)
-      const headers: Record<string, string> = { ...defaultHeaders }
-      if (args?.body !== undefined) headers['content-type'] = 'application/json'
-      headers['idempotency-key'] = args.idempotencyKey
-      const response = await transport.fetch(url, {
-        method: "POST",
-        headers,
-        ...(args?.body === undefined ? {} : { body: JSON.stringify(args.body) }),
-        ...(args?.signal === undefined ? {} : { signal: args.signal }),
-      })
-      const text = await response.text()
-      const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
-      return {
-        body: parsed as unknown,
-        requestId: response.headers.get('x-request-id'),
-        replay: response.headers.get('idempotency-replayed') === 'true',
-        retryAfter: response.headers.get('retry-after'),
-        status: response.status,
-      }
-    },
-    async listBillingRateCards(args?: { readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
-      const url = new URL(`${normalizedBase}/v1/billing/rate-cards`)
-      const headers: Record<string, string> = { ...defaultHeaders }
-      const response = await transport.fetch(url, {
-        method: "GET",
-        headers,
-        ...(args?.signal === undefined ? {} : { signal: args.signal }),
-      })
-      const text = await response.text()
-      const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
-      return {
-        body: parsed as unknown,
-        requestId: response.headers.get('x-request-id'),
-        replay: response.headers.get('idempotency-replayed') === 'true',
-        retryAfter: response.headers.get('retry-after'),
-        status: response.status,
-      }
-    },
-    async getBillingReconciliation(args?: { readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
-      const url = new URL(`${normalizedBase}/v1/billing/reconciliation`)
-      const headers: Record<string, string> = { ...defaultHeaders }
-      const response = await transport.fetch(url, {
-        method: "GET",
-        headers,
-        ...(args?.signal === undefined ? {} : { signal: args.signal }),
-      })
-      const text = await response.text()
-      const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
-      return {
-        body: parsed as unknown,
-        requestId: response.headers.get('x-request-id'),
-        replay: response.headers.get('idempotency-replayed') === 'true',
-        retryAfter: response.headers.get('retry-after'),
-        status: response.status,
-      }
-    },
-    async createBillingCheckout(args: { readonly body: CreateBillingCheckoutRequest; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
+    async createBillingCheckout(args: { readonly body: BillingCheckoutRequest; readonly signal?: AbortSignal }): Promise<ApiResult<BillingUrl | ErrorEnvelope>> {
       const url = new URL(`${normalizedBase}/v1/billing/checkout`)
       const headers: Record<string, string> = { ...defaultHeaders }
       if (args?.body !== undefined) headers['content-type'] = 'application/json'
-      headers['idempotency-key'] = args.idempotencyKey
       const response = await transport.fetch(url, {
         method: "POST",
         headers,
@@ -2204,15 +1814,53 @@ export function createClient(baseUrl: string, options: ClientOptions = {}): Open
       const text = await response.text()
       const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
       return {
-        body: parsed as unknown,
+        body: parsed as BillingUrl | ErrorEnvelope,
         requestId: response.headers.get('x-request-id'),
         replay: response.headers.get('idempotency-replayed') === 'true',
         retryAfter: response.headers.get('retry-after'),
         status: response.status,
       }
     },
-    async getBillingCheckout(args: { readonly path: { readonly attemptId: string }; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
-      const url = new URL(`${normalizedBase}/v1/billing/checkout/${encodeURIComponent(String(args.path.attemptId))}`)
+    async createBillingPortal(args?: { readonly signal?: AbortSignal }): Promise<ApiResult<BillingUrl | ErrorEnvelope>> {
+      const url = new URL(`${normalizedBase}/v1/billing/portal`)
+      const headers: Record<string, string> = { ...defaultHeaders }
+      const response = await transport.fetch(url, {
+        method: "POST",
+        headers,
+        ...(args?.signal === undefined ? {} : { signal: args.signal }),
+      })
+      const text = await response.text()
+      const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
+      return {
+        body: parsed as BillingUrl | ErrorEnvelope,
+        requestId: response.headers.get('x-request-id'),
+        replay: response.headers.get('idempotency-replayed') === 'true',
+        retryAfter: response.headers.get('retry-after'),
+        status: response.status,
+      }
+    },
+    async createBillingLimitRequest(args: { readonly body: BillingLimitRequestCreate; readonly signal?: AbortSignal }): Promise<ApiResult<BillingLimitRequestAccepted | ErrorEnvelope>> {
+      const url = new URL(`${normalizedBase}/v1/billing/limit-requests`)
+      const headers: Record<string, string> = { ...defaultHeaders }
+      if (args?.body !== undefined) headers['content-type'] = 'application/json'
+      const response = await transport.fetch(url, {
+        method: "POST",
+        headers,
+        ...(args?.body === undefined ? {} : { body: JSON.stringify(args.body) }),
+        ...(args?.signal === undefined ? {} : { signal: args.signal }),
+      })
+      const text = await response.text()
+      const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
+      return {
+        body: parsed as BillingLimitRequestAccepted | ErrorEnvelope,
+        requestId: response.headers.get('x-request-id'),
+        replay: response.headers.get('idempotency-replayed') === 'true',
+        retryAfter: response.headers.get('retry-after'),
+        status: response.status,
+      }
+    },
+    async getMe(args?: { readonly signal?: AbortSignal }): Promise<ApiResult<ActorResponse | ErrorEnvelope | AuthRefusal>> {
+      const url = new URL(`${normalizedBase}/v1/me`)
       const headers: Record<string, string> = { ...defaultHeaders }
       const response = await transport.fetch(url, {
         method: "GET",
@@ -2222,134 +1870,15 @@ export function createClient(baseUrl: string, options: ClientOptions = {}): Open
       const text = await response.text()
       const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
       return {
-        body: parsed as unknown,
+        body: parsed as ActorResponse | ErrorEnvelope | AuthRefusal,
         requestId: response.headers.get('x-request-id'),
         replay: response.headers.get('idempotency-replayed') === 'true',
         retryAfter: response.headers.get('retry-after'),
         status: response.status,
       }
     },
-    async handleDodoWebhook(args: { readonly body: Record<string, unknown>; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
-      const url = new URL(`${normalizedBase}/v1/billing/webhooks/dodo`)
-      const headers: Record<string, string> = { ...defaultHeaders }
-      if (args?.body !== undefined) headers['content-type'] = 'application/json'
-      const response = await transport.fetch(url, {
-        method: "POST",
-        headers,
-        ...(args?.body === undefined ? {} : { body: JSON.stringify(args.body) }),
-        ...(args?.signal === undefined ? {} : { signal: args.signal }),
-      })
-      const text = await response.text()
-      const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
-      return {
-        body: parsed as unknown,
-        requestId: response.headers.get('x-request-id'),
-        replay: response.headers.get('idempotency-replayed') === 'true',
-        retryAfter: response.headers.get('retry-after'),
-        status: response.status,
-      }
-    },
-    async reconcileBillingPayments(args: { readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
-      const url = new URL(`${normalizedBase}/v1/billing/payments/reconcile`)
-      const headers: Record<string, string> = { ...defaultHeaders }
-      headers['idempotency-key'] = args.idempotencyKey
-      const response = await transport.fetch(url, {
-        method: "POST",
-        headers,
-        ...(args?.signal === undefined ? {} : { signal: args.signal }),
-      })
-      const text = await response.text()
-      const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
-      return {
-        body: parsed as unknown,
-        requestId: response.headers.get('x-request-id'),
-        replay: response.headers.get('idempotency-replayed') === 'true',
-        retryAfter: response.headers.get('retry-after'),
-        status: response.status,
-      }
-    },
-    async requestMagicLink(args: { readonly body: RequestMagicLinkRequest; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
-      const url = new URL(`${normalizedBase}/v1/auth/magic-links`)
-      const headers: Record<string, string> = { ...defaultHeaders }
-      if (args?.body !== undefined) headers['content-type'] = 'application/json'
-      const response = await transport.fetch(url, {
-        method: "POST",
-        headers,
-        ...(args?.body === undefined ? {} : { body: JSON.stringify(args.body) }),
-        ...(args?.signal === undefined ? {} : { signal: args.signal }),
-      })
-      const text = await response.text()
-      const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
-      return {
-        body: parsed as unknown,
-        requestId: response.headers.get('x-request-id'),
-        replay: response.headers.get('idempotency-replayed') === 'true',
-        retryAfter: response.headers.get('retry-after'),
-        status: response.status,
-      }
-    },
-    async consumeMagicLink(args: { readonly body: ConsumeMagicLinkRequest; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
-      const url = new URL(`${normalizedBase}/v1/auth/magic-links/consume`)
-      const headers: Record<string, string> = { ...defaultHeaders }
-      if (args?.body !== undefined) headers['content-type'] = 'application/json'
-      const response = await transport.fetch(url, {
-        method: "POST",
-        headers,
-        ...(args?.body === undefined ? {} : { body: JSON.stringify(args.body) }),
-        ...(args?.signal === undefined ? {} : { signal: args.signal }),
-      })
-      const text = await response.text()
-      const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
-      return {
-        body: parsed as unknown,
-        requestId: response.headers.get('x-request-id'),
-        replay: response.headers.get('idempotency-replayed') === 'true',
-        retryAfter: response.headers.get('retry-after'),
-        status: response.status,
-      }
-    },
-    async startGithubWebLogin(args: { readonly body: StartGithubLoginRequest; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
-      const url = new URL(`${normalizedBase}/v1/auth/github/start`)
-      const headers: Record<string, string> = { ...defaultHeaders }
-      if (args?.body !== undefined) headers['content-type'] = 'application/json'
-      const response = await transport.fetch(url, {
-        method: "POST",
-        headers,
-        ...(args?.body === undefined ? {} : { body: JSON.stringify(args.body) }),
-        ...(args?.signal === undefined ? {} : { signal: args.signal }),
-      })
-      const text = await response.text()
-      const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
-      return {
-        body: parsed as unknown,
-        requestId: response.headers.get('x-request-id'),
-        replay: response.headers.get('idempotency-replayed') === 'true',
-        retryAfter: response.headers.get('retry-after'),
-        status: response.status,
-      }
-    },
-    async completeGithubWebLogin(args: { readonly body: CompleteGithubLoginRequest; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
-      const url = new URL(`${normalizedBase}/v1/auth/github/callback`)
-      const headers: Record<string, string> = { ...defaultHeaders }
-      if (args?.body !== undefined) headers['content-type'] = 'application/json'
-      const response = await transport.fetch(url, {
-        method: "POST",
-        headers,
-        ...(args?.body === undefined ? {} : { body: JSON.stringify(args.body) }),
-        ...(args?.signal === undefined ? {} : { signal: args.signal }),
-      })
-      const text = await response.text()
-      const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
-      return {
-        body: parsed as unknown,
-        requestId: response.headers.get('x-request-id'),
-        replay: response.headers.get('idempotency-replayed') === 'true',
-        retryAfter: response.headers.get('retry-after'),
-        status: response.status,
-      }
-    },
-    async getCurrentWebSession(args?: { readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
-      const url = new URL(`${normalizedBase}/v1/auth/sessions/current`)
+    async getMeta(args?: { readonly signal?: AbortSignal }): Promise<ApiResult<ApiMeta | ErrorEnvelope>> {
+      const url = new URL(`${normalizedBase}/v1/meta`)
       const headers: Record<string, string> = { ...defaultHeaders }
       const response = await transport.fetch(url, {
         method: "GET",
@@ -2359,51 +1888,26 @@ export function createClient(baseUrl: string, options: ClientOptions = {}): Open
       const text = await response.text()
       const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
       return {
-        body: parsed as unknown,
+        body: parsed as ApiMeta | ErrorEnvelope,
         requestId: response.headers.get('x-request-id'),
         replay: response.headers.get('idempotency-replayed') === 'true',
         retryAfter: response.headers.get('retry-after'),
         status: response.status,
       }
     },
-    async revokeCurrentWebSession(args?: { readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
-      const url = new URL(`${normalizedBase}/v1/auth/sessions/current`)
-      const headers: Record<string, string> = { ...defaultHeaders }
-      const response = await transport.fetch(url, {
-        method: "DELETE",
-        headers,
-        ...(args?.signal === undefined ? {} : { signal: args.signal }),
-      })
-      const text = await response.text()
-      const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
-      return {
-        body: parsed as unknown,
-        requestId: response.headers.get('x-request-id'),
-        replay: response.headers.get('idempotency-replayed') === 'true',
-        retryAfter: response.headers.get('retry-after'),
-        status: response.status,
+    async authorizeOAuth(args?: { readonly query?: { readonly response_type?: string; readonly client_id?: string; readonly redirect_uri?: string; readonly scope?: string; readonly state?: string; readonly code_challenge?: string; readonly code_challenge_method?: string; readonly resource?: string; readonly prompt?: string }; readonly signal?: AbortSignal }): Promise<ApiResult<AuthorizeHop | ErrorEnvelope>> {
+      const url = new URL(`${normalizedBase}/v1/auth/oauth2/authorize`)
+      if (args?.query !== undefined) {
+        if (args.query.response_type !== undefined) url.searchParams.set("response_type", String(args.query.response_type))
+        if (args.query.client_id !== undefined) url.searchParams.set("client_id", String(args.query.client_id))
+        if (args.query.redirect_uri !== undefined) url.searchParams.set("redirect_uri", String(args.query.redirect_uri))
+        if (args.query.scope !== undefined) url.searchParams.set("scope", String(args.query.scope))
+        if (args.query.state !== undefined) url.searchParams.set("state", String(args.query.state))
+        if (args.query.code_challenge !== undefined) url.searchParams.set("code_challenge", String(args.query.code_challenge))
+        if (args.query.code_challenge_method !== undefined) url.searchParams.set("code_challenge_method", String(args.query.code_challenge_method))
+        if (args.query.resource !== undefined) url.searchParams.set("resource", String(args.query.resource))
+        if (args.query.prompt !== undefined) url.searchParams.set("prompt", String(args.query.prompt))
       }
-    },
-    async renewWebSession(args?: { readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
-      const url = new URL(`${normalizedBase}/v1/auth/sessions/current/renew`)
-      const headers: Record<string, string> = { ...defaultHeaders }
-      const response = await transport.fetch(url, {
-        method: "POST",
-        headers,
-        ...(args?.signal === undefined ? {} : { signal: args.signal }),
-      })
-      const text = await response.text()
-      const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
-      return {
-        body: parsed as unknown,
-        requestId: response.headers.get('x-request-id'),
-        replay: response.headers.get('idempotency-replayed') === 'true',
-        retryAfter: response.headers.get('retry-after'),
-        status: response.status,
-      }
-    },
-    async getAuthMe(args?: { readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
-      const url = new URL(`${normalizedBase}/v1/auth/me`)
       const headers: Record<string, string> = { ...defaultHeaders }
       const response = await transport.fetch(url, {
         method: "GET",
@@ -2413,15 +1917,101 @@ export function createClient(baseUrl: string, options: ClientOptions = {}): Open
       const text = await response.text()
       const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
       return {
-        body: parsed as unknown,
+        body: parsed as AuthorizeHop | ErrorEnvelope,
         requestId: response.headers.get('x-request-id'),
         replay: response.headers.get('idempotency-replayed') === 'true',
         retryAfter: response.headers.get('retry-after'),
         status: response.status,
       }
     },
-    async startCliAuthorization(args: { readonly body: StartCliAuthorizationRequest; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
-      const url = new URL(`${normalizedBase}/v1/auth/cli/authorize`)
+    async authorizeOAuthForm(args: { readonly body: AuthorizeRequest; readonly signal?: AbortSignal }): Promise<ApiResult<AuthorizeHop | ErrorEnvelope | AuthRefusal>> {
+      const url = new URL(`${normalizedBase}/v1/auth/oauth2/authorize`)
+      const headers: Record<string, string> = { ...defaultHeaders }
+      headers['content-type'] = "application/x-www-form-urlencoded"
+      const form = new URLSearchParams()
+      if (args.body.response_type !== undefined) form.set("response_type", String(args.body.response_type))
+      if (args.body.client_id !== undefined) form.set("client_id", String(args.body.client_id))
+      if (args.body.redirect_uri !== undefined) form.set("redirect_uri", String(args.body.redirect_uri))
+      if (args.body.scope !== undefined) form.set("scope", String(args.body.scope))
+      if (args.body.state !== undefined) form.set("state", String(args.body.state))
+      if (args.body.code_challenge !== undefined) form.set("code_challenge", String(args.body.code_challenge))
+      if (args.body.code_challenge_method !== undefined) form.set("code_challenge_method", String(args.body.code_challenge_method))
+      if (args.body.resource !== undefined) form.set("resource", String(args.body.resource))
+      if (args.body.prompt !== undefined) form.set("prompt", String(args.body.prompt))
+      if (args.body.oauth_query !== undefined) form.set("oauth_query", String(args.body.oauth_query))
+      const response = await transport.fetch(url, {
+        method: "POST",
+        headers,
+        body: form.toString(),
+        ...(args?.signal === undefined ? {} : { signal: args.signal }),
+      })
+      const text = await response.text()
+      const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
+      return {
+        body: parsed as AuthorizeHop | ErrorEnvelope | AuthRefusal,
+        requestId: response.headers.get('x-request-id'),
+        replay: response.headers.get('idempotency-replayed') === 'true',
+        retryAfter: response.headers.get('retry-after'),
+        status: response.status,
+      }
+    },
+    async exchangeOAuthToken(args: { readonly body: OAuthTokenRequest; readonly signal?: AbortSignal }): Promise<ApiResult<OAuthTokenResponse | ErrorEnvelope | OAuthTokenError | AuthRefusal>> {
+      const url = new URL(`${normalizedBase}/v1/auth/oauth2/token`)
+      const headers: Record<string, string> = { ...defaultHeaders }
+      headers['content-type'] = "application/x-www-form-urlencoded"
+      const form = new URLSearchParams()
+      if (args.body.grant_type !== undefined) form.set("grant_type", String(args.body.grant_type))
+      if (args.body.client_id !== undefined) form.set("client_id", String(args.body.client_id))
+      if (args.body.client_secret !== undefined) form.set("client_secret", String(args.body.client_secret))
+      if (args.body.code !== undefined) form.set("code", String(args.body.code))
+      if (args.body.code_verifier !== undefined) form.set("code_verifier", String(args.body.code_verifier))
+      if (args.body.redirect_uri !== undefined) form.set("redirect_uri", String(args.body.redirect_uri))
+      if (args.body.refresh_token !== undefined) form.set("refresh_token", String(args.body.refresh_token))
+      if (args.body.resource !== undefined) form.set("resource", String(args.body.resource))
+      if (args.body.scope !== undefined) form.set("scope", String(args.body.scope))
+      const response = await transport.fetch(url, {
+        method: "POST",
+        headers,
+        body: form.toString(),
+        ...(args?.signal === undefined ? {} : { signal: args.signal }),
+      })
+      const text = await response.text()
+      const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
+      return {
+        body: parsed as OAuthTokenResponse | ErrorEnvelope | OAuthTokenError | AuthRefusal,
+        requestId: response.headers.get('x-request-id'),
+        replay: response.headers.get('idempotency-replayed') === 'true',
+        retryAfter: response.headers.get('retry-after'),
+        status: response.status,
+      }
+    },
+    async revokeOAuthToken(args: { readonly body: OAuthRevokeRequest; readonly signal?: AbortSignal }): Promise<ApiResult<null | ErrorEnvelope | OAuthTokenError | AuthRefusal>> {
+      const url = new URL(`${normalizedBase}/v1/auth/oauth2/revoke`)
+      const headers: Record<string, string> = { ...defaultHeaders }
+      headers['content-type'] = "application/x-www-form-urlencoded"
+      const form = new URLSearchParams()
+      if (args.body.client_id !== undefined) form.set("client_id", String(args.body.client_id))
+      if (args.body.client_secret !== undefined) form.set("client_secret", String(args.body.client_secret))
+      if (args.body.token !== undefined) form.set("token", String(args.body.token))
+      if (args.body.token_type_hint !== undefined) form.set("token_type_hint", String(args.body.token_type_hint))
+      const response = await transport.fetch(url, {
+        method: "POST",
+        headers,
+        body: form.toString(),
+        ...(args?.signal === undefined ? {} : { signal: args.signal }),
+      })
+      const text = await response.text()
+      const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
+      return {
+        body: parsed as null | ErrorEnvelope | OAuthTokenError | AuthRefusal,
+        requestId: response.headers.get('x-request-id'),
+        replay: response.headers.get('idempotency-replayed') === 'true',
+        retryAfter: response.headers.get('retry-after'),
+        status: response.status,
+      }
+    },
+    async registerOAuthClient(args: { readonly body: OAuthClientRegistrationRequest; readonly signal?: AbortSignal }): Promise<ApiResult<OAuthClientRegistration | ErrorEnvelope | OAuthTokenError | AuthRefusal | OAuthClientRegistrationFailure>> {
+      const url = new URL(`${normalizedBase}/v1/auth/oauth2/register`)
       const headers: Record<string, string> = { ...defaultHeaders }
       if (args?.body !== undefined) headers['content-type'] = 'application/json'
       const response = await transport.fetch(url, {
@@ -2433,103 +2023,25 @@ export function createClient(baseUrl: string, options: ClientOptions = {}): Open
       const text = await response.text()
       const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
       return {
-        body: parsed as unknown,
+        body: parsed as OAuthClientRegistration | ErrorEnvelope | OAuthTokenError | AuthRefusal | OAuthClientRegistrationFailure,
         requestId: response.headers.get('x-request-id'),
         replay: response.headers.get('idempotency-replayed') === 'true',
         retryAfter: response.headers.get('retry-after'),
         status: response.status,
       }
     },
-    async exchangeCliToken(args: { readonly body: CliTokenRequest; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
-      const url = new URL(`${normalizedBase}/v1/auth/cli/token`)
+    async signOut(args?: { readonly signal?: AbortSignal }): Promise<ApiResult<SignOutResult | ErrorEnvelope | AuthRefusal>> {
+      const url = new URL(`${normalizedBase}/v1/auth/sign-out`)
       const headers: Record<string, string> = { ...defaultHeaders }
-      if (args?.body !== undefined) headers['content-type'] = 'application/json'
       const response = await transport.fetch(url, {
         method: "POST",
         headers,
-        ...(args?.body === undefined ? {} : { body: JSON.stringify(args.body) }),
         ...(args?.signal === undefined ? {} : { signal: args.signal }),
       })
       const text = await response.text()
       const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
       return {
-        body: parsed as unknown,
-        requestId: response.headers.get('x-request-id'),
-        replay: response.headers.get('idempotency-replayed') === 'true',
-        retryAfter: response.headers.get('retry-after'),
-        status: response.status,
-      }
-    },
-    async revokeCliToken(args: { readonly body: RevokeTokenRequest; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
-      const url = new URL(`${normalizedBase}/v1/auth/revoke`)
-      const headers: Record<string, string> = { ...defaultHeaders }
-      if (args?.body !== undefined) headers['content-type'] = 'application/json'
-      const response = await transport.fetch(url, {
-        method: "POST",
-        headers,
-        ...(args?.body === undefined ? {} : { body: JSON.stringify(args.body) }),
-        ...(args?.signal === undefined ? {} : { signal: args.signal }),
-      })
-      const text = await response.text()
-      const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
-      return {
-        body: parsed as unknown,
-        requestId: response.headers.get('x-request-id'),
-        replay: response.headers.get('idempotency-replayed') === 'true',
-        retryAfter: response.headers.get('retry-after'),
-        status: response.status,
-      }
-    },
-    async listGithubInstallations(args?: { readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
-      const url = new URL(`${normalizedBase}/v1/github/installations`)
-      const headers: Record<string, string> = { ...defaultHeaders }
-      const response = await transport.fetch(url, {
-        method: "GET",
-        headers,
-        ...(args?.signal === undefined ? {} : { signal: args.signal }),
-      })
-      const text = await response.text()
-      const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
-      return {
-        body: parsed as unknown,
-        requestId: response.headers.get('x-request-id'),
-        replay: response.headers.get('idempotency-replayed') === 'true',
-        retryAfter: response.headers.get('retry-after'),
-        status: response.status,
-      }
-    },
-    async getGithubInstallation(args: { readonly path: { readonly installationId: string }; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
-      const url = new URL(`${normalizedBase}/v1/github/installations/${encodeURIComponent(String(args.path.installationId))}`)
-      const headers: Record<string, string> = { ...defaultHeaders }
-      const response = await transport.fetch(url, {
-        method: "GET",
-        headers,
-        ...(args?.signal === undefined ? {} : { signal: args.signal }),
-      })
-      const text = await response.text()
-      const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
-      return {
-        body: parsed as unknown,
-        requestId: response.headers.get('x-request-id'),
-        replay: response.headers.get('idempotency-replayed') === 'true',
-        retryAfter: response.headers.get('retry-after'),
-        status: response.status,
-      }
-    },
-    async resolveGithubSource(args: { readonly path: { readonly installationId: string }; readonly body: ResolveGithubSourceRequest; readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
-      const url = new URL(`${normalizedBase}/v1/github/installations/${encodeURIComponent(String(args.path.installationId))}/source`)
-      const headers: Record<string, string> = { ...defaultHeaders }
-      if (args?.body !== undefined) headers['content-type'] = 'application/json'
-      const response = await transport.fetch(url, {
-        method: "POST",
-        headers,
-        ...(args?.body === undefined ? {} : { body: JSON.stringify(args.body) }),
-        ...(args?.signal === undefined ? {} : { signal: args.signal }),
-      })
-      const text = await response.text()
-      const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
-      return {
-        body: parsed as unknown,
+        body: parsed as SignOutResult | ErrorEnvelope | AuthRefusal,
         requestId: response.headers.get('x-request-id'),
         replay: response.headers.get('idempotency-replayed') === 'true',
         retryAfter: response.headers.get('retry-after'),

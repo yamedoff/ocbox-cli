@@ -1,14 +1,14 @@
 {
   "artifact": "openapi.yaml",
   "source": "hosted-service",
-  "sourceCommit": "unavailable",
-  "sourcePath": "openapi/openapi.yaml",
-  "sha256": "ee20412ee0be5d0776fd511c4addaf2332e270d72901622a92aff599b4aed7d0",
-  "bytes": 164814,
+  "sourceCommit": "47c17e0919df91bbc23212b0ccb19b69b0794816",
+  "sourcePath": "openapi/public/openapi.yaml",
+  "sha256": "e11193682d12f7f49ace6673d3971a2a7a57dd8447d238bb66299f942814751c",
+  "bytes": 164730,
   "openapi": "3.1.0",
   "title": "OpenCloudBox hosted API",
   "version": "0.1.0",
   "consumedAs": "published-contract-artifact-only",
   "generated": ["src/api/generated/client.ts"],
-  "note": "Public API description with the source-sync v2 request and response shapes. The source revision is unavailable. Descriptions contain public client behavior only; the artifact is pinned by SHA-256 and byte length."
+  "note": "Public API description exported by the hosted product from its private contract (scripts/contract/export-public-contract.mjs). Vendored from product commit 47c17e091 on codex/product-delivery after release batch 7. Server-only operations and vendor/deployment names are removed by the exporter. The artifact is pinned by SHA-256 and byte length."
 }

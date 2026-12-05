@@ -177,10 +177,14 @@ client, scope, and expiry; it never contains tokens, codes, or verifiers. Projec
 
 ## Hosted contract
 
-The public client/types are generated deterministically from the reviewed
-private OpenAPI artifact pinned in [`openapi/PROVENANCE.json`](../openapi/PROVENANCE.json).
-`pnpm run api:check` verifies the SHA-256 checksum and regenerates the client to
-detect drift; it runs in CI and in `pnpm run test`.
+The public client/types are generated deterministically from the reviewable
+public OpenAPI artifact pinned in [`openapi/PROVENANCE.json`](../openapi/PROVENANCE.json).
+That artifact is the hosted product's own sanitised export of its contract
+(`openapi/public/openapi.yaml` there), which drops server-only operations and
+neutralises vendor and deployment names before it is vendored here; the
+provenance file records the product commit it came from. `pnpm run api:check`
+verifies the SHA-256 checksum and regenerates the client to detect drift; it
+runs in CI and in `pnpm run test`.
 
 ## Hosted provider composition (T14)
 
