@@ -92,7 +92,7 @@ describe('provider-neutral execution service', () => {
     expect((await run.completion).outcome.kind).toBe('cancelled')
   })
 
-  it('keeps the remote terminal result authoritative when cancellation fails', async () => {
+  it('keeps an already-settled remote terminal result authoritative when cancellation fails', async () => {
     const execution = new FakeProviderExecution({
       sessionIdForSandbox: () => ids.session,
       rejectCancellation: true,
@@ -102,9 +102,65 @@ describe('provider-neutral execution service', () => {
       parseExecArguments(['--', process.execPath, '-e', 'process.exit(7)']),
       async () => {},
     )
+    const completion = await run.completion
     expect(await run.interrupt()).toBe('cancel_requested')
-    expect(await run.completion).toMatchObject({
+    expect(completion).toMatchObject({
       outcome: { kind: 'remote_result', result: { exitCode: 7 } },
+    })
+  })
+
+  it('reports a refused remote cancellation without waiting for the event stream', async () => {
+    const execute = vi.fn(
+      async (context: Parameters<SandboxProvider['exec']['execute']>[0]): Promise<ExecHandle> => {
+        async function* events() {
+          yield {
+            type: 'started' as const,
+            executionId: ids.execution,
+            sequence: 0,
+            timestamp: session.createdAt,
+          }
+          await new Promise(() => {})
+        }
+        return {
+          execution: {
+            id: ids.execution,
+            operationId: context.operationId,
+            sandboxId: ids.sandbox,
+            command: { mode: 'argv', argv: ['tool'] },
+            status: 'running',
+            result: null,
+            createdAt: session.createdAt,
+            startedAt: session.createdAt,
+            completedAt: null,
+          },
+          events: events(),
+          result: new Promise(() => {}),
+        }
+      },
+    )
+    const provider = {
+      exec: {
+        execute,
+        cancel: vi.fn().mockRejectedValue(new Error('Injected cancellation refusal')),
+      },
+    } as unknown as SandboxProvider
+    const run = await new ExecutionService().start(
+      { ...target(), provider },
+      parseExecArguments(['--', 'tool']),
+      async () => {},
+    )
+
+    expect(await run.interrupt()).toBe('cancel_requested')
+    const timeout = new Promise<'timed_out'>((resolve) => {
+      setTimeout(() => resolve('timed_out'), 100).unref()
+    })
+    expect(await Promise.race([run.completion, timeout])).toMatchObject({
+      outcome: {
+        kind: 'infrastructure_error',
+        error: expect.any(ExecutionInfrastructureError),
+        detail: { code: 'EXECUTION_CANCEL_FAILED' },
+      },
+      output: null,
     })
   })
 

@@ -7,12 +7,16 @@ import { cliVersion } from '../version/current.js'
 import { compareVersions, normalizeVersion } from '../version/version.js'
 import {
   currentPackageRoot,
+  globalPackagePrefixes,
   type InstalledLayout,
   installedLayout,
   installReleaseTarball,
+  NotInstalledError,
+  ReplaceFailedError,
 } from './install.js'
 import {
   fetchReleaseAsset,
+  githubReleaseBase,
   latestReleaseVersion,
   type ReleaseFetchOptions,
   readExpectedChecksum,
@@ -20,7 +24,7 @@ import {
   resolveReleaseSource,
   verifyReleaseChecksum,
 } from './release.js'
-import { CHECKSUM_FILE_NAME, releaseTarballName } from './source.js'
+import { CHECKSUM_FILE_NAME, RELEASE_DOWNLOAD_URL_PREFIX, releaseTarballName } from './source.js'
 
 export interface UpdateOptions {
   /** Report the release that would be installed without downloading it. */
@@ -40,6 +44,8 @@ export interface UpdateOptions {
         environment: NodeJS.ProcessEnv,
       ) => Promise<void>)
     | undefined
+  /** The global prefixes a replaceable install may live in; defaults to the npm ones. */
+  readonly globalPrefixes?: readonly string[] | undefined
 }
 
 export interface UpdateResult {
@@ -86,8 +92,27 @@ export async function runUpdate(options: UpdateOptions = {}): Promise<UpdateResu
     return { currentVersion, latestVersion, updateAvailable, updated: false }
   }
 
-  const layout = installedLayout(options.packageRoot ?? currentPackageRoot())
   const tarballName = releaseTarballName(latestVersion)
+  let layout: InstalledLayout
+  try {
+    layout = await installedLayout(
+      options.packageRoot ?? currentPackageRoot(),
+      options.globalPrefixes ?? (await globalPackagePrefixes(environment)),
+    )
+  } catch (error) {
+    // The refusal names the release it would have installed, so a project's
+    // own dependency update can ask for that exact version from the release.
+    if (error instanceof NotInstalledError && error.reason === 'project-local') {
+      throw new NotInstalledError(
+        'project-local',
+        latestVersion,
+        githubReleaseBase(source.base) === undefined
+          ? undefined
+          : `${RELEASE_DOWNLOAD_URL_PREFIX}/v${normalizeVersion(latestVersion)}/${tarballName}`,
+      )
+    }
+    throw error
+  }
   const expectedVersion = normalizeVersion(latestVersion)
   let workDirectory: string
   try {
@@ -110,7 +135,9 @@ export async function runUpdate(options: UpdateOptions = {}): Promise<UpdateResu
     const install = options.installTarball ?? installReleaseTarball
     await install(tarballPath, layout, expectedVersion, environment)
   } catch (error) {
-    if (error instanceof OcboxError) throw error
+    // A failed swap whose rollback also failed carries the backup path and the
+    // restore command; wrapping it would drop the only way back.
+    if (error instanceof OcboxError || error instanceof ReplaceFailedError) throw error
     throw new OcboxError({
       code: 'INTERNAL',
       message: 'ocbox update failed.',

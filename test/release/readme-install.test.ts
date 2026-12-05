@@ -15,6 +15,7 @@ interface PackageJson {
   version: string
   private?: boolean
   scripts: Record<string, string>
+  engines?: { node?: string }
   publishConfig?: {
     access?: string
     provenance?: boolean
@@ -59,12 +60,35 @@ const REGISTRY_CLI_INSTALL =
 const PRIVATE_CLAIM = /(?:"private"|private)\s*:\s*true/i
 
 describe('README install path', () => {
-  it('documents one source install path built from the release constants', async () => {
+  it('leads with the release install from the repository scripts', async () => {
     const readme = await readRepoFile('README.md')
     const install = section(readme, 'Install')
     const pkg = JSON.parse(await readRepoFile('package.json')) as PackageJson
     const { owner, repo } = githubOwnerAndRepo()
+    const tarball = releaseTarballName(pkg.version)
 
+    // The script is served from the repository: latest/download/install.sh is
+    // a 404 because the release assets are only the tarball, SHA256SUMS and LATEST.
+    expect(install).toContain(`https://raw.githubusercontent.com/${owner}/${repo}/main/install.sh`)
+    expect(install).not.toContain('latest/download/install.sh')
+    expect(install).toContain(`https://raw.githubusercontent.com/${owner}/${repo}/main/install.ps1`)
+
+    // The npm-from-tarball alternative names the release asset, not a registry.
+    expect(install).toContain(
+      `npm install -g https://github.com/${owner}/${repo}/releases/download/v${pkg.version}/${tarball}`,
+    )
+
+    // The primary path comes before the alternatives, and source is last.
+    const scriptIndex = install.indexOf(
+      `https://raw.githubusercontent.com/${owner}/${repo}/main/install.sh`,
+    )
+    const npmIndex = install.indexOf(`releases/download/v${pkg.version}/${tarball}`)
+    const sourceIndex = install.indexOf('### Build from source')
+    expect(scriptIndex).toBeGreaterThanOrEqual(0)
+    expect(npmIndex).toBeGreaterThan(scriptIndex)
+    expect(sourceIndex).toBeGreaterThan(npmIndex)
+
+    // The source path keeps the release constants it builds locally.
     expect(install).toContain(`https://github.com/${owner}/${repo}.git`)
     expect(install).toContain(`cd ${repo}`)
     expect(install).toContain('pnpm install --frozen-lockfile')
@@ -72,22 +96,21 @@ describe('README install path', () => {
     expect(install).toContain('OCBOX_RELEASE_BASE')
     expect(install).toContain('"$PWD/dist/release"')
     expect(install).toContain('"$PWD\\dist\\release"')
-    expect(install).toContain('install.sh')
     expect(install).toContain('install.ps1')
-    expect(install).toContain(releaseTarballName(pkg.version))
+    expect(install).toContain(tarball)
     expect(install).toContain(CHECKSUM_FILE_NAME)
     expect(install).toContain('LATEST')
-    expect(install).toMatch(/only\s+working\s+install\s+path/i)
+    // The prose names the release base the install script reads its assets
+    // from, and never offers latest/download/install.sh (that path is a 404).
+    expect(install).toContain(RELEASE_BASE_URL)
+    expect(install).toContain('sha256sum --check SHA256SUMS')
+    expect(install).toContain('shasum -a 256 --check SHA256SUMS')
+    expect(install).not.toMatch(REGISTRY_CLI_INSTALL)
 
     const installIndex = install.indexOf('pnpm install --frozen-lockfile')
     const packIndex = install.indexOf('pnpm run pack:release')
     expect(installIndex).toBeGreaterThanOrEqual(0)
     expect(packIndex).toBeGreaterThan(installIndex)
-
-    expect(install).not.toContain('raw.githubusercontent.com')
-    expect(install).not.toContain(RELEASE_BASE_URL)
-    expect(install).not.toMatch(REGISTRY_CLI_INSTALL)
-    expect(install).not.toMatch(/\b(?:curl|wget|brew|irm)\b[^\n]*\b(?:install|ocbox)\b/i)
 
     expect(await readRepoFile('install.sh')).toContain('OCBOX_RELEASE_BASE')
     expect(await readRepoFile('install.ps1')).toContain('OCBOX_RELEASE_BASE')
@@ -98,7 +121,7 @@ describe('README install path', () => {
     expect(pkg.scripts['pack:release']).toContain('pnpm run build')
   })
 
-  it('states the Node version the source install requires', async () => {
+  it('states the Node.js minimum CI tests and the pinned development version', async () => {
     const readme = await readRepoFile('README.md')
     const install = section(readme, 'Install')
     const toolchain = section(readme, 'Toolchain')
@@ -108,14 +131,24 @@ describe('README install path', () => {
     if (nodeVersion === undefined) {
       throw new Error('package.json has no devEngines.runtime.version')
     }
+    const engines = /^>=(\d+)$/.exec(pkg.engines?.node ?? '')
+    if (engines === null) {
+      throw new Error(`package.json engines.node is not a ">=N" floor: ${pkg.engines?.node}`)
+    }
+    // The floor, not the pinned version, is what an install needs, and CI runs
+    // the unit and CLI suites on exactly that major (the Node 22 matrix row).
+    expect(install).toContain(`Node.js ${engines[1]} or newer`)
+    expect(install).toContain('`engines.node`')
     // The pin warns instead of refusing (OCB-K5): another Node 24 still installs and runs.
     expect(pkg.devEngines?.runtime?.onFail).toBe('warn')
     expect(install).toContain('warns on any other one')
-
     expect(install).toContain(`Node.js ${nodeVersion}`)
     expect(install).not.toMatch(/Requires Node\.js\s*[≥>]/)
     expect(install).toContain('devEngines')
     expect(toolchain).toContain(`Node.js \`${nodeVersion}\``)
+
+    const ci = await readRepoFile('.github', 'workflows', 'ci.yml')
+    expect(ci).toContain(`node: ${engines[1]}`)
   })
 
   it('states the publication state without an npm-registry install command', async () => {
@@ -137,6 +170,45 @@ describe('README install path', () => {
     } else {
       expect(readme).not.toMatch(PRIVATE_CLAIM)
     }
+  })
+
+  it('documents ocbox update and its --check flag', async () => {
+    const readme = await readRepoFile('README.md')
+    const update = section(readme, 'Update')
+
+    expect(update).toContain('ocbox update --check')
+    expect(update).toContain('ocbox update')
+    expect(update).toMatch(/same source the install script uses/i)
+    expect(update).toMatch(/SHA-256|SHA256SUMS/)
+    expect(update).toMatch(/checksum mismatch/i)
+    // The install script is the documented install; update never offers a
+    // registry install of the unpublished package.
+    expect(update).not.toMatch(REGISTRY_CLI_INSTALL)
+  })
+
+  it('says in the README that the checksum covers only the release tarball', async () => {
+    const readme = await readRepoFile('README.md')
+    const update = section(readme, 'Update')
+
+    // npm installs the package's dependencies from the npm registry after the
+    // verified tarball; the README must not let the checksum sentence imply
+    // more than it proves. It names the registry, says those packages are not
+    // checked against SHA256SUMS, and names the dependencies npm fetches.
+    expect(update).toMatch(/checksum covers the release tarball only/i)
+    expect(update).toMatch(/npm registry/i)
+    expect(update).toMatch(/not check(?:ed)? them against `?SHA256SUMS/i)
+    for (const dependency of ['@oclif/core', 'smol-toml', 'zod']) {
+      expect(update).toContain(dependency)
+    }
+  })
+
+  it('says the same in the update command help', async () => {
+    const Update = (await import('../../src/commands/update.js')).default
+    const help = Update.description
+
+    expect(help).toMatch(/checksum covers the tarball only/i)
+    expect(help).toMatch(/npm registry/i)
+    expect(help).toMatch(/not checked against SHA256SUMS/i)
   })
 
   it('reads stored logs between exec and stop in the first-box journey', async () => {

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { lstat, open, opendir, realpath } from 'node:fs/promises'
 import { isAbsolute, relative, resolve, sep } from 'node:path'
 import { z } from 'zod'
+import { CAS_OWNED_MANIFEST_NAME } from './cas-contract.js'
 import type { ExclusionReason } from './exclusions.js'
 import { type LoadedIgnoreRules, sourceExclusionForPath } from './ignore-rules.js'
 import {
@@ -23,6 +24,31 @@ export const MAX_SYNC_FILE_BYTES = 268_435_456
 export const MAX_SYNC_DIRECTORIES = 100_000
 /** Total snapshot entries (files plus directories) accepted by archive/baseline. */
 export const MAX_SYNC_ENTRIES = MAX_SYNC_FILES + MAX_SYNC_DIRECTORIES
+/**
+ * The sync-owned state directory at the workspace root. `excludePaths` names it
+ * exactly (and everything under it), outside user-rule precedence, so
+ * `--include` cannot transfer source caches; a one-call push refuses it too.
+ */
+export const OCB_STATE_DIRECTORY_PATH = '.ocb'
+/**
+ * The CAS owned-tree manifest the client writes at the workspace root. It
+ * records which paths the last push owns, so it is never source content: the
+ * wire contract refuses it (`cas-contract.ts`), the workspace push excludes it
+ * at the root and at any depth, and the one-call push refuses it as a segment
+ * anywhere in a listed path. One constant spells the name; the other lanes
+ * take it from `cas-contract.ts`, which owns it because the wire schema is
+ * what refuses it first.
+ */
+export const OCB_OWNED_MANIFEST_PATH = CAS_OWNED_MANIFEST_NAME
+/**
+ * The hosts whose default filesystems fold name case: a path written as
+ * `.OCB` and one written as `.ocb` name the same entry there. Excluded names
+ * are compared with the same folding, so a differently-cased spelling cannot
+ * carry excluded material past the rule on those hosts.
+ */
+export function hostFoldsCase(platform: NodeJS.Platform = process.platform): boolean {
+  return platform === 'darwin' || platform === 'win32'
+}
 /**
  * Upper bound on reported blocked entries. Caps only bind transferables, so a
  * hostile tree could otherwise grow `blocked` (and thus snapshot memory)
@@ -116,6 +142,13 @@ export interface SourceManifest {
 export interface ScanManifestOptions {
   /** Exact local state paths pruned before scanning, independent of user rules. */
   readonly excludePaths?: readonly string[]
+  /**
+   * A file name that is never source content at any depth (the owned-tree
+   * manifest). Matched entries are recorded as always-excluded `user-rule`
+   * entries instead of transferables, so the push summary names them and the
+   * plan never carries a path the wire contract would refuse.
+   */
+  readonly ownedManifestName?: string
   readonly ignoreRuleGroups?: LoadedIgnoreRules
   readonly maxBytes?: number
   readonly maxDirectories?: number
@@ -351,6 +384,25 @@ export async function scanSourceManifest(
    */
   const entryBudget = maxFiles + maxDirectories
 
+  /**
+   * True when an exact-path exclusion names `rawPath` or an ancestor of it.
+   * On a host whose filesystem folds name case, a differently-cased spelling of
+   * the same entry is the same file on disk, so `.OCB/cache` must be pruned
+   * exactly like `.ocb/cache`; a case-sensitive host keeps the exact compare.
+   * The segments are compared folded, not the joined string, so folding can
+   * never make `.ocbx` match `.ocb`.
+   */
+  function matchesExclusion(rawPath: string, excluded: string): boolean {
+    const fold = hostFoldsCase()
+    const pathSegments = rawPath.split('/')
+    const excludedSegments = excluded.split('/')
+    if (!fold) return rawPath === excluded || rawPath.startsWith(`${excluded}/`)
+    if (excludedSegments.length > pathSegments.length) return false
+    return excludedSegments.every(
+      (segment, index) => segment.toLowerCase() === (pathSegments[index] ?? '').toLowerCase(),
+    )
+  }
+
   async function visit(directory: string, rawSegments: readonly string[]): Promise<void> {
     const directoryRealPath = await realpath(directory)
     if (!insideRoot(canonicalRoot, directoryRealPath)) {
@@ -365,8 +417,7 @@ export async function scanSourceManifest(
     for await (const childName of listChildrenInOrder(directory)) {
       const rawChildSegments = [...rawSegments, childName]
       const rawPath = rawChildSegments.join('/')
-      if (options.excludePaths?.some((path) => rawPath === path || rawPath.startsWith(`${path}/`)))
-        continue
+      if (options.excludePaths?.some((path) => matchesExclusion(rawPath, path))) continue
       const normalizedRawPath = rawChildSegments
         .map((segment) => segment.normalize('NFC'))
         .join('/')
@@ -384,12 +435,24 @@ export async function scanSourceManifest(
         addBlocked({ path, reason: 'symlink' })
         continue
       }
-      const exclusionReason: ExclusionReason | null = await sourceExclusionForPath(
-        options.ignoreRuleGroups,
-        rawSegments.join('/'),
-        path,
-        metadata.isDirectory(),
-      )
+      // A nested copy of the owned-tree manifest is never source content, at
+      // any depth the walk reaches (the wire contract refuses the name as a
+      // segment). It is recorded as an excluded entry rather than pruned, so
+      // the push summary names it; its own definition is not affected.
+      const ownedName =
+        options.ownedManifestName === undefined
+          ? false
+          : hostFoldsCase()
+            ? childName.toLowerCase() === options.ownedManifestName.toLowerCase()
+            : childName === options.ownedManifestName
+      const exclusionReason: ExclusionReason | null = ownedName
+        ? 'user-rule'
+        : await sourceExclusionForPath(
+            options.ignoreRuleGroups,
+            rawSegments.join('/'),
+            path,
+            metadata.isDirectory(),
+          )
       const common = {
         path,
         mtimeHintNanoseconds: nanosecondMtimeHint(metadata.mtimeMs),

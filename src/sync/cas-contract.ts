@@ -2,6 +2,9 @@ import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import { ManifestPathSchema } from './path-policy.js'
 
+/** The owned-tree manifest's name; see `OCB_OWNED_MANIFEST_PATH` in `manifest.ts`. */
+export const CAS_OWNED_MANIFEST_NAME = '.ocb-cas-owned.json'
+
 export const CAS_LIMITS = {
   bundleBytes: 8 * 1024 * 1024,
   partBytes: 16 * 1024 * 1024,
@@ -28,8 +31,11 @@ const size = z.number().int().nonnegative().safe()
 const ignoredPaths = size.optional()
 export const CasBlobSchema = z.strictObject({ hash, size: size.max(CAS_LIMITS.partBytes) })
 const part = z.strictObject({ hash, offset: size, size })
+// The owned-tree manifest's name is refused as any path segment, from the same
+// constant the scanner excludes and the one-call push refuses, so the three
+// lanes cannot drift on the spelling.
 const path = ManifestPathSchema.refine((value) =>
-  value.split('/').every((segment) => segment !== '.ocb-cas-owned.json'),
+  value.split('/').every((segment) => segment !== CAS_OWNED_MANIFEST_NAME),
 )
 export const CasFileSchema = z.discriminatedUnion('type', [
   z.strictObject({ path, type: z.literal('directory') }),

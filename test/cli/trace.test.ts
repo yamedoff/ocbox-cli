@@ -315,6 +315,7 @@ describe('CLI entry integration', () => {
     vi.doMock('@oclif/core', () => ({ execute: async () => {} }))
     vi.doMock('../../src/version/startup.js', () => ({
       startStartupVersionGate: () => undefined,
+      printOutdatedNotice: async () => {},
     }))
     vi.doMock('../../src/version/gate.js', () => ({
       apiUrlFromArgv: () => 'https://api.example',

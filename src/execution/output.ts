@@ -32,14 +32,21 @@ function resultFields(result: ExecResult): Record<string, unknown> {
   }
 }
 
-function eventEnvelope(event: ExecEvent): object {
+/**
+ * The ID a JSONL event names. The stream carries the CLI-local execution ID,
+ * but the human line and `--json` both name the hosted ID the read and cancel
+ * commands accept, so every surface of one run names the same execution: once
+ * acceptance has resolved the hosted ID, it replaces the stream's local one.
+ */
+function eventEnvelope(event: ExecEvent, executionId: string | undefined): object {
+  const named = executionId ?? event.executionId
   if (event.type === 'stdout' || event.type === 'stderr') {
     return {
       schemaVersion: 1,
       kind: 'event',
       outcome: null,
       event: event.type,
-      executionId: event.executionId,
+      executionId: named,
       sequence: event.sequence,
       timestamp: event.timestamp,
       encoding: 'base64',
@@ -57,13 +64,21 @@ function eventEnvelope(event: ExecEvent): object {
       kind: 'event',
       outcome,
       event: event.type,
-      executionId: event.executionId,
+      executionId: named,
       sequence: event.sequence,
       timestamp: event.timestamp,
       result: resultFields(event.result),
     }
   }
-  return { schemaVersion: 1, kind: 'event', outcome: null, event: event.type, ...event }
+  return {
+    schemaVersion: 1,
+    kind: 'event',
+    outcome: null,
+    event: event.type,
+    executionId: named,
+    sequence: event.sequence,
+    timestamp: event.timestamp,
+  }
 }
 
 /** A human diagnostic that must never enter the command's stdout. */
@@ -78,6 +93,24 @@ function executionAcceptedLine(executionId: string): string {
   return `execution ${executionId} accepted\n`
 }
 
+/**
+ * The one `execution <id> accepted` line human mode writes, and its own
+ * write-once guard. It is announced at acceptance (the provider start
+ * returning), not when the `started` event arrives: the event can lag the
+ * reply by a whole launch, and a launch that fails or is interrupted before it
+ * starts never produces the event at all — the user is then told to run
+ * `ocbox cancel <id>` and needs the ID printed for it.
+ */
+export class AcceptedExecutionAnnouncement {
+  #announced = false
+
+  async announce(stderr: ExecutionWritable, executionId: string): Promise<void> {
+    if (this.#announced) return
+    this.#announced = true
+    await write(stderr, executionAcceptedLine(executionId))
+  }
+}
+
 export interface ExecutionEventSinkOptions {
   /** Reports the execution ID carried by the accepted stream, before output is written. */
   readonly onExecutionId?: ((executionId: string) => void) | undefined
@@ -89,6 +122,18 @@ export interface ExecutionEventSinkOptions {
   readonly resolveExecutionId?:
     | ((localExecutionId: string) => Promise<string | undefined>)
     | undefined
+  /**
+   * The runner's own announcement guard, shared with its acceptance-time call
+   * so the line is written once no matter which happens first: the start
+   * returning, or the `started` event.
+   */
+  readonly accepted?: AcceptedExecutionAnnouncement | undefined
+  /**
+   * The hosted execution ID once acceptance resolved it. JSONL events carry
+   * the stream's CLI-local ID; this replaces it so the event stream names the
+   * same execution as the human line and the `--json` envelope.
+   */
+  readonly executionId?: (() => string | undefined) | undefined
 }
 
 /** Writes command output directly; it is never sent through logs or the general redactor. */
@@ -99,18 +144,21 @@ export function createExecutionEventSink(
   options: ExecutionEventSinkOptions = {},
 ): (event: ExecEvent) => Promise<void> {
   let acceptedExecutionId: string | undefined
+  const announcement = options.accepted ?? new AcceptedExecutionAnnouncement()
   async function accept(event: ExecEvent): Promise<string | undefined> {
-    if (event.type !== 'started' || acceptedExecutionId !== undefined) return acceptedExecutionId
-    const resolved = await options.resolveExecutionId?.(event.executionId)
-    acceptedExecutionId = resolved ?? event.executionId
-    options.onExecutionId?.(acceptedExecutionId)
+    if (event.type !== 'started') return acceptedExecutionId
+    if (acceptedExecutionId === undefined) {
+      const resolved = await options.resolveExecutionId?.(event.executionId)
+      acceptedExecutionId = resolved ?? event.executionId
+      options.onExecutionId?.(acceptedExecutionId)
+    }
     return acceptedExecutionId
   }
   if (mode === 'human') {
     return async (event) => {
       if (event.type === 'started') {
         const executionId = await accept(event)
-        if (executionId !== undefined) await write(stderr, executionAcceptedLine(executionId))
+        if (executionId !== undefined) await announcement.announce(stderr, executionId)
         return
       }
       if (event.type === 'stdout') await write(stdout, event.data)
@@ -124,7 +172,7 @@ export function createExecutionEventSink(
   }
   return async (event) => {
     await accept(event)
-    await write(stdout, `${JSON.stringify(eventEnvelope(event))}\n`)
+    await write(stdout, `${JSON.stringify(eventEnvelope(event, options.executionId?.()))}\n`)
   }
 }
 

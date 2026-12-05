@@ -90,7 +90,7 @@ async function runOclif(): Promise<void> {
   const moduleLoadStarted = trace.enabled ? performance.now() : undefined
   const oclif: typeof import('@oclif/core') & { default?: typeof import('@oclif/core') } =
     await import('@oclif/core')
-  const { startStartupVersionGate } = await import('./version/startup.js')
+  const { printOutdatedNotice, startStartupVersionGate } = await import('./version/startup.js')
   const { apiUrlFromArgv } = await import('./version/gate.js')
   if (trace.enabled) {
     try {
@@ -134,19 +134,18 @@ async function runOclif(): Promise<void> {
     // The command is done. Give an answer that is already in one turn to land
     // so its notice is not lost, then stop waiting: a gate that has not
     // answered by the end of the command never delays the process.
-    if (gate !== undefined) {
-      const settled = await Promise.race([
-        gate.check,
-        new Promise<undefined>((resolve) => {
-          setImmediate(() => resolve(undefined))
-        }),
-      ])
-      if (settled !== undefined) {
-        if (settled.status === 'outdated' && settled.message !== undefined) {
-          process.stderr.write(`${settled.message}\n`)
-        }
-      }
-    }
+    //
+    // The printed sentence is rebuilt from the version installed now, never
+    // copied from the answer's own `message`: `ocbox update` can replace the
+    // package while the request is in flight, and after a successful update
+    // the notice is about the new copy, not the one that started the process.
+    const settled = await Promise.race([
+      gate?.check,
+      new Promise<undefined>((resolve) => {
+        setImmediate(() => resolve(undefined))
+      }),
+    ])
+    if (settled !== undefined) await printOutdatedNotice(Promise.resolve(settled))
   } finally {
     writeCommandPhase()
     if (commandStarted !== undefined) process.removeListener('exit', writeCommandPhase)

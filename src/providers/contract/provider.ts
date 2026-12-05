@@ -16,6 +16,7 @@ import {
 } from '../../domain/operation.js'
 import { SandboxSchema, type Sandbox } from '../../domain/entities.js'
 import { SandboxSpecSchema } from '../../domain/spec.js'
+import type { HostedCreateBody } from '../../lifecycle/schema.js'
 import type { ProviderCapabilities } from './capabilities.js'
 import type { ProviderFiles } from './files.js'
 import type { ProviderPreviews } from './preview.js'
@@ -174,6 +175,26 @@ export const CreateSandboxInvocationResultSchema = z
     }
   })
 
+/**
+ * A create retry that must replay the first send's hosted request body under
+ * the same idempotency key. The body is the contract's own shape (cpu as cores
+ * in a string, memory in MiB), stored by the caller before the first attempt
+ * so no later rebuild can diverge from it. A provider that does not persist
+ * request bodies ignores the hint and rebuilds its own (the fake provider).
+ */
+export interface HostedCreateReplay {
+  /** The hosted request body first sent under `context.idempotencyKey`. */
+  readonly body: HostedCreateBody
+  /** How many times the key has been sent, including this attempt. */
+  readonly attempt: number
+  /**
+   * How many unanswered sends this intent gets before the caller stops
+   * resuming it. Absent when this send is not a resume. A pending create
+   * names both counts so the user sees the progress toward the ceiling.
+   */
+  readonly resumeCeiling?: number
+}
+
 export const CancelExecutionRequestSchema = z.strictObject({
   executionId: ExecutionIdSchema,
 })
@@ -204,7 +225,11 @@ export interface SandboxProvider {
   readonly previews: ProviderPreviews
 
   capabilities(context: RequestContext): Promise<ProviderCapabilities>
-  create(context: OperationContext, request: CreateSandboxRequest): Promise<SandboxMutationResult>
+  create(
+    context: OperationContext,
+    request: CreateSandboxRequest,
+    replay?: HostedCreateReplay,
+  ): Promise<SandboxMutationResult>
   get(context: RequestContext, request: GetSandboxRequest): Promise<Sandbox | null>
   list(context: RequestContext, request: ListSandboxesRequest): Promise<readonly Sandbox[]>
   start(

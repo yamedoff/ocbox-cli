@@ -41,30 +41,50 @@ function defaultProcessAlive(processId: number): boolean {
   }
 }
 
-/** Retries Windows sharing violations while retaining atomic rename semantics. */
-export async function replaceFileAtomically(source: string, destination: string): Promise<void> {
-  // Antivirus scanners and concurrent readers may keep the destination open
-  // briefly on Windows. Keep the replacement atomic and retry for a bounded
-  // period instead of falling back to delete-and-move.
+const SHARING_VIOLATION_CODES = new Set(['EACCES', 'EBUSY', 'EPERM'])
+const SHARING_RETRY_ATTEMPTS = 100
+
+function isSharingViolation(error: unknown): boolean {
+  return process.platform === 'win32' && SHARING_VIOLATION_CODES.has(errorCode(error) ?? '')
+}
+
+/**
+ * Windows reports EPERM, EBUSY or EACCES while another handle (an antivirus
+ * scanner, an indexer, a concurrent reader) still holds a file open, even one
+ * this process just wrote and closed. Retry those codes with backoff for a
+ * bounded period; every other error, and every error off Windows, is thrown at
+ * once, so a genuine permission problem cannot spin forever.
+ *
+ * Only use this for operations on a path that already exists (unlink, rename,
+ * remove). An exclusive create (`flag: 'wx'`) must not retry EPERM: on Windows
+ * that code reports ordinary contention, and retrying would turn every wait
+ * into seconds of backoff.
+ */
+async function withSharingRetry<Result>(operation: () => Promise<Result>): Promise<Result> {
   for (let attempt = 0; ; attempt += 1) {
     try {
-      await rename(source, destination)
-      return
+      return await operation()
     } catch (error) {
-      const retryable =
-        process.platform === 'win32' &&
-        ['EACCES', 'EBUSY', 'EPERM'].includes(errorCode(error) ?? '') &&
-        attempt < 100
-      if (!retryable) throw error
+      if (!isSharingViolation(error) || attempt >= SHARING_RETRY_ATTEMPTS) throw error
       await delay(Math.min(5 * (attempt + 1), 50))
     }
   }
 }
 
+/** Retries Windows sharing violations while retaining atomic rename semantics. */
+export async function replaceFileAtomically(source: string, destination: string): Promise<void> {
+  // Antivirus scanners and concurrent readers may keep the destination open
+  // briefly on Windows. Keep the replacement atomic and retry for a bounded
+  // period instead of falling back to delete-and-move.
+  await withSharingRetry(() => rename(source, destination))
+}
+
 /**
  * Cross-process exclusive file lock with bounded, cancellation-aware waiting.
  * Stale-owner recovery is itself serialized so a reaper cannot remove a newly
- * acquired lock. An abandoned recovery guard deliberately fails closed.
+ * acquired lock. A guard abandoned by a dead or crashed owner is reclaimed
+ * once it is older than the stale window, so one failed cleanup cannot wedge
+ * the lock for the life of the state directory.
  */
 export class ExclusiveFileLock {
   readonly #timeoutMilliseconds: number
@@ -134,7 +154,14 @@ export class ExclusiveFileLock {
         errorCode(error) === 'EEXIST' ||
         (process.platform === 'win32' && errorCode(error) === 'EPERM')
       ) {
-        return { kind: 'contended' }
+        // A live owner holds the guard only for the few milliseconds it takes
+        // to create the lock; one older than the stale window was abandoned
+        // (its owner died, or its unlink hit a sharing violation). Reclaiming
+        // it here keeps a single failed unlink from failing every later
+        // acquire for the life of the state directory.
+        return {
+          kind: (await this.#recoverAbandonedRecoveryGuard(guardPath)) ? 'retry' : 'contended',
+        }
       }
       throw error
     }
@@ -147,8 +174,12 @@ export class ExclusiveFileLock {
         nonce,
       }
       let handle: Awaited<ReturnType<typeof open>> | undefined
+      let created = false
       try {
         handle = await open(path, 'wx', 0o600)
+        // Only a lock this attempt created through `wx` may be removed below;
+        // an EEXIST means another owner holds it and it must never be touched.
+        created = true
         await handle.writeFile(`${JSON.stringify(metadata)}\n`, 'utf8')
         await handle.sync()
         await handle.close()
@@ -156,6 +187,18 @@ export class ExclusiveFileLock {
         return { kind: 'acquired', nonce }
       } catch (error) {
         await handle?.close()
+        // A lock file this attempt created but could not finish writing (a
+        // disk error, not a crash, reaches here) would otherwise sit until the
+        // stale window passes; remove it now so the next waiter does not wait
+        // out 30 s for a lock that was never held. If removal fails too, fall
+        // back to stale recovery instead of masking the original error.
+        if (created) {
+          try {
+            await withSharingRetry(() => unlink(path))
+          } catch {
+            // Fall through to the original error.
+          }
+        }
         if (
           errorCode(error) !== 'EEXIST' &&
           !(process.platform === 'win32' && errorCode(error) === 'EPERM')
@@ -169,12 +212,33 @@ export class ExclusiveFileLock {
     } finally {
       await guard?.close()
       try {
-        await unlink(guardPath)
+        await withSharingRetry(() => unlink(guardPath))
       } catch {
-        // Leaving a recovery guard behind is safer than masking the lifecycle
-        // operation that just completed. A later caller will fail closed until
-        // an operator verifies no owner remains and removes the guard.
+        // A guard that could not be removed is reclaimed by the age test on a
+        // later acquire (`#recoverAbandonedRecoveryGuard`), so it no longer
+        // wedges the lock. The lifecycle operation that just completed is
+        // reported instead of being masked by this cleanup error.
       }
+    }
+  }
+
+  /**
+   * Removes a recovery guard older than the stale window. A live owner holds
+   * the guard only while it creates and writes the lock file, so an old guard
+   * belongs to an owner that died or failed to unlink it. Taking a hung
+   * owner's guard cannot create two lock owners: the lock itself is created
+   * with `wx`, which admits exactly one, and the guard only serializes stale
+   * recovery.
+   */
+  async #recoverAbandonedRecoveryGuard(guardPath: string): Promise<boolean> {
+    try {
+      const guardStat = await stat(guardPath)
+      if (this.#now() - guardStat.mtimeMs < this.#staleLockMilliseconds) return false
+      await withSharingRetry(() => unlink(guardPath))
+      return true
+    } catch (error) {
+      // ENOENT: another waiter reclaimed it first, so trying again is correct.
+      return errorCode(error) === 'ENOENT'
     }
   }
 
@@ -213,8 +277,8 @@ export class ExclusiveFileLock {
 
     const stalePath = `${path}.stale.${this.#createNonce()}`
     try {
-      await rename(path, stalePath)
-      await rm(stalePath, { force: true })
+      await withSharingRetry(() => rename(path, stalePath))
+      await withSharingRetry(() => rm(stalePath, { force: true }))
       return true
     } catch (error) {
       return errorCode(error) === 'ENOENT'
@@ -223,14 +287,19 @@ export class ExclusiveFileLock {
 
   async #release(path: string, nonce: string): Promise<void> {
     try {
-      const owner: unknown = JSON.parse(await readFile(path, 'utf8'))
+      const owner: unknown = JSON.parse(await withSharingRetry(() => readFile(path, 'utf8')))
       if (
         owner !== null &&
         typeof owner === 'object' &&
         'nonce' in owner &&
         owner.nonce === nonce
       ) {
-        await unlink(path)
+        // A transient Windows sharing violation here used to throw out of the
+        // `finally` and leave a lock owned by this still-running pid, which
+        // stale recovery (rightly) refuses to take. Retry instead; a removal
+        // that still fails leaves the owner metadata for recovery, and the
+        // retry bound stops a genuine permission error from hanging.
+        await withSharingRetry(() => unlink(path))
       }
     } catch (error) {
       if (errorCode(error) !== 'ENOENT') throw error

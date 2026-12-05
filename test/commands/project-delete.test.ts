@@ -166,4 +166,48 @@ describe('project delete command', () => {
       'Project still has a running box\nNext: Run ocbox stop and ocbox destroy before deleting the project\n',
     )
   })
+
+  it('sends MCP confirmInUse when --confirm-in-use is given', async () => {
+    const timestamp = new Date().toISOString()
+    const bodies: unknown[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_input: unknown, init?: RequestInit) => {
+        bodies.push(init?.body === undefined ? null : JSON.parse(String(init.body)))
+        return jsonResponse(
+          {
+            id: 'op_delete',
+            createdAt: timestamp,
+            updatedAt: timestamp,
+            kind: 'project_delete',
+            projectId: 'prj_current',
+            sessionId: null,
+            state: 'pending',
+            progress: 0,
+            requestId: 'request-1',
+            error: null,
+            resource: null,
+          },
+          202,
+        )
+      }),
+    )
+
+    await ProjectDelete.run(
+      [
+        '--config',
+        config,
+        '--state-dir',
+        state,
+        '--api-url',
+        DEFAULT_API_URL,
+        '--yes',
+        '--confirm-in-use',
+      ],
+      { root: process.cwd() },
+    )
+
+    expect(process.exitCode ?? 0).toBe(0)
+    expect(bodies).toEqual([{ confirmInUse: true }])
+  })
 })

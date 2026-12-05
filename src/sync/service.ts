@@ -22,7 +22,12 @@ import {
   snapshotSha256,
 } from './baseline.js'
 import { SyncBaselineStore, SyncBaselineStoreError } from './baseline-store.js'
-import type { CasFastTransport, CasReadTransport, CasTransport } from './cas-contract.js'
+import {
+  CAS_OWNED_MANIFEST_NAME,
+  type CasFastTransport,
+  type CasReadTransport,
+  type CasTransport,
+} from './cas-contract.js'
 import { runHostedDiff, runHostedPull } from './cas-pull.js'
 import {
   listConflictPaths,
@@ -34,7 +39,13 @@ import {
 import type { CasProgress } from './cas-transfer.js'
 import type { IgnoreRule } from './exclusions.js'
 import { loadIgnoreRuleGroups } from './ignore-rules.js'
-import { type BlockedSourceEntry, type SourceManifest, scanSourceManifest } from './manifest.js'
+import {
+  type BlockedSourceEntry,
+  OCB_OWNED_MANIFEST_PATH,
+  OCB_STATE_DIRECTORY_PATH,
+  type SourceManifest,
+  scanSourceManifest,
+} from './manifest.js'
 import type { ManifestPath, PathCollision } from './path-policy.js'
 import {
   planSync,
@@ -621,7 +632,8 @@ async function hostedPushSummary(
     const groups = await loadIgnoreRuleGroups(context.localRoot, options.cliRules)
     const manifest = await scanSourceManifest(context.localRoot, {
       ignoreRuleGroups: groups,
-      excludePaths: ['.ocb', '.ocb-cas-owned.json', ...statePaths],
+      excludePaths: [OCB_STATE_DIRECTORY_PATH, OCB_OWNED_MANIFEST_PATH, ...statePaths],
+      ownedManifestName: CAS_OWNED_MANIFEST_NAME,
       maxFiles: 0,
     })
     return {

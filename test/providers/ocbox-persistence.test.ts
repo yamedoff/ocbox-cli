@@ -32,6 +32,15 @@ afterEach(async () => {
   )
 })
 
+// The simultaneous-write test below funnels 12 writers (two hosted creates
+// plus ten lifecycle updates) through one cross-process lock. Every lock
+// cycle serializes, so on a loaded Windows runner (Defender scanning each
+// create, rename and unlink) the last waiter can need many seconds of wait
+// where an interactive command only ever waits for one other process. Give
+// those stores a budget sized to the burst; production still uses the
+// interactive default.
+const CONCURRENT_WRITE_LOCK_WAIT_MILLISECONDS = 60_000
+
 async function repository() {
   const directory = await mkdtemp(join(tmpdir(), 'ocbox-hosted-persistence-'))
   directories.push(directory)
@@ -76,6 +85,8 @@ describe('hosted mapping lifecycle repository', () => {
     await writeFile(path, JSON.stringify(legacy))
     expect((await store.load()).hostedMappings).toEqual({})
 
+    const burstOptions = { lockWaitMilliseconds: CONCURRENT_WRITE_LOCK_WAIT_MILLISECONDS }
+    const burstStore = new LifecycleStore(directory, createRequest.projectId, burstOptions)
     const { api } = await seededApi(routes)
     const providers = [LOCAL_IDS.sandbox, '77777777-7777-4777-8777-777777777777'].map((id) => {
       const provider = new OcboxSandboxProvider({
@@ -84,7 +95,7 @@ describe('hosted mapping lifecycle repository', () => {
         mappingScope: () => Promise.resolve('login-scope'),
         createId: () => id,
       })
-      provider.bindLifecycleStore(new LifecycleStore(directory, createRequest.projectId))
+      provider.bindLifecycleStore(burstStore)
       return provider
     })
     await Promise.all([
@@ -92,7 +103,7 @@ describe('hosted mapping lifecycle repository', () => {
         provider.create(OperationContextSchema.parse(operationContext()), createRequest),
       ),
       ...Array.from({ length: 10 }, () =>
-        store.update((state) => ({
+        burstStore.update((state) => ({
           ...state,
           operationAttempts: {
             ...state.operationAttempts,
@@ -102,7 +113,7 @@ describe('hosted mapping lifecycle repository', () => {
         })),
       ),
     ])
-    const state = await store.load()
+    const state = await burstStore.load()
     expect(Object.keys(state.hostedMappings['login-scope'] ?? {})).toHaveLength(2)
     expect(state.operationAttempts[OperationIdSchema.parse(LOCAL_IDS.operation)]).toBe(10)
     const restarted = new OcboxSandboxProvider({

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { OcboxApiClient } from '../../api/client/client.js'
-import type { ApiResult } from '../../api/generated/client.js'
+import type { ApiResult, CreateSessionRequest } from '../../api/generated/client.js'
 import {
   envelopeOf,
   mapApiFailureToOcboxError,
@@ -45,7 +45,8 @@ import {
   executionError,
   waitForCancellation,
 } from '../../lifecycle/cancellation.js'
-import type { HostedSandboxMapping } from '../../lifecycle/schema.js'
+import type { HostedCreateBody, HostedSandboxMapping } from '../../lifecycle/schema.js'
+import { HostedCreateBodySchema } from '../../lifecycle/schema.js'
 import type { LifecycleStore } from '../../lifecycle/store.js'
 import type { ProviderCapabilities } from '../contract/capabilities.js'
 import type { ProviderFiles } from '../contract/files.js'
@@ -59,6 +60,7 @@ import type {
   CancelExecutionRequest,
   CreateSandboxRequest,
   GetSandboxRequest,
+  HostedCreateReplay,
   LifecycleMutationRequest,
   ListSandboxesRequest,
   ProviderExecution,
@@ -175,6 +177,31 @@ export function executionWaitDeadlineMilliseconds(
 
 type SandboxRecord = HostedSandboxMapping
 
+/** Builds a live mapping record, so every write has the same shape. */
+function recordFor(input: {
+  readonly createdAt: string
+  readonly hostedSandboxId?: string | undefined
+  readonly hostedSessionId: string
+  readonly localId: string
+  readonly localProjectId: ProjectId
+  readonly localSessionId: string
+  readonly spec: SandboxSpec
+  readonly updatedAt: string
+}): SandboxRecord {
+  return {
+    deleted: false,
+    stale: false,
+    createdAt: input.createdAt,
+    hostedSessionId: input.hostedSessionId,
+    ...(input.hostedSandboxId === undefined ? {} : { hostedSandboxId: input.hostedSandboxId }),
+    localId: SandboxIdSchema.parse(input.localId),
+    localProjectId: input.localProjectId,
+    localSessionId: SessionIdSchema.parse(input.localSessionId),
+    spec: input.spec,
+    updatedAt: input.updatedAt,
+  }
+}
+
 export interface OcboxProviderOptions {
   readonly requestedSpec?: HostedRequestedSpec | undefined
   readonly mappingScope?: (() => Promise<string>) | undefined
@@ -243,6 +270,38 @@ function shellQuote(arg: string): string {
 }
 
 const HOSTED_SECRET_REFERENCE_PREFIX = 'ocbox:'
+
+/**
+ * The stored create body in the generated request's shape. The body is rebuilt
+ * field by field so an absent optional never travels as an explicit
+ * `undefined`; every present value is sent exactly as it was stored.
+ */
+function wireCreateBody(body: HostedCreateBody): CreateSessionRequest {
+  const spec = body.requestedSpec
+  return {
+    ...(spec === undefined
+      ? {}
+      : {
+          requestedSpec: {
+            ...(spec.lifetimeSeconds === undefined
+              ? {}
+              : { lifetimeSeconds: spec.lifetimeSeconds }),
+            ...(spec.gpuType === undefined ? {} : { gpuType: spec.gpuType }),
+            ...(spec.gpuCount === undefined ? {} : { gpuCount: spec.gpuCount }),
+            ...(spec.sizeId === undefined ? {} : { sizeId: spec.sizeId }),
+            ...(spec.diskGib === undefined ? {} : { diskGib: spec.diskGib }),
+            ...(spec.cpu === undefined ? {} : { cpu: spec.cpu }),
+            ...(spec.image === undefined ? {} : { image: spec.image }),
+            ...(spec.memory === undefined ? {} : { memory: spec.memory }),
+            ...(spec.region === undefined ? {} : { region: spec.region }),
+            ...(spec.runtime === undefined ? {} : { runtime: spec.runtime }),
+          },
+        }),
+    ...(body.secretReferenceIds === undefined
+      ? {}
+      : { secretReferenceIds: body.secretReferenceIds }),
+  }
+}
 
 /**
  * Hosted session create takes the server's raw secret reference ids. The
@@ -519,19 +578,26 @@ export class OcboxSandboxProvider implements SandboxProvider {
   }
 
   /**
-   * The hosted Session ID the current login maps a local Session to, read from
-   * the same scoped records `exec`, `sync push` and `sync pull` use. A record
-   * from another login scope is deliberately ignored: that hosted Session is
-   * not the one this login owns.
+   * The login's newest mapping for a local Session, read from the same scoped
+   * records `exec`, `sync push` and `sync pull` use. A record from another
+   * login scope is deliberately ignored: that hosted Session is not the one
+   * this login owns. A resumed create reuses this record's local id so its
+   * replay updates the one local box the earlier attempt persisted instead of
+   * writing a second record for the same hosted Session.
    */
-  async hostedSessionIdForLocalSession(localSessionId: string): Promise<string | undefined> {
+  async #newestMappingForLocalSession(localSessionId: string): Promise<SandboxRecord | undefined> {
     const records = await this.#records()
     let newest: SandboxRecord | undefined
     for (const record of records.values()) {
       if (record.deleted || record.localSessionId !== localSessionId) continue
       if (newest === undefined || record.updatedAt > newest.updatedAt) newest = record
     }
-    return newest?.hostedSessionId
+    return newest
+  }
+
+  /** The hosted Session ID the current login maps a local Session to. */
+  async hostedSessionIdForLocalSession(localSessionId: string): Promise<string | undefined> {
+    return (await this.#newestMappingForLocalSession(localSessionId))?.hostedSessionId
   }
 
   async #saveRecord(record: SandboxRecord): Promise<void> {
@@ -549,6 +615,87 @@ export class OcboxSandboxProvider implements SandboxProvider {
         [scope]: { ...state.hostedMappings[scope], [record.localId]: record },
       },
     }))
+  }
+
+  /**
+   * Claims a local record for a create's hosted Session under the state lock.
+   * For a resumed create (`replay`), an existing live record for this local
+   * Session wins — the earlier attempt's id, or the id a concurrent resume
+   * wrote — so one create can never own two local records. Otherwise `localId`
+   * is written only when it is still free; a local id another Session already
+   * owns forces a fresh one, so two local Sessions never share a record.
+   */
+  async #claimRecord(input: {
+    readonly hostedSessionId: string
+    readonly localId: string
+    readonly request: CreateSandboxRequest
+    readonly now: string
+    readonly replay: boolean
+    readonly hostedSandboxId?: string | undefined
+  }): Promise<SandboxRecord> {
+    // Only this create's own Session counts: another local Session mapping
+    // the same hosted box keeps its own record, exactly as before.
+    const newestForSession = (values: Iterable<SandboxRecord>): SandboxRecord | undefined =>
+      [...values]
+        .filter(
+          (record) =>
+            input.replay &&
+            !record.deleted &&
+            !record.stale &&
+            record.hostedSessionId === input.hostedSessionId &&
+            record.localSessionId === input.request.sessionId,
+        )
+        .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))[0]
+    const build = (localId: string): SandboxRecord =>
+      recordFor({
+        createdAt: input.now,
+        ...(input.hostedSandboxId === undefined ? {} : { hostedSandboxId: input.hostedSandboxId }),
+        hostedSessionId: input.hostedSessionId,
+        localId,
+        localProjectId: input.request.projectId,
+        localSessionId: input.request.sessionId,
+        spec: input.request.specification,
+        updatedAt: input.now,
+      })
+    if (this.#mappingScope === undefined) {
+      const existing = newestForSession(this.#sandboxes.values())
+      if (existing !== undefined) return existing
+      const claimed = this.#sandboxes.get(input.localId)
+      const record = build(
+        claimed === undefined || claimed.hostedSessionId === input.hostedSessionId
+          ? input.localId
+          : this.#createId(),
+      )
+      this.#sandboxes.set(record.localId, record)
+      return record
+    }
+    if (this.#lifecycleStore === undefined)
+      throw new TypeError('Hosted mapping requires a lifecycle store')
+    const scope = await this.#scope()
+    let claimedRecord: SandboxRecord | undefined
+    await this.#lifecycleStore.update((state) => {
+      const mappings = { ...state.hostedMappings[scope] }
+      const existing = newestForSession(Object.values(mappings))
+      if (existing !== undefined) {
+        claimedRecord = existing
+        return state
+      }
+      const localId = SandboxIdSchema.parse(input.localId)
+      const claimed = mappings[localId]
+      const record = build(
+        claimed === undefined || claimed.hostedSessionId === input.hostedSessionId
+          ? localId
+          : SandboxIdSchema.parse(this.#createId()),
+      )
+      mappings[record.localId] = record
+      claimedRecord = record
+      return {
+        ...state,
+        hostedMappings: { ...state.hostedMappings, [scope]: mappings },
+      }
+    })
+    if (claimedRecord === undefined) throw new TypeError('Hosted mapping claim was not written')
+    return claimedRecord
   }
 
   #staleMapping(requestId: RequestId): OcboxError {
@@ -856,15 +1003,19 @@ export class OcboxSandboxProvider implements SandboxProvider {
     return Promise.resolve(HOSTED_CAPABILITIES)
   }
 
-  async create(
-    context: OperationContext,
-    request: CreateSandboxRequest,
-  ): Promise<SandboxMutationResult> {
-    await this.#records()
-    await this.#assertProject(context.requestId)
-    const secretReferenceIds = hostedSecretReferenceIds(request.specification)
+  /**
+   * The hosted create request this provider sends, in the contract's units.
+   * `create` sends exactly this object, and the lifecycle persists it so a
+   * resumed create can replay the first request byte for byte: the hosted
+   * service treats one key with two different bodies as a conflict, so a
+   * rebuilt body (after a config or flag change) can never resume a create.
+   */
+  hostedCreateRequestBody(specification: SandboxSpec): HostedCreateBody {
+    // Refused here, before anything is sent or stored, so a local rule can
+    // never be mistaken for the service's answer about a create key.
     if (this.#requestedSpec?.memory !== undefined) assertHostedMemoryMib(this.#requestedSpec.memory)
-    const requestedSpec =
+    const secretReferenceIds = hostedSecretReferenceIds(specification)
+    const requested =
       this.#requestedSpec === undefined || Object.keys(this.#requestedSpec).length === 0
         ? {}
         : {
@@ -892,16 +1043,109 @@ export class OcboxSandboxProvider implements SandboxProvider {
                 : { lifetimeSeconds: this.#requestedSpec.lifetimeSeconds }),
             },
           }
+    return HostedCreateBodySchema.parse({
+      ...requested,
+      ...(secretReferenceIds.length === 0 ? {} : { secretReferenceIds }),
+    })
+  }
+
+  /**
+   * `replay` carries the create body the lifecycle persisted on the first
+   * send. Sending those exact fields under the same key lets the hosted
+   * service find the journal the first send wrote — or its stored refusal —
+   * instead of answering a same-key body mismatch with 409.
+   */
+  async create(
+    context: OperationContext,
+    request: CreateSandboxRequest,
+    replay?: HostedCreateReplay,
+  ): Promise<SandboxMutationResult> {
+    await this.#records()
+    await this.#assertProject(context.requestId)
+    // The memory rule lives in `hostedCreateRequestBody`, which runs only when
+    // a body must be built. A replay sends the stored first body, so today's
+    // config can never turn a valid key into a local refusal.
+    // Every send past the first resumes a create whose box may already exist,
+    // so the mapping the earlier attempt wrote is the one this send updates.
+    // Without it the replay would write a second local record for the same
+    // hosted Session (the `#createId()` below mints one per call), and a later
+    // `ls`/`destroy` would see two local boxes for one hosted box.
+    const resumed =
+      replay !== undefined && replay.attempt > 1
+        ? await this.#newestMappingForLocalSession(request.sessionId)
+        : undefined
+    // A resumed create whose earlier attempt already mapped the key's box
+    // adopts that mapping instead of asking again, so a second resume can
+    // never map a second box for a key whose first answer was lost after the
+    // mapping was written. A mapping the API no longer holds falls through to
+    // the replay, which is the authority on what the key answers.
+    if (resumed !== undefined) {
+      const existing = (await this.#records()).get(resumed.localId)
+      if (existing !== undefined && !existing.deleted && !existing.stale) {
+        let session: HostedSession | undefined
+        try {
+          session = await this.#getOwnedSession(existing.hostedSessionId)
+        } catch (error) {
+          if (!(error instanceof OcboxError) || error.code !== 'SANDBOX_NOT_FOUND') throw error
+          await this.#saveRecord({ ...existing, stale: true, updatedAt: this.#now() })
+        }
+        if (session !== undefined) {
+          // The mapped box may still be coming up: a create that lost its
+          // answer after the mapping was written resumes before the first
+          // primary binding exists. Report that as a pending create the same
+          // way a fresh create waits, rather than reading a missing binding
+          // as a stopped box (or crashing on it).
+          return this.#resumeMappedCreate(context, request, existing, session, replay)
+        }
+      }
+    }
+    const body = replay?.body ?? this.hostedCreateRequestBody(request.specification)
     const created = await this.#api.generated.createSession({
       path: { projectId: this.#hostedProjectId },
-      body: {
-        ...requestedSpec,
-        ...(secretReferenceIds.length === 0 ? {} : { secretReferenceIds }),
-      },
+      body: wireCreateBody(body),
       idempotencyKey: context.idempotencyKey,
     })
     if (created.status >= 400) {
       const envelope = envelopeOf(created.body)
+      // The journal entry for this key is still being processed by the server:
+      // the first send has not answered yet, so this key looks exactly like one
+      // whose answer was lost. Leave it resumable and retry later.
+      if (
+        created.status === 409 &&
+        (envelope.code === 'IDEMPOTENCY_IN_PROGRESS' ||
+          envelope.reasonCode === 'api_idempotency_in_progress')
+      ) {
+        throw new OcboxError({
+          code: 'PROVIDER_UNAVAILABLE',
+          message:
+            'The hosted service is still processing this create; the same create will be retried. ' +
+            'Run `ocbox start` again in a moment.',
+          providerCode: 'IDEMPOTENCY_IN_PROGRESS',
+          requestId: toRequestId(created.requestId),
+          details: { nextStep: 'ocbox start' },
+        })
+      }
+      // Same key, different body. The hosted service keeps the first request's
+      // identity, so this session can never be resumed under this key: say what
+      // diverged and point at the only exact recovery left, adopting the box by
+      // its server id.
+      if (
+        created.status === 409 &&
+        (envelope.code === 'IDEMPOTENCY_CONFLICT' ||
+          envelope.reasonCode === 'api_idempotency_conflict')
+      ) {
+        throw new OcboxError({
+          code: 'OPERATION_CONFLICT',
+          message:
+            'The hosted service refused the create replay: this Idempotency-Key was already used ' +
+            'with a different request body, so the stored create cannot be replayed. A box may ' +
+            'exist for this key; list your boxes with `ocbox ls` and adopt the one this create ' +
+            'made with `ocbox use ses_...`.',
+          providerCode: 'IDEMPOTENCY_CONFLICT',
+          requestId: toRequestId(created.requestId),
+          details: { nextStep: 'ocbox use ses_...' },
+        })
+      }
       // `reasonCode` is the product catalogue's closed cause; `reason` only
       // carries the subset the provider enum shares. A denial the admission
       // table knows is answered from either, so its limit and next step are
@@ -927,23 +1171,25 @@ export class OcboxSandboxProvider implements SandboxProvider {
       const primary = resolvePrimaryBinding(session)
       const sandboxId = primary?.sandboxId ?? session.primarySandboxId
       const now = this.#now()
-      let next: SandboxRecord
       if (record === undefined) {
         // Persist the hosted Session as soon as its ID is known: a create that
         // times out before a primary binding exists must still be destroyable.
-        next = {
-          deleted: false,
-          stale: false,
-          createdAt: now,
+        // The local id is claimed under the state lock, so a resume reuses the
+        // earlier attempt's mapping (or the id a concurrent resume wrote)
+        // instead of writing a second local record for the same hosted box.
+        // The claim writes the row itself.
+        record = await this.#claimRecord({
           hostedSessionId: session.id,
           ...(sandboxId === null ? {} : { hostedSandboxId: sandboxId }),
-          localId: SandboxIdSchema.parse(this.#createId()),
-          localProjectId: request.projectId,
-          localSessionId: request.sessionId,
-          spec: request.specification,
-          updatedAt: now,
-        }
-      } else if (sandboxId !== null) {
+          localId: resumed?.hostedSessionId === session.id ? resumed.localId : this.#createId(),
+          now,
+          replay: replay !== undefined && replay.attempt > 1,
+          request,
+        })
+        return
+      }
+      let next: SandboxRecord
+      if (sandboxId !== null) {
         if (record.hostedSandboxId !== undefined && record.hostedSandboxId !== sandboxId) {
           throw new OcboxError({
             code: 'INVALID_STATE',
@@ -961,19 +1207,13 @@ export class OcboxSandboxProvider implements SandboxProvider {
     }
     const rememberId = async (sessionId: string): Promise<void> => {
       if (record !== undefined) return
-      const now = this.#now()
-      record = {
-        deleted: false,
-        stale: false,
-        createdAt: now,
+      record = await this.#claimRecord({
         hostedSessionId: sessionId,
-        localId: SandboxIdSchema.parse(this.#createId()),
-        localProjectId: request.projectId,
-        localSessionId: request.sessionId,
-        spec: request.specification,
-        updatedAt: now,
-      }
-      await this.#saveRecord(record)
+        localId: resumed?.hostedSessionId === sessionId ? resumed.localId : this.#createId(),
+        now: this.#now(),
+        replay: replay !== undefined && replay.attempt > 1,
+        request,
+      })
     }
     if (hostedOp.session !== undefined) await remember(hostedOp.session)
     else if (typeof hostedOp.sessionId === 'string') await rememberId(hostedOp.sessionId)
@@ -1020,6 +1260,128 @@ export class OcboxSandboxProvider implements SandboxProvider {
       verifiedAt: now,
     })
     return { operation, sandbox }
+  }
+
+  /**
+   * A resume that already mapped the key's box adopts that mapping instead of
+   * sending again. A box still coming up is waited for like a fresh create;
+   * one whose wait window closes first is reported as a pending create rather
+   * than read as a stopped box.
+   */
+  async #resumeMappedCreate(
+    context: OperationContext,
+    request: CreateSandboxRequest,
+    record: SandboxRecord,
+    observed: HostedSession,
+    replay: HostedCreateReplay | undefined,
+  ): Promise<SandboxMutationResult> {
+    const usable =
+      resolvePrimaryBinding(observed) !== null && observed.normalizedState === 'running'
+    if (usable) {
+      const observedAt = this.#now()
+      return {
+        operation: this.#operationOf(context, {
+          action: 'create',
+          replay: true,
+          sandboxId: record.localId,
+          sessionId: request.sessionId,
+          verifiedAt: observedAt,
+        }),
+        sandbox: this.#sandboxOf(
+          record,
+          resolvePrimaryBinding(observed)?.state ?? 'stopped',
+          observedAt,
+          request.specification,
+          observed,
+        ),
+      }
+    }
+    return this.#finishPendingCreate(context, request, record, observed, replay)
+  }
+
+  /**
+   * A resumed create whose mapped hosted Session is still coming up: wait for
+   * it to reach a usable primary binding, persisting each observation on the
+   * existing record (never a second local id). A wait window that closes
+   * first is reported as a pending create rather than a timeout or a stopped
+   * box, so the next `start` replays the same key and body.
+   */
+  async #finishPendingCreate(
+    context: OperationContext,
+    request: CreateSandboxRequest,
+    record: SandboxRecord,
+    observed: HostedSession,
+    replay: HostedCreateReplay | undefined,
+  ): Promise<SandboxMutationResult> {
+    const deadline = this.#lifecycleDeadline()
+    let latest = observed
+    let saved = record
+    // A wait window that closes first is the one case this resume cannot
+    // decide: report the create as pending instead of a timeout, so the next
+    // run knows the same key and body will be replayed.
+    const session = await this.#waitForSession(record.hostedSessionId, deadline, async (polled) => {
+      latest = polled
+      saved = {
+        ...saved,
+        ...(polled.primarySandboxId === null ? {} : { hostedSandboxId: polled.primarySandboxId }),
+        updatedAt: this.#now(),
+      }
+      await this.#saveRecord(saved)
+      return (
+        polled.normalizedState === 'running' && resolvePrimaryBinding(polled)?.state === 'running'
+      )
+    }).catch((error: unknown) => {
+      if (
+        error instanceof OcboxError &&
+        (error.code === 'OPERATION_TIMEOUT' || error.code === 'PROVIDER_TIMEOUT')
+      ) {
+        return null
+      }
+      throw error
+    })
+    const primary = session === null ? null : resolvePrimaryBinding(session)
+    if (primary === null || session === null) {
+      // The Session exists and is named by the record. The local id and the
+      // pending intent both survive, so the next `start` replays the same key
+      // and body against the same box. Naming the resume count shows how
+      // close this create is to the ceiling past which it is no longer
+      // resumed, so the user can start fresh before it is cleared.
+      const progress =
+        replay?.resumeCeiling === undefined || replay.attempt > replay.resumeCeiling
+          ? ''
+          : `; this is resume ${replay.attempt} of ${replay.resumeCeiling}`
+      throw new OcboxError({
+        code: 'SANDBOX_NOT_READY',
+        message:
+          `The box for this create is still starting (${record.hostedSessionId}, ` +
+          `${latest.normalizedState})${progress}. Run \`ocbox start\` again to resume the ` +
+          'same create.',
+        providerCode: 'CREATE_PENDING',
+        requestId: context.requestId,
+        details: {
+          nextStep: 'ocbox start',
+          session: record.hostedSessionId.slice(0, 32),
+        },
+      })
+    }
+    const observedAt = this.#now()
+    const sandbox = this.#sandboxOf(
+      saved,
+      primary.state,
+      observedAt,
+      request.specification,
+      session,
+    )
+    return {
+      operation: this.#operationOf(context, {
+        action: 'create',
+        replay: true,
+        sandboxId: saved.localId,
+        sessionId: request.sessionId,
+        verifiedAt: observedAt,
+      }),
+      sandbox,
+    }
   }
 
   async get(context: RequestContext, request: GetSandboxRequest): Promise<Sandbox | null> {

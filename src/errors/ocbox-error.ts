@@ -1,6 +1,10 @@
 import { z } from 'zod'
 import { type RequestId, RequestIdSchema } from '../domain/ids.js'
-import { hasHostLocalPath } from '../security/route-path.js'
+import {
+  hasHostLocalPath,
+  isClassifiableLength,
+  mainHidesPrintedPath,
+} from '../security/route-path.js'
 import { OCBOX_ERROR_CODES, OCBOX_ERROR_REGISTRY, type OcboxErrorCode } from './codes.js'
 
 export type SafeJsonValue =
@@ -52,7 +56,10 @@ function inspectSafeValue(
   path: readonly (string | number)[] = [],
 ): void {
   if (typeof value === 'string') {
-    if (hasHostLocalPath(value)) {
+    // The value's own schema caps it at 4,096 characters; a longer string is
+    // refused here rather than scanned, so a server body of any size costs no
+    // more than the field the classifier was written for.
+    if (!isClassifiableLength(value) || hasHostLocalPath(value) || mainHidesPrintedPath(value)) {
       report(path, 'Redacted details cannot contain a local filesystem path')
     }
     if (SECRET_CANARY.test(value)) {
@@ -95,7 +102,14 @@ const SafeHumanMessageSchema = z
   .trim()
   .min(1)
   .max(1_000)
-  .refine((message) => !hasHostLocalPath(message), 'Error message cannot contain a local path')
+  // Refuse an over-long message before classifying it: zod still runs a
+  // refinement after `.max` fails, and the classifier's cost must not grow
+  // with the server text it is handed.
+  .refine(
+    (message) =>
+      isClassifiableLength(message) && !hasHostLocalPath(message) && !mainHidesPrintedPath(message),
+    'Error message cannot contain a local path',
+  )
   .refine(
     (message) => !SECRET_CANARY.test(message),
     'Error message cannot contain credential-like material',
@@ -107,7 +121,11 @@ const ProviderCodeSchema = z
   .max(128)
   .regex(/^[\x21-\x7e]+$/)
   .refine(
-    (providerCode) => !hasHostLocalPath(providerCode) && !SECRET_CANARY.test(providerCode),
+    (providerCode) =>
+      isClassifiableLength(providerCode) &&
+      !hasHostLocalPath(providerCode) &&
+      !mainHidesPrintedPath(providerCode) &&
+      !SECRET_CANARY.test(providerCode),
     'Provider code must contain only safe non-sensitive metadata',
   )
 

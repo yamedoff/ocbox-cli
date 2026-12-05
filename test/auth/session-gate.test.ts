@@ -58,7 +58,9 @@ describe('createSessionGate', () => {
     const stateDirectory = await temporaryStateDirectory()
     const lockPath = join(stateDirectory, AUTH_STATE_LOCK_FILENAME)
     const { held, release } = await holdLock(lockPath)
-    const releaseTimer = setTimeout(release, 500)
+    // This is only a deadlock guard. CI scheduling must not release the lock
+    // before the gate's short timeout and retry have produced the conflict.
+    const releaseTimer = setTimeout(release, 10_000)
     try {
       const gate = createSessionGate(stateDirectory, { lockWaitMilliseconds: 30 })
 

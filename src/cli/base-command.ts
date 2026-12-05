@@ -33,6 +33,17 @@ export async function confirmOnTty(question: string): Promise<boolean> {
   }
 }
 
+/**
+ * Fields a command adds to its one envelope after redaction. `ocbox update`
+ * uses it for restore instructions that name host paths, which the redactor
+ * would otherwise turn into `[LOCAL_PATH]`. The same fields go on whichever
+ * envelope the run writes, the result or the typed error, so `--json` stays
+ * one document either way.
+ */
+export interface EnvelopeExtras {
+  readonly data?: Readonly<Record<string, unknown>> | undefined
+}
+
 /** Shared output/error boundary for product commands. */
 export abstract class OcboxCommand extends Command {
   protected async emitResult<Result>(
@@ -40,11 +51,16 @@ export abstract class OcboxCommand extends Command {
     name: string,
     humanMessage: (result: Result) => string,
     action: () => Promise<Result>,
+    extras: () => EnvelopeExtras = () => ({}),
   ): Promise<void> {
     const writer = this.writerFor(flags)
     try {
       const result = await action()
-      writer.result(name, result, { humanMessage: humanMessage(result) })
+      const data = extras().data
+      writer.result(name, result, {
+        humanMessage: humanMessage(result),
+        ...(data === undefined ? {} : { verbatimData: data }),
+      })
     } catch (error) {
       if (name.startsWith('auth.')) {
         try {
@@ -53,7 +69,8 @@ export abstract class OcboxCommand extends Command {
           /* Preserve the original error if local diagnostics are unavailable. */
         }
       }
-      writer.error(error)
+      const data = extras().data
+      writer.error(error, 'error', data === undefined ? {} : { verbatimData: data })
       process.exitCode = 1
     }
   }

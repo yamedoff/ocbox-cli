@@ -379,8 +379,12 @@ describe('warm session daemon', () => {
   it('refreshes an expired observation and exits after the idle timeout', async () => {
     const { environment, scope, socketPath } = await scopeFor('idle')
     const provider = new FakeProvider()
+    // The sleep below must exceed the session TTL (10ms) yet stay well inside
+    // the idle window. A 50ms idle window left only 25ms of margin, so a busy
+    // runner's scheduling delay closed the daemon before the second read and
+    // the test saw a connection failure instead of a refresh.
     const server = await startServer(socketPath, provider, {
-      idleTimeoutMilliseconds: 50,
+      idleTimeoutMilliseconds: 1_000,
       sessionTtlMilliseconds: 10,
       stateDirectory: scope.stateDirectory,
     })
