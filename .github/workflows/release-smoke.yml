@@ -92,6 +92,34 @@ jobs:
         # Windows global installs place the command shims in the prefix itself.
         run: |
           "$env:LOCALAPPDATA\ocbox" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Assert the PATH ocbox is the packed release
+        shell: bash
+        # Source-installed check: the release files came from
+        # `pnpm run pack:release` and the real install scripts, never from a
+        # published GitHub asset. oclif prints --version as
+        # "<package>/<version> <platform>-<arch> node-<version>"; the version
+        # token is parsed the way scripts/test-install.mjs parses it. This step
+        # reads no secret and runs no hosted command.
+        run: |
+          expected=$(node -p "JSON.parse(require('node:fs').readFileSync('package.json', 'utf8')).version")
+          ocbox_path=$(command -v ocbox) || {
+            echo "::error::No ocbox command is on PATH; the release install did not put it there."
+            exit 1
+          }
+          echo "PATH ocbox: $ocbox_path"
+          version_line=$("$ocbox_path" --version) || {
+            echo "::error::$ocbox_path --version failed."
+            exit 1
+          }
+          version_line=${version_line%$'\r'}
+          reported=${version_line%%[[:space:]]*}
+          reported=${reported##*/}
+          reported=${reported#v}
+          if [ "$reported" != "$expected" ]; then
+            echo "::error::The ocbox on PATH reported ${version_line}, but package.json says ${expected}. The PATH command is not the release just packed."
+            exit 1
+          fi
+          echo "The ocbox on PATH reports ${reported}, matching package.json."
       - name: Run the staging smoke
         shell: bash
         env:

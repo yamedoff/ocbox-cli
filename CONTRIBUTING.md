@@ -22,11 +22,26 @@ Never commit credentials, generated build output, local environment files, or
 unrelated changes. Commit messages should explain one coherent change.
 
 The release staging smoke gate (`.github/workflows/release-smoke.yml`) runs on
-manual dispatch and on `v*` release tags, never on pull requests. It installs the
-built release files with the real install scripts on Linux, macOS and Windows,
-then runs `scripts/staging-smoke.mjs` against staging: list sizes, start a box,
-run one command, destroy it. The script destroys in a `finally` step even after a
-failure.
+manual dispatch and on `v*` release tags, never on pull requests. On Linux,
+macOS and Windows it packs the release (`pnpm run pack:release`) and installs
+those files with the real install scripts, not a published GitHub asset. It then
+asserts that the `ocbox` on `PATH` reports the version in the checkout's
+`package.json`, so the smoke cannot pass on a stale or foreign install.
+
+`scripts/staging-smoke.mjs` then drives the installed command against staging in
+throwaway directories: it verifies the stored login with
+`ocbox auth status --verify` before `init` creates or reuses the project, then
+lists sizes, starts a box, runs one `exec` command in it, lists the Sessions
+with `ls`, and destroys the box. The destroy runs in a `finally` step even after
+a failure.
+
+The journey runs `ocbox auth logout` after the destroy — and after a failed
+verify, `init` or lifecycle step — only when the injected setup reports a truly
+dedicated per-run login. The legacy `OCB_STAGING_CLI_TOKEN` seed is one shared
+credential used by all three OS jobs and is not dedicated, so it is never logged
+out: revoking it in one job would break the others. A logout the CLI does not
+confirm as revoked is surfaced with the CLI's own reason — a warning on a
+passing run, part of the error on a failing one — never hidden.
 
 The gate needs the repository secrets `OCB_STAGING_API_URL` and
 `OCB_STAGING_CLI_TOKEN`. It fails on its first step when either is missing and
