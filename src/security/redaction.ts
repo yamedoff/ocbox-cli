@@ -7,7 +7,7 @@ import {
   isSchemeCharacter,
   isServerRouteToken,
   isWhitespaceCode,
-  mainHidesPrintedPath,
+  mainLocalPathSpans,
   replaceHostPathTokens,
 } from './route-path.js'
 
@@ -275,7 +275,11 @@ export function findSensitiveMaterial(
     // finding is a refusal, and nothing that long can be published. Main's
     // backstop applies here too: persistence accepts nothing output or the
     // public-error boundary would refuse.
-    if (!isClassifiableLength(value) || hasHostLocalPath(value) || mainHidesPrintedPath(value)) {
+    if (
+      !isClassifiableLength(value) ||
+      hasHostLocalPath(value) ||
+      mainLocalPathSpans(value).length > 0
+    ) {
       findings.push({ kind: 'local-path', path })
     }
     return findings
