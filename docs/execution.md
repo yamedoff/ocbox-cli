@@ -67,11 +67,17 @@ server's produced total, the same rule `ocbox logs` applies to a stored result.
 Human mode prints one stderr line naming `ocbox logs <execution-id>`; the local
 fake provider's helper keeps every byte and reports `truncated: false`.
 
-The first Ctrl-C requests provider cancellation. A second Ctrl-C returns 130
-without waiting for a stuck cancellation request and does not destroy the Session.
-Timeout and cancellation are typed terminal outcomes. If cancellation fails but a
-remote terminal result arrives, that result remains authoritative. When the
-provider accepts the command, human mode writes one stderr line,
+The first Ctrl-C requests provider cancellation. If that request is refused, the
+run stops waiting for the event stream or a terminal result and promptly reports
+`EXECUTION_CANCEL_FAILED` with exit 125: the command was not confirmed stopped, so
+it may still be running, and `ocbox cancel` can retry the cancellation. This is
+the `infrastructure_error` outcome, not `cancelled`. Human mode prints the
+guidance on stderr; JSON and JSONL carry it in the result envelope as
+`error.code: EXECUTION_CANCEL_FAILED` and `error.message`. A terminal result that
+already won the race remains authoritative and is reported unchanged. A second
+Ctrl-C returns 130 without waiting for a stuck cancellation request and does not
+destroy the Session. Timeout and cancellation are typed terminal outcomes. When
+the provider accepts the command, human mode writes one stderr line,
 `execution <id> accepted`, before any command output, and never adds it to the
 program's stdout. "Accepts" is the start reply, not the launch: the hosted API
 answers at acceptance, the `started` event follows only once the box adopts the
@@ -93,6 +99,7 @@ timeout.
 | Timeout                                    |               124 | `timeout`                |
 | Before-start/provider/transport failure    |               125 | `infrastructure_error`   |
 | Interrupt without observed terminal result |               130 | `cancelled`              |
+| Interrupt, cancellation refused            |               125 | `infrastructure_error`   |
 
 A remote program may itself return 124, 125, or 130. JSON and JSONL therefore
 always carry the discriminator rather than asking automation to infer an outcome

@@ -2128,10 +2128,27 @@ export class OcboxSandboxProvider implements SandboxProvider {
       startedAt,
       status: 'running',
     }
-    async function* stream(): AsyncGenerator<ExecEvent> {
-      yield* queue.drain()
+    /**
+     * The event stream's one consumer. An async generator parked in `await`
+     * does not settle `return()` when its consumer stops reading (verified on
+     * Node 24), so a `yield*` wrapper would leave the parked drain and the
+     * HTTP poll behind it alive until the command ended. The hand-written
+     * iterator instead makes `return()` close the queue — pending and later
+     * reads answer `done` — and abort the transport wait at once.
+     */
+    const drain = queue.drain()
+    const events: AsyncIterableIterator<ExecEvent> = {
+      next: () => drain.next(),
+      return: (value?: ExecEvent) => {
+        // A closed queue answers the parked read and every later one with
+        // `done`; the abort stops the HTTP wait the collection is parked on.
+        queue.close()
+        controller.abort()
+        return Promise.resolve({ done: true, value })
+      },
+      [Symbol.asyncIterator]: () => events,
     }
-    return { events: stream(), execution, result: resultPromise }
+    return { events, execution, result: resultPromise }
   }
 
   async #cancelExecution(

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import type {
+  ExecEvent,
   ExecHandle,
   Operation,
   ProviderCapabilities,
@@ -51,6 +52,78 @@ function target(execution = new FakeProviderExecution({ sessionIdForSandbox: () 
     sandbox,
     capabilities,
     provider: { exec: execution } as unknown as SandboxProvider,
+  }
+}
+
+/**
+ * A single-consumer async event source that holds an observable "socket": it
+ * records whether its iterator was released with `return()`. After the first
+ * `started` event, `next()` never settles on its own, the way a provider event
+ * wait is parked on an HTTP connection until the server writes or the
+ * connection closes. Releasing the iterator is the only thing that settles the
+ * pending read; a released source answers later reads with `done`.
+ */
+function instrumentedEvents() {
+  const state = { released: 0, closed: false }
+  let first = true
+  let resolveNext: ((result: IteratorResult<ExecEvent>) => void) | undefined
+  let markParked!: () => void
+  /** Resolves once the consumer is parked on a read the server has not answered. */
+  const parked = new Promise<void>((resolve) => {
+    markParked = resolve
+  })
+  const events: AsyncIterable<ExecEvent> = {
+    [Symbol.asyncIterator](): AsyncIterator<ExecEvent> {
+      return {
+        next(): Promise<IteratorResult<ExecEvent>> {
+          if (state.closed) return Promise.resolve({ done: true, value: undefined })
+          if (first) {
+            first = false
+            return Promise.resolve({
+              done: false,
+              value: {
+                type: 'started',
+                executionId: ids.execution,
+                sequence: 0,
+                timestamp: session.createdAt,
+              },
+            })
+          }
+          markParked()
+          return new Promise<IteratorResult<ExecEvent>>((resolve) => {
+            resolveNext = resolve
+          })
+        },
+        return(): Promise<IteratorResult<ExecEvent>> {
+          state.released++
+          state.closed = true
+          resolveNext?.({ done: true, value: undefined })
+          return Promise.resolve({ done: true, value: undefined })
+        },
+      }
+    },
+  }
+  return { events, state, parked }
+}
+
+function runningHandle(
+  context: Parameters<SandboxProvider['exec']['execute']>[0],
+  events: AsyncIterable<ExecEvent>,
+): ExecHandle {
+  return {
+    execution: {
+      id: ids.execution,
+      operationId: context.operationId,
+      sandboxId: ids.sandbox,
+      command: { mode: 'argv', argv: ['tool'] },
+      status: 'running',
+      result: null,
+      createdAt: session.createdAt,
+      startedAt: session.createdAt,
+      completedAt: null,
+    },
+    events,
+    result: new Promise(() => {}),
   }
 }
 
@@ -162,6 +235,69 @@ describe('provider-neutral execution service', () => {
       },
       output: null,
     })
+  })
+
+  it('releases the provider event stream when a refused cancel ends the local wait', async () => {
+    const { events, state, parked } = instrumentedEvents()
+    const execute = vi.fn(
+      async (context: Parameters<SandboxProvider['exec']['execute']>[0]): Promise<ExecHandle> =>
+        runningHandle(context, events),
+    )
+    const provider = {
+      exec: {
+        execute,
+        cancel: vi.fn().mockRejectedValue(new Error('Injected cancellation refusal')),
+      },
+    } as unknown as SandboxProvider
+    const run = await new ExecutionService().start(
+      { ...target(), provider },
+      parseExecArguments(['--', 'tool']),
+      async () => {},
+    )
+    // Deterministic (not wall-clock): the consumer is parked on a read that
+    // only the provider writing or closing would answer.
+    await parked
+    expect(state.released).toBe(0)
+    expect(await run.interrupt()).toBe('cancel_requested')
+    expect(await run.completion).toMatchObject({
+      outcome: {
+        kind: 'infrastructure_error',
+        detail: { code: 'EXECUTION_CANCEL_FAILED' },
+      },
+      output: null,
+    })
+    // The local wait is over, so the provider must be told to stop producing
+    // and close the transport behind the parked read.
+    expect(state.closed).toBe(true)
+    expect(state.released).toBe(1)
+  })
+
+  it('does not release the event stream while a cancellation is still pending', async () => {
+    const { events, state, parked } = instrumentedEvents()
+    const provider = {
+      exec: {
+        execute: async (
+          context: Parameters<SandboxProvider['exec']['execute']>[0],
+        ): Promise<ExecHandle> => runningHandle(context, events),
+        // A cancellation that never settles: the first interrupt neither
+        // succeeds nor fails, so the local wait must stay intact.
+        cancel: vi.fn(() => new Promise<Operation>(() => {})),
+      },
+    } as unknown as SandboxProvider
+    const run = await new ExecutionService().start(
+      { ...target(), provider },
+      parseExecArguments(['--', 'tool']),
+      async () => {},
+    )
+    await parked
+    // The interrupt itself waits on the remote answer, so it cannot be
+    // awaited here; the local wait must not be released while it is pending.
+    void run.interrupt()
+    for (let turn = 0; turn < 10; turn += 1) {
+      await new Promise<void>((resolve) => setImmediate(resolve))
+    }
+    expect(state.released).toBe(0)
+    expect(state.closed).toBe(false)
   })
 
   it('classifies a disconnected event stream as infrastructure failure', async () => {

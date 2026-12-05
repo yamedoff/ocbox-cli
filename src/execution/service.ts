@@ -151,6 +151,37 @@ export class ExecutionService {
     let cancellationFailed = false
     let cancellationFailure: unknown
 
+    /**
+     * The read loop below is the stream's only consumer, but a refused
+     * cancellation can decide the completion while that loop is still parked
+     * on a provider read that would hold its HTTP/socket resource open for the
+     * life of the process. The iterator is memoized here so this service can
+     * end it from outside: `return()` is the standard early-exit half of the
+     * async iterator protocol, the same call `for await ... break` makes, and a
+     * provider that opened a transport for the stream closes it there.
+     */
+    let eventIterator: AsyncIterator<ExecEvent> | undefined
+    const iteratorForConsumption = (): AsyncIterator<ExecEvent> => {
+      eventIterator ??= handle.events[Symbol.asyncIterator]()
+      return eventIterator
+    }
+    const eventStream: AsyncIterable<ExecEvent> = {
+      [Symbol.asyncIterator]: iteratorForConsumption,
+    }
+    let streamReleased = false
+    const releaseEventStream = (): void => {
+      if (streamReleased) return
+      streamReleased = true
+      try {
+        const iterator = iteratorForConsumption()
+        // Not awaited: a generator parked inside an `await` does not settle
+        // `return()` until it resumes, and the completion must not wait on it.
+        void Promise.resolve(iterator.return?.()).catch(() => undefined)
+      } catch {
+        // Releasing is best-effort; the completion decision is already made.
+      }
+    }
+
     const completionForCancellationFailure = (): ExecutionCompletion => ({
       outcome: {
         kind: 'infrastructure_error',
@@ -167,7 +198,11 @@ export class ExecutionService {
     let reportCancellationFailure!: () => void
     const refusedCancellation = new Promise<ExecutionCompletion>((resolve) => {
       reportCancellationFailure = () => {
-        if (interrupted && cancellationFailed) resolve(completionForCancellationFailure())
+        if (!interrupted || !cancellationFailed) return
+        // The local wait is over: tell the provider to stop producing and
+        // release the transport behind the loop before reporting completion.
+        releaseEventStream()
+        resolve(completionForCancellationFailure())
       }
     })
 
@@ -190,7 +225,7 @@ export class ExecutionService {
       try {
         const output = await consumeExecutionOutput(
           handle.execution.id,
-          handle.events,
+          eventStream,
           sink,
           this.#retainedBytesPerStream,
         )
