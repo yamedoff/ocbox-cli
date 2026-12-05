@@ -216,9 +216,22 @@ jobs:
               exit 1
               ;;
           esac
-          echo "ocbox --version reports $reported, installed from $TAG."
+          # README and the package bin map promise `opencloudbox` as an alias
+          # for `ocbox`; a release without that shim is not the documented install.
+          if ! alias_line=$(opencloudbox --version); then
+            echo "::error::opencloudbox --version failed; the package bin alias is missing or broken."
+            exit 1
+          fi
+          alias_reported=${alias_line%% *}
+          alias_reported=${alias_reported##*/}
+          alias_reported=${alias_reported#v}
+          if [ "$alias_reported" != "$VERSION" ]; then
+            echo "::error::opencloudbox --version reported $alias_reported, expected $VERSION from $TAG."
+            exit 1
+          fi
+          echo "ocbox --version reports $reported; opencloudbox --version reports $alias_reported, installed from $TAG."
           if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-            echo "ocbox --version reports $reported, installed from $TAG." >> "$GITHUB_STEP_SUMMARY"
+            echo "ocbox --version reports $reported; opencloudbox --version reports $alias_reported, installed from $TAG." >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Verify the installed CLI is the published tag (Windows)
@@ -245,7 +258,17 @@ jobs:
           if ($help -notmatch 'USAGE') {
             throw 'ocbox --help printed no USAGE.'
           }
-          Write-Output "ocbox --version reports $reported, installed from $env:TAG."
+          # README and the package bin map promise `opencloudbox` as an alias
+          # for `ocbox`; a release without that shim is not the documented install.
+          $aliasLine = (& opencloudbox --version) -join ' '
+          if ($LASTEXITCODE -ne 0) {
+            throw 'opencloudbox --version failed; the package bin alias is missing or broken.'
+          }
+          $aliasReported = (((($aliasLine.Trim() -split '\s+')[0]) -split '/')[-1]) -replace '^v', ''
+          if ($aliasReported -ne $env:VERSION) {
+            throw "opencloudbox --version reported $aliasReported, expected $env:VERSION from $env:TAG."
+          }
+          Write-Output "ocbox --version reports $reported; opencloudbox --version reports $aliasReported, installed from $env:TAG."
           if (-not [string]::IsNullOrWhiteSpace($env:GITHUB_STEP_SUMMARY)) {
-            "ocbox --version reports $reported, installed from $env:TAG." | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+            "ocbox --version reports $reported; opencloudbox --version reports $aliasReported, installed from $env:TAG." | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
           }
