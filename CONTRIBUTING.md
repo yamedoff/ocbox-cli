@@ -94,15 +94,25 @@ cancel one another. Before any build work, the workflow also checks
 artifact construction or release creation.
 
 After the release assets are created, the workflow starts **Published install**
-(`published-install.yml`) explicitly:
+(`published-install.yml`) explicitly. It supplies both the exact tag and the
+already validated `cli_sha` inputs:
 
 ```sh
-gh workflow run published-install.yml --ref main --field tag="$RELEASE_TAG"
+gh workflow run published-install.yml --ref main \
+  --field tag="$RELEASE_TAG" \
+  --field cli_sha="$RELEASE_CLI_SHA"
 ```
 
-A release created with the default `GITHUB_TOKEN` does not trigger a workflow
-through `release: published`, so the dispatch is the documented path that does
-run. Publishing is therefore not acceptance: a release is accepted only after
+A maintainer restarting acceptance by hand must supply both inputs as well.
+`RELEASE_CLI_SHA` is the approved source commit that `release.yml` already
+validated against the peeled tag and checkout HEAD. Acceptance resolves the
+remote tag independently and refuses a missing, different or moved commit.
+Its dispatch-only interface is intentional: a release event cannot carry this
+explicit approved-SHA attestation. A release created with the default
+`GITHUB_TOKEN` does not trigger a workflow through `release: published`, so the
+explicit terminal dispatch is the documented post-publication path.
+
+Publishing is therefore not acceptance: a release is accepted only after
 all three OS published-install jobs pass against the uploaded assets. That
 workflow must be on `main` before this terminal step runs, or the dispatch
 fails after the release has already been created. The publish workflow does not

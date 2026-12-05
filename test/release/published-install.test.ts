@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
@@ -149,12 +149,42 @@ async function runPowerShellStep(
   const directory = await makeTempDir('ocbox-published-pwsh-')
   const scriptFile = join(directory, 'step.ps1')
   await writeFile(scriptFile, runBlock(workflow, name))
-  const result = spawnSync(POWERSHELL, ['-NoProfile', '-NonInteractive', '-File', scriptFile], {
-    env: { ...process.env, ...environment },
-    encoding: 'utf8',
-    timeout: 60_000,
+  const result = await new Promise<{ status: number | null; output: string }>((resolve, reject) => {
+    // Keep this process's event loop running: the loopback HTTP server must be
+    // able to answer PowerShell's Invoke-WebRequest calls. spawnSync deadlocks
+    // that arrangement because it blocks both the server and test timers.
+    const child = spawn(POWERSHELL, ['-NoProfile', '-NonInteractive', '-File', scriptFile], {
+      env: { ...process.env, ...environment },
+    })
+    let stdout = ''
+    let stderr = ''
+    child.stdout.setEncoding('utf8')
+    child.stderr.setEncoding('utf8')
+    child.stdout.on('data', (chunk) => {
+      stdout += String(chunk)
+    })
+    child.stderr.on('data', (chunk) => {
+      stderr += String(chunk)
+    })
+    let timedOut = false
+    // Bound and terminate only this test's own child, never by process name.
+    const timer = setTimeout(() => {
+      timedOut = true
+      child.kill()
+    }, 60_000)
+    child.once('error', (error) => {
+      clearTimeout(timer)
+      reject(error)
+    })
+    child.once('close', (status) => {
+      clearTimeout(timer)
+      resolve({
+        status: timedOut ? null : status,
+        output: `${stdout}${stderr}${timedOut ? '\nPowerShell fixture timed out after 60000ms.' : ''}`,
+      })
+    })
   })
-  return { status: result.status, output: commandOutput(result) }
+  return result
 }
 
 // `shell: pwsh` runs PowerShell 7, which every Windows hosted runner ships.
