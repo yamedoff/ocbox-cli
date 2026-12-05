@@ -25,3 +25,6 @@ ac922be7d3075bca8ca7138c73076b2f9a13508d:src/api/generated/client.ts:generic-api
 # The batch 7 refresh updates those same public drift-gate identifiers (product 47c17e091).
 5619c7738d9d3aa47de7c8b31a3714b756e80ede:src/api/generated/client.ts:generic-api-key:12
 5619c7738d9d3aa47de7c8b31a3714b756e80ede:src/api/generated/client.ts:generic-api-key:13
+# The A90 refresh repins the contract to public product commit 00d7a0a5f. Gitleaks
+# flags the commit line only; the checksum line and byte length match the artifact.
+cbe0cc9699f29021626d7d51c7e7b91b6005b979:src/api/generated/client.ts:generic-api-key:12
