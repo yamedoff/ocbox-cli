@@ -949,15 +949,30 @@ export async function main(argv, { loginFault } = {}) {
     emit(evidence)
   }
   const commandTrace = (stepName, substep, result) => {
-    if (options.verbose)
-      process.stderr.write(
-        `${JSON.stringify({
-          step: stepName,
-          substep,
-          exitCode: result.code,
-          durationMs: result.durationMs,
-        })}\n`,
-      )
+    if (!options.verbose) return
+    process.stderr.write(
+      `${JSON.stringify({
+        step: stepName,
+        substep,
+        exitCode: result.code,
+        durationMs: result.durationMs,
+      })}\n`,
+    )
+    if (result.code === 0) return
+    const diagnostic = (result.stderr || result.stdout)
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line !== '')
+      .slice(-4)
+      .join('\n')
+    if (diagnostic === '') return
+    process.stderr.write(
+      `${JSON.stringify({
+        step: stepName,
+        substep: `${substep}_diagnostic`,
+        diagnostic: redact(diagnostic).slice(0, 1500),
+      })}\n`,
+    )
   }
   const command = async (substep, executable, args, extra) => {
     const result = await run(executable, args, extra)
