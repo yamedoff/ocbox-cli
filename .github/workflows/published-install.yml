@@ -1,10 +1,12 @@
 name: Published install
 
-# Acceptance gate for a release that is already public. It installs from the
-# GitHub release with the same one-line commands README.md documents, so a
-# local pack can never stand in for the published assets. CI's `install` job
-# covers the local release; this workflow only runs after publication, or by
-# hand for a named tag.
+# Acceptance gate for a release that is already public. A maintainer dispatches
+# it by hand with the exact tag and the approved source commit; no release event
+# can supply that explicit approved-SHA attestation. It installs from the GitHub
+# release with the same one-line commands README.md documents, so a local pack
+# can never stand in for the published assets. CI's `install` job covers the
+# local release. This workflow does not create a release or tag, dispatch another
+# workflow, or publish automatically from staging.
 #
 # Each of the three OS jobs makes two public, unauthenticated GitHub REST
 # requests: the exact tag's release and the latest release. All six count
@@ -12,12 +14,14 @@ name: Published install
 # IP) like any other unauthenticated call; nothing in this workflow is exempt
 # from that accounting.
 on:
-  release:
-    types: [published]
   workflow_dispatch:
     inputs:
       tag:
         description: Release tag to test (must already exist, e.g. v0.1.1)
+        required: true
+        type: string
+      cli_sha:
+        description: Maintainer-approved full 40-character lowercase hex source commit
         required: true
         type: string
 
@@ -26,7 +30,7 @@ permissions:
 
 concurrency:
   # Never cancel a release acceptance run half way through.
-  group: published-install-${{ github.event.release.tag_name || inputs.tag }}
+  group: published-install-${{ inputs.tag }}
   cancel-in-progress: false
 
 jobs:
@@ -61,33 +65,72 @@ jobs:
         # GitHub's Windows runners include Git Bash, so one shell covers all three.
         shell: bash
         env:
-          RELEASE_TAG_NAME: ${{ github.event.release.tag_name }}
           INPUT_TAG: ${{ inputs.tag }}
+          INPUT_CLI_SHA: ${{ inputs.cli_sha }}
           RELEASE_REPOSITORY: https://github.com/yamedoff/ocbox-cli
           # A public read never prompts; fail instead of hanging on a credential prompt.
           GIT_TERMINAL_PROMPT: '0'
         run: |
-          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
-            tag="$INPUT_TAG"
-          else
-            tag="$RELEASE_TAG_NAME"
-          fi
+          tag="$INPUT_TAG"
           if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?$ ]]; then
             echo "::error::The release tag \"$tag\" must look like v1.2.3."
             exit 1
           fi
+          if ! [[ "$INPUT_CLI_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::cli_sha must be a nonempty full 40-character lowercase hex commit SHA."
+            exit 1
+          fi
           version="${tag#v}"
-          # The tag must exist on the public repository before anything is
-          # installed; a mistyped dispatch input fails here, not in npm.
-          if ! git ls-remote --exit-code --tags --refs "$RELEASE_REPOSITORY" "refs/tags/$tag" >/dev/null 2>&1; then
+          # Resolve the exact remote tag before anything is installed. Request
+          # its exact peeled spelling in the same snapshot: a plain exact-name
+          # query alone returns only an annotated tag's object row. Capture the
+          # rows without printing a raw network response or server error.
+          if ! remote_rows=$(git ls-remote --exit-code --tags "$RELEASE_REPOSITORY" "refs/tags/$tag" "refs/tags/$tag^{}" 2>/dev/null); then
             echo "::error::Tag $tag was not found in $RELEASE_REPOSITORY."
+            exit 1
+          fi
+          # Accept only the exact plain and peeled rows for this tag. A plain
+          # lightweight tag supplies the commit directly; an annotated tag's
+          # plain row is its tag object, so its peeled row supplies the commit.
+          plain_oid=''
+          peeled_oid=''
+          plain_rows=0
+          peeled_rows=0
+          while IFS=$'\t' read -r oid ref extra; do
+            if [ "$ref" = "refs/tags/$tag" ] && [ -z "$extra" ]; then
+              plain_oid="$oid"
+              plain_rows=$((plain_rows + 1))
+            elif [ "$ref" = "refs/tags/$tag^{}" ] && [ -z "$extra" ]; then
+              peeled_oid="$oid"
+              peeled_rows=$((peeled_rows + 1))
+            fi
+          done <<< "$remote_rows"
+          if [ "$plain_rows" -ne 1 ] || [ "$peeled_rows" -gt 1 ]; then
+            echo "::error::Tag $tag did not resolve to one unambiguous commit."
+            exit 1
+          fi
+          if [[ ! "$plain_oid" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Tag $tag returned a malformed object ID."
+            exit 1
+          fi
+          if [ "$peeled_rows" -eq 1 ]; then
+            if [[ ! "$peeled_oid" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::Tag $tag returned a malformed peeled commit ID."
+              exit 1
+            fi
+            resolved_oid="$peeled_oid"
+          else
+            resolved_oid="$plain_oid"
+          fi
+          if [ "$resolved_oid" != "$INPUT_CLI_SHA" ]; then
+            echo "::error::Tag $tag does not point at the approved commit $INPUT_CLI_SHA; it may have been moved."
             exit 1
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "Testing the published release $tag."
+          echo "Testing the published release $tag at approved commit $resolved_oid."
           if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-            echo "Testing the published release $tag." >> "$GITHUB_STEP_SUMMARY"
+            echo "Testing the published release $tag at approved commit $resolved_oid." >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Verify the release metadata

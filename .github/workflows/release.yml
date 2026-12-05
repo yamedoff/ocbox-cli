@@ -22,9 +22,9 @@ on:
 permissions:
   # Create the release and its assets.
   contents: write
-  # Start the published-install acceptance workflow by dispatch. A release
-  # created with GITHUB_TOKEN does not trigger `release: published`, so the
-  # terminal step dispatches it explicitly; no other write scope is granted.
+  # Start the published-install acceptance workflow by dispatch with the exact
+  # tag and the already validated source commit. Its manual-only interface keeps
+  # acceptance bound to the maintainer's explicit approved-SHA attestation.
   actions: write
 
 concurrency:
@@ -213,11 +213,15 @@ jobs:
           gh release create "$RELEASE_TAG" --title "$RELEASE_TAG" --generate-notes --verify-tag "$tarball" "$sums" "$latest"
       - name: Start the published-install acceptance workflow
         # Publishing the assets is not acceptance: the release is accepted only
-        # after the published-install jobs pass on all three OSes. A release
-        # created with GITHUB_TOKEN does not emit `release: published`, so this
-        # step dispatches the workflow explicitly, by tag, on main.
+        # after the published-install jobs pass on all three OSes. Dispatch on
+        # main with the exact tag and the cli_sha already validated above against
+        # both its tag and the checked-out HEAD; never derive a second value here.
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ steps.tag.outputs.tag }}
-        run: gh workflow run published-install.yml --ref main --field tag="$RELEASE_TAG"
+          RELEASE_CLI_SHA: ${{ inputs.cli_sha }}
+        run: |
+          gh workflow run published-install.yml --ref main \
+            --field tag="$RELEASE_TAG" \
+            --field cli_sha="$RELEASE_CLI_SHA"

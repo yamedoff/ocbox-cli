@@ -225,17 +225,44 @@ async function makeLoopbackReleaseServer(root: string): Promise<LoopbackReleaseS
   }
 }
 
+/** Git with an identity scoped to this command, never to the machine or repository config. */
+function gitWithTestIdentity(root: string, args: readonly string[]): string {
+  return execFileSync(
+    'git',
+    ['-c', 'user.name=Test', '-c', 'user.email=test@example.test', ...args],
+    { cwd: root, encoding: 'utf8' },
+  )
+}
+
+/** Create a lightweight or annotated tag without interpolating it into a shell. */
+function makeTag(
+  root: string,
+  tag: string,
+  options: { annotated?: boolean; force?: boolean } = {},
+): void {
+  const args = ['tag']
+  if (options.force === true) args.push('--force')
+  if (options.annotated === true) {
+    args.push('--annotate', tag, '--message', 'fixture release')
+  } else {
+    args.push(tag)
+  }
+  gitWithTestIdentity(root, args)
+}
+
 /** A local repository with one commit and an optional tag, reachable by `git ls-remote`. */
-async function makeTaggedRepository(tag?: string): Promise<string> {
+async function makeTaggedRepository(
+  tag?: string,
+  options: { annotated?: boolean } = {},
+): Promise<{ root: string; sha: string }> {
   const root = await makeTempDir('ocbox-published-tag-')
-  execFileSync('git', ['init', '-q'], { cwd: root })
-  execFileSync('git', ['config', 'user.email', 'test@example.test'], { cwd: root })
-  execFileSync('git', ['config', 'user.name', 'Test'], { cwd: root })
+  gitWithTestIdentity(root, ['init', '-q'])
   await writeFile(join(root, 'README.md'), '# fixture\n')
-  execFileSync('git', ['add', '.'], { cwd: root })
-  execFileSync('git', ['commit', '-q', '-m', 'fixture'], { cwd: root })
-  if (tag !== undefined) execFileSync('git', ['tag', tag], { cwd: root })
-  return root
+  gitWithTestIdentity(root, ['add', '.'])
+  gitWithTestIdentity(root, ['commit', '-q', '-m', 'fixture'])
+  const sha = gitWithTestIdentity(root, ['rev-parse', 'HEAD']).trim()
+  if (tag !== undefined) makeTag(root, tag, options)
+  return { root, sha }
 }
 
 /** A fixture release served under the tag-addressed path the workflow downloads. */
@@ -437,11 +464,23 @@ describe('published install workflow: public release instead of the local pack',
 })
 
 describe('published install workflow: triggers and exact tag', () => {
-  it('runs on release publication and on a manual dispatch with a required tag', () => {
+  it('runs only by manual dispatch with a required tag and approved source commit', () => {
     const triggers = triggerBlock(workflow)
-    expect(triggers).toMatch(/release:\s*\n\s+types:\s*\[\s*published\s*\]/)
     expect(triggers).toContain('workflow_dispatch:')
-    expect(triggers).toMatch(/tag:[\s\S]*?required:\s*true/)
+    expect(triggers).toMatch(
+      /tag:\s*\n\s+description:[^\n]*\n\s+required:\s*true\s*\n\s+type:\s*string/,
+    )
+    expect(triggers).toMatch(
+      /cli_sha:\s*\n\s+description:[^\n]*\n\s+required:\s*true\s*\n\s+type:\s*string/,
+    )
+
+    // A release event cannot carry the maintainer's explicit approved-SHA
+    // attestation, so neither that event nor an event-selection branch remains.
+    expect(workflow).not.toMatch(/^\s*release:/m)
+    expect(workflow).not.toContain('github.event.release')
+    expect(workflow).not.toContain('RELEASE_TAG_NAME')
+    expect(workflow).not.toContain('github.event.release.tag_name || inputs.tag')
+    expect(workflow).toMatch(/^ {2}group: published-install-\$\{\{ inputs\.tag \}\}$/m)
 
     // No event that could re-run on a branch push or a PR.
     expect(workflow).not.toMatch(/^\s*push:/m)
@@ -450,11 +489,18 @@ describe('published install workflow: triggers and exact tag', () => {
     expect(workflow).not.toMatch(/^\s*workflow_run:/m)
   })
 
-  it('takes the tag from the published release or the dispatch input, never latest', () => {
+  it('takes the exact tag and approved source commit only from dispatch inputs', () => {
     const resolve = stepText(workflow, 'Resolve the published tag')
-    expect(resolve).toMatch(/RELEASE_TAG_NAME:\s*\$\{\{\s*github\.event\.release\.tag_name\s*\}\}/)
     expect(resolve).toMatch(/INPUT_TAG:\s*\$\{\{\s*inputs\.tag\s*\}\}/)
-    expect(resolve).toContain('GITHUB_EVENT_NAME')
+    expect(resolve).toMatch(/INPUT_CLI_SHA:\s*\$\{\{\s*inputs\.cli_sha\s*\}\}/)
+    expect(resolve).not.toContain('GITHUB_EVENT_NAME')
+    expect(resolve).toContain('^[0-9a-f]{40}$')
+    expect(resolve).toContain(
+      'git ls-remote --exit-code --tags "$RELEASE_REPOSITORY" "refs/tags/$tag"',
+    )
+    expect(resolve).not.toContain('--refs')
+    expect(resolve).toContain('refs/tags/$tag^{}')
+    expect(resolve).toContain('not point at the approved commit')
 
     // The only latest read is the optional default-install comparison, which
     // reads public metadata and can only switch that optional check on or off.
@@ -502,13 +548,15 @@ describe('published install workflow: triggers and exact tag', () => {
     expect([...order].sort((a, b) => a - b)).toEqual(order)
   })
 
-  it('refuses a tag that does not exist publicly before any install runs', () => {
+  it('resolves the remote tag and approves its commit before any install runs', () => {
     const resolve = stepText(workflow, 'Resolve the published tag')
     expect(resolve).toContain(`RELEASE_REPOSITORY: ${REPOSITORY_URL}`)
     expect(resolve).toContain('git ls-remote --exit-code --tags')
     expect(resolve).toContain('refs/tags/$tag')
     expect(resolve).toContain('was not found')
     expect(resolve).toContain('must look like v1.2.3')
+    expect(resolve).toContain('40-character lowercase hex')
+    expect(resolve.indexOf('^[0-9a-f]{40}$')).toBeLessThan(resolve.indexOf('git ls-remote'))
     expect(resolve).toMatch(/echo "tag=\$tag" >> "\$GITHUB_OUTPUT"/)
     expect(resolve).toMatch(/echo "version=\$version" >> "\$GITHUB_OUTPUT"/)
   })
@@ -591,7 +639,7 @@ describe('published install workflow: triggers and exact tag', () => {
   })
 })
 
-describe('published install workflow: executable tag resolution', () => {
+describe('published install workflow: executable tag and source commit resolution', () => {
   const script = () => runBlock(workflow, 'Resolve the published tag')
 
   async function runResolve(environment: Record<string, string>): Promise<{
@@ -604,7 +652,13 @@ describe('published install workflow: executable tag resolution', () => {
     await writeFile(githubOutput, '')
     const result = spawnSync('bash', ['-e', '-c', script()], {
       cwd: directory,
-      env: { ...process.env, GITHUB_OUTPUT: githubOutput, ...environment },
+      env: {
+        ...process.env,
+        GITHUB_EVENT_NAME: 'workflow_dispatch',
+        GITHUB_OUTPUT: githubOutput,
+        GITHUB_STEP_SUMMARY: '',
+        ...environment,
+      },
       encoding: 'utf8',
     })
     return {
@@ -614,13 +668,12 @@ describe('published install workflow: executable tag resolution', () => {
     }
   }
 
-  it.skipIf(skipOnWindows)('accepts the dispatched tag when the tag exists', async () => {
-    const repository = await makeTaggedRepository('v1.2.3')
+  it.skipIf(skipOnWindows)('accepts an approved lightweight tag at its exact commit', async () => {
+    const { root, sha } = await makeTaggedRepository('v1.2.3')
     const result = await runResolve({
-      GITHUB_EVENT_NAME: 'workflow_dispatch',
       INPUT_TAG: 'v1.2.3',
-      RELEASE_TAG_NAME: '',
-      RELEASE_REPOSITORY: repository,
+      INPUT_CLI_SHA: sha,
+      RELEASE_REPOSITORY: root,
     })
 
     expect(result.status, result.output).toBe(0)
@@ -628,13 +681,83 @@ describe('published install workflow: executable tag resolution', () => {
     expect(result.githubOutput).toContain('version=1.2.3')
   })
 
-  it.skipIf(skipOnWindows)('accepts a published tag with build metadata', async () => {
-    const repository = await makeTaggedRepository('v1.2.3+build.5')
+  it.skipIf(skipOnWindows)('accepts an approved annotated tag by its peeled commit', async () => {
+    const { root, sha } = await makeTaggedRepository('v1.2.3', { annotated: true })
+    const tagObjectSha = gitWithTestIdentity(root, ['rev-parse', 'refs/tags/v1.2.3']).trim()
+    const peeledSha = gitWithTestIdentity(root, ['rev-parse', 'refs/tags/v1.2.3^{}']).trim()
+    expect(tagObjectSha).not.toBe(sha)
+    expect(peeledSha).toBe(sha)
+
     const result = await runResolve({
-      GITHUB_EVENT_NAME: 'workflow_dispatch',
+      INPUT_TAG: 'v1.2.3',
+      INPUT_CLI_SHA: sha,
+      RELEASE_REPOSITORY: root,
+    })
+
+    expect(result.status, result.output).toBe(0)
+    expect(result.githubOutput).toContain('tag=v1.2.3')
+    expect(result.githubOutput).toContain('version=1.2.3')
+  })
+
+  it.skipIf(skipOnWindows)('rejects a tag force-moved away from the approved commit', async () => {
+    for (const annotated of [false, true]) {
+      const { root, sha: approvedSha } = await makeTaggedRepository('v1.2.3')
+      await writeFile(join(root, 'later.txt'), 'a different valid commit\n')
+      gitWithTestIdentity(root, ['add', '.'])
+      gitWithTestIdentity(root, ['commit', '-q', '-m', 'retarget the release fixture'])
+      const replacementSha = gitWithTestIdentity(root, ['rev-parse', 'HEAD']).trim()
+      expect(replacementSha).not.toBe(approvedSha)
+      makeTag(root, 'v1.2.3', { annotated, force: true })
+
+      const result = await runResolve({
+        INPUT_TAG: 'v1.2.3',
+        INPUT_CLI_SHA: approvedSha,
+        RELEASE_REPOSITORY: root,
+      })
+
+      expect(result.status, `${annotated}: ${result.output}`).not.toBe(0)
+      expect(result.output).toContain('not point at the approved commit')
+      expect(result.githubOutput).not.toContain('tag=')
+    }
+  })
+
+  it.skipIf(skipOnWindows)('rejects a different valid commit as cli_sha', async () => {
+    const { root } = await makeTaggedRepository('v1.2.3')
+    const result = await runResolve({
+      INPUT_TAG: 'v1.2.3',
+      INPUT_CLI_SHA: '0'.repeat(40),
+      RELEASE_REPOSITORY: root,
+    })
+
+    expect(result.status, result.output).not.toBe(0)
+    expect(result.output).toContain('not point at the approved commit')
+    expect(result.githubOutput).not.toContain('tag=')
+  })
+
+  for (const cliSha of ['', 'abc123', 'A'.repeat(40), 'g'.repeat(40), `${'a'.repeat(39)}z`]) {
+    it.skipIf(skipOnWindows)(
+      `rejects a missing or malformed cli_sha: ${JSON.stringify(cliSha)}`,
+      async () => {
+        const { root } = await makeTaggedRepository('v1.2.3')
+        const result = await runResolve({
+          INPUT_TAG: 'v1.2.3',
+          INPUT_CLI_SHA: cliSha,
+          RELEASE_REPOSITORY: root,
+        })
+
+        expect(result.status, result.output).not.toBe(0)
+        expect(result.output).toContain('40-character lowercase hex')
+        expect(result.githubOutput).not.toContain('tag=')
+      },
+    )
+  }
+
+  it.skipIf(skipOnWindows)('accepts a published tag with build metadata', async () => {
+    const { root, sha } = await makeTaggedRepository('v1.2.3+build.5')
+    const result = await runResolve({
       INPUT_TAG: 'v1.2.3+build.5',
-      RELEASE_TAG_NAME: '',
-      RELEASE_REPOSITORY: repository,
+      INPUT_CLI_SHA: sha,
+      RELEASE_REPOSITORY: root,
     })
 
     expect(result.status, result.output).toBe(0)
@@ -643,12 +766,11 @@ describe('published install workflow: executable tag resolution', () => {
   })
 
   it.skipIf(skipOnWindows)('refuses a dispatched tag that does not exist', async () => {
-    const repository = await makeTaggedRepository('v1.2.3')
+    const { root, sha } = await makeTaggedRepository('v1.2.3')
     const result = await runResolve({
-      GITHUB_EVENT_NAME: 'workflow_dispatch',
       INPUT_TAG: 'v1.2.4',
-      RELEASE_TAG_NAME: '',
-      RELEASE_REPOSITORY: repository,
+      INPUT_CLI_SHA: sha,
+      RELEASE_REPOSITORY: root,
     })
 
     expect(result.status, result.output).not.toBe(0)
@@ -657,13 +779,12 @@ describe('published install workflow: executable tag resolution', () => {
   })
 
   it.skipIf(skipOnWindows)('refuses a tag that is not a release tag', async () => {
-    const repository = await makeTaggedRepository('v1.2.3')
+    const { root, sha } = await makeTaggedRepository('v1.2.3')
     for (const tag of ['latest', 'main', 'v1.2.3;echo injected', 'v1.2.3 extra']) {
       const result = await runResolve({
-        GITHUB_EVENT_NAME: 'workflow_dispatch',
         INPUT_TAG: tag,
-        RELEASE_TAG_NAME: '',
-        RELEASE_REPOSITORY: repository,
+        INPUT_CLI_SHA: sha,
+        RELEASE_REPOSITORY: root,
       })
       expect(result.status, `${tag}: ${result.output}`).not.toBe(0)
       expect(result.githubOutput).not.toContain('tag=')
@@ -671,30 +792,15 @@ describe('published install workflow: executable tag resolution', () => {
   })
 
   it.skipIf(skipOnWindows)('refuses an empty dispatch tag', async () => {
-    const repository = await makeTaggedRepository('v1.2.3')
+    const { root, sha } = await makeTaggedRepository('v1.2.3')
     const result = await runResolve({
-      GITHUB_EVENT_NAME: 'workflow_dispatch',
       INPUT_TAG: '',
-      RELEASE_TAG_NAME: '',
-      RELEASE_REPOSITORY: repository,
+      INPUT_CLI_SHA: sha,
+      RELEASE_REPOSITORY: root,
     })
 
     expect(result.status, result.output).not.toBe(0)
     expect(result.output).toContain('must look like v1.2.3')
-  })
-
-  it.skipIf(skipOnWindows)('uses the published release tag on a release event', async () => {
-    const repository = await makeTaggedRepository('v1.2.3')
-    const result = await runResolve({
-      GITHUB_EVENT_NAME: 'release',
-      INPUT_TAG: '',
-      RELEASE_TAG_NAME: 'v1.2.3',
-      RELEASE_REPOSITORY: repository,
-    })
-
-    expect(result.status, result.output).toBe(0)
-    expect(result.githubOutput).toContain('tag=v1.2.3')
-    expect(result.githubOutput).toContain('version=1.2.3')
   })
 })
 
