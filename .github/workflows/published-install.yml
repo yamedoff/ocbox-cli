@@ -5,6 +5,12 @@ name: Published install
 # local pack can never stand in for the published assets. CI's `install` job
 # covers the local release; this workflow only runs after publication, or by
 # hand for a named tag.
+#
+# Each of the three OS jobs makes two public, unauthenticated GitHub REST
+# requests: the exact tag's release and the latest release. All six count
+# against the documented unauthenticated rate limit (60 requests per hour per
+# IP) like any other unauthenticated call; nothing in this workflow is exempt
+# from that accounting.
 on:
   release:
     types: [published]
@@ -35,6 +41,21 @@ jobs:
     env:
       CI: true
     steps:
+      - name: Set up Node.js
+        # The same pinned release the release workflow publishes with. There
+        # is no checkout step: this gate installs the published assets and
+        # never builds from the workspace.
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24.20.0
+          check-latest: false
+      - name: Print the Node.js and npm versions
+        shell: bash
+        # The release workflow publishes with this Node.js version, and the
+        # install scripts run npm; recording both shows what the gate proved.
+        run: |
+          node --version
+          npm --version
       - name: Resolve the published tag
         id: tag
         # GitHub's Windows runners include Git Bash, so one shell covers all three.
@@ -73,8 +94,9 @@ jobs:
         # Public, unauthenticated metadata for exactly this tag. The documented
         # unauthenticated limit is 60 requests per hour per IP
         # (docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api);
-        # this job makes one request, and a refusal fails the step rather than
-        # skipping the check. A release event does not count against it.
+        # each of the three OS jobs makes one exact-tag request here, and a
+        # refusal fails the step rather than skipping the check. These calls
+        # are counted by that limit like any other unauthenticated request.
         shell: bash
         env:
           TAG: ${{ steps.tag.outputs.tag }}
@@ -234,6 +256,162 @@ jobs:
             "$asset matches the published SHA256SUMS." | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
           }
 
+      - name: Record whether the tested tag is the latest release
+        id: latest
+        # The documented default install (no OCBOX_VERSION, no
+        # OCBOX_RELEASE_BASE) resolves whatever release the repository calls
+        # latest. Running that command proves the README path only when its
+        # resolution agrees with the tag under test, and a mismatched tag must
+        # never be swapped for another release: the pinned exact-tag install
+        # below is the mandatory proof and stays unchanged either way.
+        shell: bash
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          VERSION: ${{ steps.tag.outputs.version }}
+          # The latest alias of the same API root; src/release/source.ts owns
+          # this value and the test pins the two spellings together.
+          LATEST_RELEASE_API: https://api.github.com/repos/yamedoff/ocbox-cli/releases/latest
+        run: |
+          # A second unauthenticated read of public metadata, counted against
+          # the documented 60 requests per hour per IP like the exact-tag read:
+          # each of the three OS jobs makes it. The response is read from disk
+          # and never interpolated into this shell; only a cleaned tag name
+          # appears in a message. This check is optional proof, so a metadata
+          # read that fails skips it with a notice instead of failing the job:
+          # the mandatory exact-tag proof is the next steps, which run anyway.
+          directory="$RUNNER_TEMP/ocbox-latest-$TAG"
+          mkdir -p "$directory"
+          summary_file="$directory/summary"
+          : > "$summary_file"
+          if ! curl -fsSL -H 'accept: application/vnd.github+json' -H 'x-github-api-version: 2022-11-28' "$LATEST_RELEASE_API" -o "$directory/release.json"; then
+            echo "::notice::Skipping the optional default-install check: the latest release could not be read from $LATEST_RELEASE_API; only the exact-tag install is proved."
+            echo "match=false" >> "$GITHUB_OUTPUT"
+            echo "Skipped the optional default-install check: the latest release could not be read; only the exact-tag install was proved." > "$summary_file"
+            if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+              cat "$summary_file" >> "$GITHUB_STEP_SUMMARY"
+            fi
+            exit 0
+          fi
+          node -e '
+          const fs = require("node:fs")
+          const [metadataFile, summaryFile, tag, version] = process.argv.slice(1)
+          const clean = (value) => String(value).replace(/[^A-Za-z0-9._+-]/g, "?").slice(0, 160)
+          const skip = (line) => {
+            console.log("::notice::" + line)
+            fs.writeFileSync(summaryFile, line + "\n")
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, "match=false\n")
+            process.exit(0)
+          }
+          let release
+          try {
+            release = JSON.parse(fs.readFileSync(metadataFile, "utf8"))
+          } catch {
+            skip(
+              "Skipping the optional default-install check: the latest-release metadata is not JSON; " +
+                "only the exact-tag install is proved.",
+            )
+          }
+          if (release === null || typeof release !== "object" || Array.isArray(release)) {
+            skip(
+              "Skipping the optional default-install check: the latest-release metadata is not a release object; " +
+                "only the exact-tag install is proved.",
+            )
+          }
+          // The latest endpoint excludes drafts and prereleases and names one
+          // release; the default install resolves that release, so the
+          // documented path is proven only when it is the tag under test. A
+          // match must also agree on the version token, so a tag that is not
+          // exactly v<version> cannot pass as this one.
+          const latestTag = release.tag_name
+          const matches =
+            typeof latestTag === "string" &&
+            latestTag === tag &&
+            latestTag.replace(/^v/, "") === version
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, "match=" + matches + "\n")
+          if (matches) {
+            const line =
+              "The tested " + tag + " is the latest release; the default install runs below."
+            console.log(line)
+            fs.writeFileSync(summaryFile, line + "\n")
+          } else {
+            skip(
+              "Skipping the optional default-install check: " + tag +
+                " is not the latest release, which is " + clean(latestTag) +
+                "; only the exact-tag install is proved.",
+            )
+          }
+          ' "$directory/release.json" "$summary_file" "$TAG" "$VERSION"
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            cat "$summary_file" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Install with the documented default command (macOS and Linux)
+        if: runner.os != 'Windows' && steps.latest.outputs.match == 'true'
+        shell: bash
+        # README's primary install sets no variables at all: no OCBOX_VERSION
+        # and no OCBOX_RELEASE_BASE. The step above proved this tag is the
+        # latest release, so the command resolves the version under test, and
+        # the version check below refuses any other result.
+        run: |
+          set -euo pipefail
+          curl -fsSL https://raw.githubusercontent.com/yamedoff/ocbox-cli/main/install.sh | sh
+
+      - name: Install with the documented default command (Windows)
+        if: runner.os == 'Windows' && steps.latest.outputs.match == 'true'
+        shell: pwsh
+        # No OCBOX_VERSION or OCBOX_RELEASE_BASE, exactly as README documents.
+        run: |
+          irm https://raw.githubusercontent.com/yamedoff/ocbox-cli/main/install.ps1 | iex
+
+      - name: Verify the default install reports the exact version (macOS and Linux)
+        if: runner.os != 'Windows' && steps.latest.outputs.match == 'true'
+        shell: bash
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          # The guarded result check for the default install: it must report
+          # exactly the version the latest metadata names, not a nearby one.
+          line=$("$HOME/.ocbox/bin/ocbox" --version)
+          reported=${line%% *}
+          reported=${reported##*/}
+          reported=${reported#v}
+          if [ "$reported" != "$VERSION" ]; then
+            echo "::error::The default install reported $reported, expected $VERSION from $TAG."
+            exit 1
+          fi
+          summary="The default install (no OCBOX_VERSION) installed exactly $reported from $TAG, the latest release."
+          echo "$summary"
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            echo "$summary" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Verify the default install reports the exact version (Windows)
+        if: runner.os == 'Windows' && steps.latest.outputs.match == 'true'
+        shell: pwsh
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $command = Join-Path $env:LOCALAPPDATA 'ocbox\ocbox.cmd'
+          if (-not (Test-Path -LiteralPath $command -PathType Leaf)) {
+            throw "The default install placed no command at $command."
+          }
+          $line = (& $command --version) -join ' '
+          if ($LASTEXITCODE -ne 0) {
+            throw 'The default install could not report its version.'
+          }
+          $reported = (((($line.Trim() -split '\s+')[0]) -split '/')[-1]) -replace '^v', ''
+          if ($reported -ne $env:VERSION) {
+            throw "The default install reported $reported, expected $env:VERSION from $env:TAG."
+          }
+          $summary = "The default install (no OCBOX_VERSION) installed exactly $reported from $env:TAG, the latest release."
+          Write-Output $summary
+          if (-not [string]::IsNullOrWhiteSpace($env:GITHUB_STEP_SUMMARY)) {
+            $summary | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+          }
+
       - name: Install with the documented one-line script (macOS and Linux)
         if: runner.os != 'Windows'
         shell: bash
@@ -243,6 +421,7 @@ jobs:
           OCBOX_VERSION: ${{ steps.tag.outputs.tag }}
           OCBOX_RELEASE_BASE: https://github.com/yamedoff/ocbox-cli/releases/download/${{ steps.tag.outputs.tag }}
         run: |
+          set -euo pipefail
           curl -fsSL https://raw.githubusercontent.com/yamedoff/ocbox-cli/main/install.sh | sh
 
       - name: Install with the documented one-line script (Windows)
@@ -304,9 +483,10 @@ jobs:
             echo "::error::opencloudbox --version reported $alias_reported, expected $VERSION from $TAG."
             exit 1
           fi
-          echo "ocbox --version reports $reported; opencloudbox --version reports $alias_reported, installed from $TAG."
+          summary="ocbox --version reports $reported; opencloudbox --version reports $alias_reported, installed from $TAG at version $VERSION."
+          echo "$summary"
           if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-            echo "ocbox --version reports $reported; opencloudbox --version reports $alias_reported, installed from $TAG." >> "$GITHUB_STEP_SUMMARY"
+            echo "$summary" >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Verify the installed CLI is the published tag (Windows)
@@ -343,7 +523,8 @@ jobs:
           if ($aliasReported -ne $env:VERSION) {
             throw "opencloudbox --version reported $aliasReported, expected $env:VERSION from $env:TAG."
           }
-          Write-Output "ocbox --version reports $reported; opencloudbox --version reports $aliasReported, installed from $env:TAG."
+          $summary = "ocbox --version reports $reported; opencloudbox --version reports $aliasReported, installed from $env:TAG at version $env:VERSION."
+          Write-Output $summary
           if (-not [string]::IsNullOrWhiteSpace($env:GITHUB_STEP_SUMMARY)) {
-            "ocbox --version reports $reported; opencloudbox --version reports $aliasReported, installed from $env:TAG." | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+            $summary | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
           }

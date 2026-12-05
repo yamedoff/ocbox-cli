@@ -1,6 +1,7 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -11,6 +12,7 @@ import {
   INSTALL_POWERSHELL_URL,
   INSTALL_SCRIPT_URL,
   LATEST_FILE_NAME,
+  LATEST_RELEASE_API_URL,
   RELEASE_DOWNLOAD_URL_PREFIX,
   RELEASES_API_URL,
   REPOSITORY_URL,
@@ -19,6 +21,9 @@ import {
 
 const repoRoot = fileURLToPath(new URL('../..', import.meta.url))
 const workflowPath = join(repoRoot, '.github', 'workflows', 'published-install.yml')
+
+/** The setup-node pin release.yml publishes with; the gate must match it. */
+const SETUP_NODE_ACTION = 'actions/setup-node@820762786026740c76f36085b0efc47a31fe5020'
 
 /**
  * The published-install gate exists to prove the release as users get it. These
@@ -37,6 +42,7 @@ const workflowPath = join(repoRoot, '.github', 'workflows', 'published-install.y
 let workflow = ''
 
 const directories: string[] = []
+/** The bash-executed fixtures; they skip on a Windows host without bash. */
 const skipOnWindows = process.platform === 'win32'
 
 beforeEach(async () => {
@@ -121,6 +127,102 @@ function commandOutput(result: {
   readonly stderr: string | Buffer | null
 }): string {
   return `${result.stdout ?? ''}${result.stderr ?? ''}`
+}
+
+/**
+ * The workflow's own `run:` body copied into a script file and executed by
+ * the given PowerShell. On Windows a `run:` block runs in a script of its
+ * own, so writing it to a file reproduces that: `$LASTEXITCODE` starts unset
+ * and a native command's exit status is the one it just set.
+ *
+ * `Invoke-WebRequest` cannot serve the file:// fixtures the other OS tests
+ * use: its documentation says it "sends HTTP and HTTPS requests", so a
+ * file:// URL is outside the contract the step relies on. The Windows tests
+ * therefore serve the same fixture bytes from a loopback HTTP server bound to
+ * 127.0.0.1 on an ephemeral port, and pass its origin as the step's
+ * RELEASE_DOWNLOAD_BASE. No external host is contacted.
+ */
+async function runPowerShellStep(
+  name: string,
+  environment: Record<string, string>,
+): Promise<{ status: number | null; output: string }> {
+  const directory = await makeTempDir('ocbox-published-pwsh-')
+  const scriptFile = join(directory, 'step.ps1')
+  await writeFile(scriptFile, runBlock(workflow, name))
+  const result = spawnSync(POWERSHELL, ['-NoProfile', '-NonInteractive', '-File', scriptFile], {
+    env: { ...process.env, ...environment },
+    encoding: 'utf8',
+    timeout: 60_000,
+  })
+  return { status: result.status, output: commandOutput(result) }
+}
+
+// `shell: pwsh` runs PowerShell 7, which every Windows hosted runner ships.
+const POWERSHELL = 'pwsh'
+const hasPowerShell =
+  spawnSync(POWERSHELL, ['-NoProfile', '-NonInteractive', '-Command', 'exit 0'], {
+    stdio: 'ignore',
+    timeout: 30_000,
+  }).status === 0
+/** Windows-only executable tests; they skip elsewhere (pwsh is not shipped). */
+const skipUnlessWindows = process.platform !== 'win32'
+
+/** A loopback HTTP fixture server that serves `<root>/<path>` from disk. */
+interface LoopbackReleaseServer {
+  origin: string
+  close: () => Promise<void>
+}
+
+async function makeLoopbackReleaseServer(root: string): Promise<LoopbackReleaseServer> {
+  const server = createServer((request, response) => {
+    // The release paths this fixture serves are `<tag>/<asset>` and
+    // `<tag>/SHA256SUMS`; a backslash or `..` segment is refused so a request
+    // cannot escape the fixture root.
+    const name = decodeURIComponent(new URL(request.url ?? '/', 'http://fixture').pathname).replace(
+      /^\//,
+      '',
+    )
+    const segments = name.split('/')
+    if (
+      name === '' ||
+      name.includes('\\') ||
+      name.includes('..') ||
+      segments.some((segment) => segment === '' || segment.startsWith('.'))
+    ) {
+      response.statusCode = 404
+      response.end()
+      return
+    }
+    readFile(join(root, ...segments)).then(
+      (body) => {
+        response.statusCode = 200
+        response.end(body)
+      },
+      () => {
+        response.statusCode = 404
+        response.end()
+      },
+    )
+  })
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', () => {
+      server.off('error', reject)
+      resolve()
+    })
+  })
+  const address = server.address()
+  if (address === null || typeof address === 'string') {
+    server.close()
+    throw new Error('the fixture server did not bind a TCP port')
+  }
+  return {
+    origin: `http://127.0.0.1:${address.port}`,
+    close: () =>
+      new Promise<void>((resolve, reject) => {
+        server.close((error) => (error ? reject(error) : resolve()))
+      }),
+  }
 }
 
 /** A local repository with one commit and an optional tag, reachable by `git ls-remote`. */
@@ -242,6 +344,44 @@ async function makeInstalledCli(options: {
 describe('published install workflow: public release instead of the local pack', () => {
   const job = () => jobBlock(workflow, 'install')
 
+  it('pins Node 24.20.0 with the release workflow’s setup-node action before any step runs', async () => {
+    const setup = stepText(workflow, 'Set up Node.js')
+    expect(setup).toContain(`uses: ${SETUP_NODE_ACTION} # v7.0.0`)
+    expect(SETUP_NODE_ACTION).toMatch(/^actions\/setup-node@[0-9a-f]{40}$/)
+    // release.yml is the other half of "match existing release pin": if it
+    // moves to another SHA, this test fails until the gate follows.
+    const releaseWorkflow = await readFile(
+      join(repoRoot, '.github', 'workflows', 'release.yml'),
+      'utf8',
+    )
+    expect(releaseWorkflow).toContain(`uses: ${SETUP_NODE_ACTION} # v7.0.0`)
+    expect(setup).toMatch(/node-version:\s*24\.20\.0/)
+    expect(setup).toContain('check-latest: false')
+    // The same pin release.yml publishes with, so the gate runs the published
+    // release on the toolchain that built it.
+    expect(workflow.indexOf('Set up Node.js')).toBeLessThan(
+      workflow.indexOf('Resolve the published tag'),
+    )
+
+    const versions = runBlock(workflow, 'Print the Node.js and npm versions')
+    expect(versions).toContain('node --version')
+    expect(versions).toContain('npm --version')
+    // Every OS job runs it: no `if:` narrows the version print to one OS.
+    expect(stepText(workflow, 'Print the Node.js and npm versions')).not.toContain('if:')
+  })
+
+  it('has every declared action, pinned to a 40-hex SHA, and runs at least one', () => {
+    const uses = [...workflow.matchAll(/^\s*(?:-\s+)?uses:\s*(\S+)/gm)].map((match) =>
+      String(match[1]),
+    )
+    // A workflow with no `uses:` at all would make a pinning loop vacuous.
+    expect(uses.length).toBeGreaterThan(0)
+    expect(uses).toContain(SETUP_NODE_ACTION)
+    for (const action of uses) {
+      expect(action, `${action} must be pinned to a 40-hex commit SHA`).toMatch(/@[0-9a-f]{40}$/)
+    }
+  })
+
   it('installs on fresh Linux, macOS and Windows hosted runners', () => {
     expect(job()).toMatch(/runs-on:\s*\$\{\{\s*matrix\.os\s*\}\}/)
     for (const os of ['ubuntu-latest', 'macos-latest', 'windows-latest']) {
@@ -289,6 +429,7 @@ describe('published install workflow: public release instead of the local pack',
     const uses = [...workflow.matchAll(/^\s*(?:-\s+)?uses:\s*(\S+)/gm)].map((match) =>
       String(match[1]),
     )
+    expect(uses.length).toBeGreaterThan(0)
     for (const action of uses) {
       expect(action, `${action} must be pinned to a 40-hex commit SHA`).toMatch(/@[0-9a-f]{40}$/)
     }
@@ -315,11 +456,17 @@ describe('published install workflow: triggers and exact tag', () => {
     expect(resolve).toMatch(/INPUT_TAG:\s*\$\{\{\s*inputs\.tag\s*\}\}/)
     expect(resolve).toContain('GITHUB_EVENT_NAME')
 
-    // Nothing may resolve "latest" as the release under test: that would test
-    // a newer release than the one this run is about. (`/LATEST` is the asset
-    // file the install scripts read, addressed by the exact tag below.)
-    expect(workflow).not.toMatch(/releases\/(latest)(?![A-Za-z])/i)
-    expect(workflow).not.toContain('/releases/latest')
+    // The only latest read is the optional default-install comparison, which
+    // reads public metadata and can only switch that optional check on or off.
+    const latestReads = [...workflow.matchAll(/releases\/latest(?![A-Za-z])/gi)].map(
+      (match) => workflow.slice(0, match.index).split('\n').at(-1) ?? '',
+    )
+    expect(latestReads).toHaveLength(1)
+    expect(latestReads[0]).toContain('LATEST_RELEASE_API:')
+    // Nothing may install from the latest alias: every install URL is either
+    // the repository script or the exact tag's download path.
+    expect(workflow).not.toMatch(/releases\/latest\/download/)
+    expect(workflow).not.toContain('/releases/latest/download')
   })
 
   it('reads only the exact-tag metadata endpoint, never the latest alias', () => {
@@ -608,6 +755,300 @@ describe('published install workflow: executable checksum verification', () => {
   })
 })
 
+// The tests that follow run the workflow's own pwsh `run:` bodies. They skip
+// off Windows: GitHub's Windows runner is the only environment these check,
+// and PowerShell's `-File` semantics (a fresh $LASTEXITCODE, native command
+// status after a call) are what the workflow relies on there.
+describe('published install workflow: executable Windows checksum check (pwsh)', () => {
+  const stepName = 'Download and verify the release tarball (Windows)'
+
+  /**
+   * Serves the same fixture bytes the bash test downloads over loopback HTTP,
+   * under `<fixture tag>/`, and runs the step asking for `<request tag>/`. A
+   * request tag with no fixture directory gets a 404, which
+   * `Invoke-WebRequest` turns into a terminating error.
+   */
+  async function runChecksum(options: {
+    checksum?: 'match' | 'mismatch' | 'missing'
+    fixtureTag?: string
+    requestTag?: string
+  }): Promise<{ status: number | null; output: string }> {
+    const fixtureTag = options.fixtureTag ?? 'v1.2.3'
+    const requestTag = options.requestTag ?? fixtureTag
+    const checksum = options.checksum ?? 'match'
+    const root = await makeTempDir('ocbox-published-win-')
+    const releaseDirectory = join(root, fixtureTag)
+    await mkdir(releaseDirectory, { recursive: true })
+    const version = fixtureTag.replace(/^v/, '')
+    const asset = releaseTarballName(version)
+    const bytes = Buffer.from(`fixture tarball for ${fixtureTag}\n`)
+    await writeFile(join(releaseDirectory, asset), bytes)
+    const digest = createHash('sha256').update(bytes).digest('hex')
+
+    if (checksum === 'match') {
+      await writeFile(join(releaseDirectory, CHECKSUM_FILE_NAME), `${digest}  ${asset}\r\n`)
+    } else if (checksum === 'mismatch') {
+      await writeFile(join(releaseDirectory, CHECKSUM_FILE_NAME), `${'0'.repeat(64)}  ${asset}\r\n`)
+    } else {
+      await writeFile(join(releaseDirectory, CHECKSUM_FILE_NAME), `${digest}  ocbox-9.9.9.tgz\r\n`)
+    }
+
+    // The step requests `<base>/<request tag>/<asset>`, so the server root is
+    // the fixture's parent directory.
+    const server = await makeLoopbackReleaseServer(root)
+    const runnerTemp = await makeTempDir('ocbox-published-win-runner-')
+    try {
+      return await runPowerShellStep(stepName, {
+        RUNNER_TEMP: runnerTemp,
+        RELEASE_DOWNLOAD_BASE: server.origin,
+        TAG: requestTag,
+        VERSION: requestTag.replace(/^v/, ''),
+      })
+    } finally {
+      await server.close()
+    }
+  }
+
+  it.skipIf(skipUnlessWindows || !hasPowerShell)(
+    'accepts a tarball that matches the published SHA256SUMS',
+    async () => {
+      const result = await runChecksum({})
+
+      expect(result.status, result.output).toBe(0)
+      expect(result.output).toContain('matches the published SHA256SUMS')
+    },
+  )
+
+  it.skipIf(skipUnlessWindows || !hasPowerShell)(
+    'refuses a tarball whose checksum differs',
+    async () => {
+      const result = await runChecksum({ checksum: 'mismatch' })
+
+      expect(result.status, result.output).not.toBe(0)
+      expect(result.output).toContain('Checksum mismatch for')
+    },
+  )
+
+  it.skipIf(skipUnlessWindows || !hasPowerShell)(
+    'refuses a SHA256SUMS that does not list the tarball',
+    async () => {
+      const result = await runChecksum({ checksum: 'missing' })
+
+      expect(result.status, result.output).not.toBe(0)
+      expect(result.output).toContain('SHA256SUMS does not list')
+    },
+  )
+
+  it.skipIf(skipUnlessWindows || !hasPowerShell)(
+    'fails when the tag has no published assets',
+    async () => {
+      const result = await runChecksum({ requestTag: 'v1.2.4' })
+
+      expect(result.status, result.output).not.toBe(0)
+    },
+  )
+})
+
+/**
+ * A native Windows command shim. A batch file invoked from PowerShell runs
+ * through cmd.exe, so `exit /b N` becomes $LASTEXITCODE, exactly what the
+ * workflow's Windows steps read. Nothing is written to stderr, which Windows
+ * PowerShell's Stop preference would otherwise make fatal.
+ */
+function windowsShim(options: {
+  version: string
+  helpExitsZero?: boolean
+  helpHasUsage?: boolean
+}): string {
+  const helpLines = options.helpHasUsage === false ? [] : ['echo USAGE']
+  return [
+    '@echo off',
+    'if "%~1"=="--version" (',
+    `  echo opencloudbox/${options.version} win32-x64 node-v24.20.0`,
+    '  exit /b 0',
+    ')',
+    'if "%~1"=="--help" (',
+    ...helpLines.map((line) => `  ${line}`),
+    `  exit /b ${options.helpExitsZero === false ? 1 : 0}`,
+    ')',
+    'exit /b 1',
+    '',
+  ].join('\r\n')
+}
+
+/** An installed `ocbox.cmd` and its `opencloudbox.cmd` alias on a private directory. */
+async function makeInstalledWindowsCli(options: {
+  version: string
+  aliasVersion?: string
+  aliasPresent?: boolean
+  helpExitsZero?: boolean
+  helpHasUsage?: boolean
+}): Promise<{ binDirectory: string }> {
+  const binDirectory = await makeTempDir('ocbox-published-win-bin-')
+  const shim = (version: string) => windowsShim({ ...options, version })
+  await writeFile(join(binDirectory, 'ocbox.cmd'), shim(options.version))
+  if (options.aliasPresent !== false) {
+    await writeFile(
+      join(binDirectory, 'opencloudbox.cmd'),
+      shim(options.aliasVersion ?? options.version),
+    )
+  }
+  return { binDirectory }
+}
+
+describe('published install workflow: executable Windows installed-version check (pwsh)', () => {
+  const stepName = 'Verify the installed CLI is the published tag (Windows)'
+
+  async function runVerify(
+    binDirectory: string,
+    environment: Record<string, string> = {},
+  ): Promise<{ status: number | null; output: string }> {
+    return runPowerShellStep(stepName, {
+      // biome-ignore lint/complexity/useLiteralKeys: Environment is an index signature
+      PATH: `${binDirectory};${process.env['PATH'] ?? ''}`,
+      TAG: 'v1.2.3',
+      VERSION: '1.2.3',
+      ...environment,
+    })
+  }
+
+  it.skipIf(skipUnlessWindows || !hasPowerShell)(
+    'accepts a CLI and alias reporting the selected tag',
+    async () => {
+      const { binDirectory } = await makeInstalledWindowsCli({ version: '1.2.3' })
+      const result = await runVerify(binDirectory)
+
+      expect(result.status, result.output).toBe(0)
+      expect(result.output).toContain('installed from v1.2.3')
+      expect(result.output).toContain('opencloudbox --version reports 1.2.3')
+    },
+  )
+
+  it.skipIf(skipUnlessWindows || !hasPowerShell)(
+    'refuses a released tarball without the opencloudbox alias',
+    async () => {
+      const { binDirectory } = await makeInstalledWindowsCli({
+        version: '1.2.3',
+        aliasPresent: false,
+      })
+      const result = await runVerify(binDirectory)
+
+      expect(result.status, result.output).not.toBe(0)
+      expect(result.output).toContain('opencloudbox')
+    },
+  )
+
+  it.skipIf(skipUnlessWindows || !hasPowerShell)(
+    'refuses an opencloudbox alias reporting another version',
+    async () => {
+      const { binDirectory } = await makeInstalledWindowsCli({
+        version: '1.2.3',
+        aliasVersion: '9.9.9',
+      })
+      const result = await runVerify(binDirectory)
+
+      expect(result.status, result.output).not.toBe(0)
+      expect(result.output).toContain('opencloudbox --version reported 9.9.9')
+      expect(result.output).toContain('expected 1.2.3 from v1.2.3')
+    },
+  )
+
+  it.skipIf(skipUnlessWindows || !hasPowerShell)(
+    'refuses a CLI reporting another version',
+    async () => {
+      const { binDirectory } = await makeInstalledWindowsCli({ version: '9.9.9' })
+      const result = await runVerify(binDirectory)
+
+      expect(result.status, result.output).not.toBe(0)
+      expect(result.output).toContain('ocbox --version reported 9.9.9')
+      expect(result.output).toContain('expected 1.2.3 from v1.2.3')
+    },
+  )
+
+  it.skipIf(skipUnlessWindows || !hasPowerShell)('refuses a CLI whose --help fails', async () => {
+    const { binDirectory } = await makeInstalledWindowsCli({
+      version: '1.2.3',
+      helpExitsZero: false,
+    })
+    const result = await runVerify(binDirectory)
+
+    expect(result.status, result.output).not.toBe(0)
+    expect(result.output).toContain('ocbox --help failed')
+  })
+
+  it.skipIf(skipUnlessWindows || !hasPowerShell)(
+    'refuses a CLI whose --help prints no USAGE',
+    async () => {
+      const { binDirectory } = await makeInstalledWindowsCli({
+        version: '1.2.3',
+        helpHasUsage: false,
+      })
+      const result = await runVerify(binDirectory)
+
+      expect(result.status, result.output).not.toBe(0)
+      expect(result.output).toContain('printed no USAGE')
+    },
+  )
+
+  it.skipIf(skipUnlessWindows || !hasPowerShell)('fails when no ocbox was installed', async () => {
+    const emptyBin = await makeTempDir('ocbox-published-win-empty-')
+    const result = await runVerify(emptyBin)
+
+    expect(result.status, result.output).not.toBe(0)
+  })
+})
+
+describe('published install workflow: executable Windows default-install check (pwsh)', () => {
+  const stepName = 'Verify the default install reports the exact version (Windows)'
+
+  async function runDefaultVerify(
+    localAppData: string,
+  ): Promise<{ status: number | null; output: string }> {
+    return runPowerShellStep(stepName, {
+      LOCALAPPDATA: localAppData,
+      TAG: 'v1.2.3',
+      VERSION: '1.2.3',
+    })
+  }
+
+  async function makeDefaultInstall(version: string): Promise<string> {
+    const localAppData = await makeTempDir('ocbox-published-win-localappdata-')
+    await mkdir(join(localAppData, 'ocbox'), { recursive: true })
+    await writeFile(join(localAppData, 'ocbox', 'ocbox.cmd'), windowsShim({ version }))
+    return localAppData
+  }
+
+  it.skipIf(skipUnlessWindows || !hasPowerShell)(
+    'accepts the exact version the latest metadata names',
+    async () => {
+      const result = await runDefaultVerify(await makeDefaultInstall('1.2.3'))
+
+      expect(result.status, result.output).toBe(0)
+      expect(result.output).toContain('installed exactly 1.2.3 from v1.2.3')
+    },
+  )
+
+  it.skipIf(skipUnlessWindows || !hasPowerShell)(
+    'refuses a default install reporting another version',
+    async () => {
+      const result = await runDefaultVerify(await makeDefaultInstall('2.0.0'))
+
+      expect(result.status, result.output).not.toBe(0)
+      expect(result.output).toContain('reported 2.0.0, expected 1.2.3')
+    },
+  )
+
+  it.skipIf(skipUnlessWindows || !hasPowerShell)(
+    'fails when the default install placed no command',
+    async () => {
+      const localAppData = await makeTempDir('ocbox-published-win-localappdata-empty-')
+      const result = await runDefaultVerify(localAppData)
+
+      expect(result.status, result.output).not.toBe(0)
+    },
+  )
+})
+
 describe('published install workflow: executable installed-version check', () => {
   const script = () =>
     runBlock(workflow, 'Verify the installed CLI is the published tag (macOS and Linux)')
@@ -692,6 +1133,151 @@ describe('published install workflow: executable installed-version check', () =>
 
     expect(result.status, result.output).not.toBe(0)
     expect(result.output).toContain('ocbox: command not found')
+  })
+})
+
+describe('published install workflow: the default install only runs for the latest release', () => {
+  const stepName = 'Record whether the tested tag is the latest release'
+
+  it('runs the documented command with no OCBOX_VERSION or OCBOX_RELEASE_BASE', () => {
+    for (const step of [
+      'Install with the documented default command (macOS and Linux)',
+      'Install with the documented default command (Windows)',
+    ]) {
+      const text = stepText(workflow, step)
+      // The whole point of this step is the default path: any variable that
+      // pins the release would make it a second copy of the exact-tag install.
+      expect(text, step).not.toContain('OCBOX_VERSION:')
+      expect(text, step).not.toContain('OCBOX_RELEASE_BASE:')
+      expect(text).toContain(`steps.latest.outputs.match == 'true'`)
+    }
+    expect(workflow).toContain(`curl -fsSL ${INSTALL_SCRIPT_URL} | sh`)
+    expect(workflow).toContain(`irm ${INSTALL_POWERSHELL_URL} | iex`)
+    // Exactly one variable block per pin, both in the exact-tag steps.
+    expect([...workflow.matchAll(/OCBOX_RELEASE_BASE:/g)]).toHaveLength(2)
+  })
+
+  it('keeps the exact-tag install mandatory and unchanged', () => {
+    // Skipping the optional default check must never skip the pinned proof:
+    // no condition on the exact-tag steps beyond the OS, and no `match` there.
+    for (const step of [
+      'Install with the documented one-line script (macOS and Linux)',
+      'Install with the documented one-line script (Windows)',
+      'Verify the installed CLI is the published tag (macOS and Linux)',
+      'Verify the installed CLI is the published tag (Windows)',
+    ]) {
+      const text = stepText(workflow, step)
+      expect(text, step).not.toContain('steps.latest')
+      expect(text).toMatch(/if: runner\.os (?:==|!=) 'Windows'/)
+    }
+    // `set -euo pipefail` guards the Unix pipeline; without it a curl failure
+    // before the pipe would be masked by sh's last-command status.
+    expect(
+      runBlock(workflow, 'Install with the documented one-line script (macOS and Linux)'),
+    ).toMatch(/^set -euo pipefail\n/)
+  })
+
+  it('reads only public latest metadata and names the version it matched', () => {
+    const text = stepText(workflow, stepName)
+    expect(text).toContain(`LATEST_RELEASE_API: ${LATEST_RELEASE_API_URL}`)
+    expect(text).toContain('"$LATEST_RELEASE_API"')
+    expect(text).toContain('"match=" + matches')
+    expect(text).toContain('tag_name')
+    expect(text).toContain('$VERSION')
+    // Public data only: no secret, no header value echoed, no JSON printed.
+    expect(text).not.toMatch(/secrets\./)
+    expect(text).not.toContain('Authorization')
+    expect(text).not.toContain('GH_TOKEN')
+    // A mismatch is a notice, never a silent pass.
+    expect(text).toContain('::notice::Skipping the optional default-install check')
+  })
+
+  it('checks the default install before the pinned install replaces it', () => {
+    const recordIndex = workflow.indexOf(`- name: ${stepName}`)
+    const pinnedInstallIndex = workflow.indexOf(
+      '- name: Install with the documented one-line script (macOS and Linux)',
+    )
+    for (const step of [
+      'Install with the documented default command (macOS and Linux)',
+      'Install with the documented default command (Windows)',
+      'Verify the default install reports the exact version (macOS and Linux)',
+      'Verify the default install reports the exact version (Windows)',
+    ]) {
+      const index = workflow.indexOf(`- name: ${step}`)
+      expect(index, step).toBeGreaterThan(recordIndex)
+      // The pinned install overwrites the same bin directory, so a check
+      // after it would re-check the pinned copy and prove nothing.
+      expect(index, step).toBeLessThan(pinnedInstallIndex)
+    }
+    // The match output gates every default-install step.
+    const gates = [...workflow.matchAll(/steps\.latest\.outputs\.match == 'true'/g)]
+    expect(gates.length).toBeGreaterThanOrEqual(4)
+  })
+
+  it.skipIf(skipOnWindows)('matches only the exact tag and version under test', async () => {
+    async function runLatest(
+      latest: { tag: string; raw?: string },
+      testedTag = 'v1.2.3',
+    ): Promise<{ status: number | null; output: string; githubOutput: string }> {
+      const directory = await makeTempDir('ocbox-published-latest-')
+      // The latest metadata is a file URL; the step reads it with curl, which
+      // reads a local file for file://, so no network is involved.
+      const apiFile = join(directory, 'latest-release.json')
+      await writeFile(
+        apiFile,
+        latest.raw ??
+          JSON.stringify({ tag_name: latest.tag, draft: false, prerelease: false, assets: [] }),
+      )
+
+      const githubOutput = join(directory, 'github-output')
+      await writeFile(githubOutput, '')
+      const summary = join(directory, 'step-summary')
+      await writeFile(summary, '')
+      const result = spawnSync('bash', ['-e', '-c', runBlock(workflow, stepName)], {
+        env: {
+          ...process.env,
+          RUNNER_TEMP: await makeTempDir('ocbox-published-latest-runner-'),
+          GITHUB_OUTPUT: githubOutput,
+          GITHUB_STEP_SUMMARY: summary,
+          LATEST_RELEASE_API: `file://${apiFile}`,
+          TAG: testedTag,
+          VERSION: testedTag.replace(/^v/, ''),
+        },
+        encoding: 'utf8',
+      })
+      return {
+        status: result.status,
+        output: commandOutput(result),
+        githubOutput: await readFile(githubOutput, 'utf8'),
+      }
+    }
+
+    // The tested tag is the latest release: the optional check is enabled.
+    const match = await runLatest({ tag: 'v1.2.3' })
+    expect(match.status, match.output).toBe(0)
+    expect(match.githubOutput).toContain('match=true')
+    expect(match.output).toContain('is the latest release')
+
+    // Any other latest tag is a skip with a notice, never a pass or a swap.
+    for (const tag of ['v1.2.4', 'v1.2.3-rc.1', 'v2.0.0', 'latest']) {
+      const result = await runLatest({ tag })
+      expect(result.status, `${tag}: ${result.output}`).toBe(0)
+      expect(result.githubOutput).toContain('match=false')
+      expect(result.output).toContain('::notice::Skipping the optional default-install check')
+      expect(result.output).toContain('only the exact-tag install is proved')
+    }
+
+    // A tag that does not strip to the tested version cannot pass as it.
+    const prefixed = await runLatest({ tag: 'v1.2.3' }, 'v1.2.3+build.5')
+    expect(prefixed.githubOutput).toContain('match=false')
+
+    // Unreadable metadata skips the optional check; it never fails the gate.
+    for (const raw of ['not json', '[]', 'null', '']) {
+      const result = await runLatest({ tag: 'v1.2.3', raw })
+      expect(result.status, `${raw}: ${result.output}`).toBe(0)
+      expect(result.githubOutput).toContain('match=false')
+      expect(result.output).toContain('::notice::Skipping the optional default-install check')
+    }
   })
 })
 
