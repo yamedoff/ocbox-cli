@@ -74,6 +74,19 @@ describe('CI OS matrix', () => {
     expect(install).not.toMatch(/secrets\./)
   })
 
+  it('runs the packed installed-CLI journey self-test in the validate job', () => {
+    // This real pack/install/CLI execution uses local HTTP/browser fixtures,
+    // not live staging. Keep it in the OS matrix rather than reporting a local
+    // Linux-only invocation as installed-CLI coverage on macOS and Windows.
+    expect(packageJson.scripts['accept:installed']).toBe(
+      'node scripts/accept-installed.mjs --self-test',
+    )
+    expect(validate).toContain('pnpm run accept:installed')
+    expect(validate.indexOf('pnpm run cli:smoke')).toBeLessThan(
+      validate.indexOf('pnpm run accept:installed'),
+    )
+  })
+
   it('pins every action by commit SHA and grants contents: read', () => {
     expect(workflow).toMatch(/^permissions:\s*\n\s+contents:\s*read\s*$/m)
     const uses = [...workflow.matchAll(/^\s*(?:-\s+)?uses:\s*(\S+)/gm)].map((match) =>

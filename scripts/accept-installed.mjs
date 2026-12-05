@@ -16,7 +16,7 @@ import nodeAssert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -872,7 +872,6 @@ function idsOf(view, records, projectId) {
 export async function main(argv, { loginFault } = {}) {
   const options = parseArgs(argv)
   const npm = packageManager('npm')
-  const pnpm = packageManager('pnpm')
   const root = await mkdtemp(join(tmpdir(), 'ocbox-accept-installed-'))
   const env = privateEnvironment(root)
   const project = join(root, `journey-${randomUUID()}`)
@@ -949,15 +948,37 @@ export async function main(argv, { loginFault } = {}) {
     emit(evidence)
   }
   const commandTrace = (stepName, substep, result) => {
-    if (options.verbose)
-      process.stderr.write(
-        `${JSON.stringify({
-          step: stepName,
-          substep,
-          exitCode: result.code,
-          durationMs: result.durationMs,
-        })}\n`,
-      )
+    if (!options.verbose) return
+    process.stderr.write(
+      `${JSON.stringify({
+        step: stepName,
+        substep,
+        exitCode: result.code,
+        durationMs: result.durationMs,
+      })}\n`,
+    )
+    if (result.code === 0) return
+    // Package-manager failures may be written to stdout. Keep stdout
+    // diagnostics to those tools; remote/CLI stdout is not diagnostic evidence.
+    const streams = ['build', 'pack', 'install'].includes(substep)
+      ? [result.stdout, result.stderr]
+      : [result.stderr]
+    const lines = streams
+      .flatMap((stream) => stream.split(/\r?\n/))
+      .map((line) => line.trim())
+      .filter((line) => line !== '')
+    const issues = lines.filter((line) =>
+      /ERR|Error|error:|Failed|failed|Cannot|ENOENT|EISDIR|EACCES/.test(line),
+    )
+    const diagnostic = [...new Set([...issues, ...lines.slice(-4)])].slice(0, 16).join('\n')
+    if (diagnostic === '') return
+    process.stderr.write(
+      `${JSON.stringify({
+        step: stepName,
+        substep: `${substep}_diagnostic`,
+        diagnostic: redact(diagnostic).slice(0, 1500),
+      })}\n`,
+    )
   }
   const command = async (substep, executable, args, extra) => {
     const result = await run(executable, args, extra)
@@ -1025,9 +1046,13 @@ export async function main(argv, { loginFault } = {}) {
       env.NODE_OPTIONS = `--import=${pathToFileURL(preload).href}`
     }
     await required('pack-install', async (evidence) => {
-      const build = await command('build', pnpm, ['run', 'build'], {
+      // `pnpm exec tsup` inside the build can trigger another install, including
+      // a removal that aborts without a TTY. This harness uses dependencies the
+      // caller already installed from the lockfile: retain the status warning,
+      // but do not let the isolated home replace those dependencies.
+      const build = await command('build', process.execPath, ['scripts/build.mjs'], {
         cwd: repo,
-        env,
+        env: { ...env, PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN: 'warn' },
         timeout: limits.build,
       })
       evidence.buildExitCode = build.code
@@ -1187,7 +1212,10 @@ export async function main(argv, { loginFault } = {}) {
         await delay(50)
       }
       assert(record?.lastExecutionId, 'execution_ready')
-      identity.executionId = safeId(record.lastExecutionId)
+      // `exec` persists the CLI execution ID alongside the hosted one. `cancel`
+      // accepts/reports that CLI ID and maps it back to the hosted ID remotely.
+      assert(record.lastLocalExecutionId, 'execution_mapping')
+      identity.executionId = safeId(record.lastLocalExecutionId)
       evidence.ids = { ...identity }
       evidence.background = true
     })
@@ -1944,6 +1972,7 @@ export async function mockHosted({
                   exitCode: 0,
                   stdout: record.stdout,
                   stderr: '',
+                  encoding: { stdout: 'utf-8', stderr: 'utf-8' },
                   truncated: false,
                   outputBytes: 0,
                   outputLimitBytes: 1024,
