@@ -57,6 +57,9 @@ export class PlatformBrowserOpener implements BrowserOpenerPort {
         if (timer !== undefined) clearTimeout(timer)
         resolve(value)
       }
+      // The deadline bounds how long the launcher's exit status is awaited.
+      // It is unref'd like the launcher, so neither can keep the CLI process
+      // alive by itself once the login settles.
       timer = setTimeout(() => finish(false), this.#timeoutMilliseconds)
       timer.unref?.()
       let child: ReturnType<typeof spawn>
@@ -67,10 +70,16 @@ export class PlatformBrowserOpener implements BrowserOpenerPort {
         return
       }
       child.once('error', () => finish(false))
-      child.once('spawn', () => {
-        child.unref()
-        finish(true)
-      })
+      // Starting the launcher is not the same answer as the browser opening.
+      // `open` on macOS exits non-zero when no GUI session can take the URL
+      // (an SSH login or a headless runner), and `xdg-open` does the same on a
+      // displayless host; reporting that attempt as opened hides the manual
+      // authorization URL and leaves the login waiting for a browser that
+      // never appeared. Only exit 0 is opened; a non-zero exit, a spawn error,
+      // or the deadline keeps the manual-open fallback the caller already has.
+      // The spawn event still unrefs the launcher, so a long-lived one cannot
+      // hold the CLI open after the login settles.
+      child.once('spawn', () => child.unref())
       child.once('exit', (code) => finish(code === 0))
     })
   }
