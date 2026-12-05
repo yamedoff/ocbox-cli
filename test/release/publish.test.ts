@@ -633,15 +633,17 @@ describe('release workflow: published assets', () => {
     expect(checkStep()).toContain('-ne 3')
   })
 
-  it('starts the published-install acceptance workflow after the release', () => {
+  it('starts acceptance after the release with main, the exact tag and validated cli_sha', () => {
     const dispatchStep = stepText(workflow, 'Start the published-install acceptance workflow')
-    // `gh workflow run` is the documented dispatch path that does run for a
-    // GITHUB_TOKEN-created release, unlike `release: published`.
-    expect(dispatchStep.replace(/\s+/g, ' ')).toContain(
-      'gh workflow run published-install.yml --ref main --field tag="$RELEASE_TAG"',
+    // `gh workflow run` explicitly supplies the attestation that a release
+    // event cannot carry. The value is the input checked against tag and HEAD.
+    expect(dispatchStep.replace(/\\\r?\n/g, ' ').replace(/\s+/g, ' ')).toContain(
+      'gh workflow run published-install.yml --ref main --field tag="$RELEASE_TAG" --field cli_sha="$RELEASE_CLI_SHA"',
     )
     expect(dispatchStep).toMatch(/GH_TOKEN:\s*\$\{\{\s*secrets\.GITHUB_TOKEN\s*\}\}/)
     expect(dispatchStep).toMatch(/RELEASE_TAG:\s*\$\{\{\s*steps\.tag\.outputs\.tag\s*\}\}/)
+    expect(dispatchStep).toMatch(/RELEASE_CLI_SHA:\s*\$\{\{\s*inputs\.cli_sha\s*\}\}/)
+    expect(dispatchStep).toContain('already validated')
     // The step must follow the release upload; a dispatch before the assets
     // exist would run the acceptance jobs against a missing release.
     expect(
@@ -651,6 +653,49 @@ describe('release workflow: published assets', () => {
     // and must not send a repository_dispatch.
     expect(workflow).not.toMatch(/^\s*release:\s*$/m)
     expect(workflow).not.toContain('repository_dispatch')
+  })
+
+  it.skipIf(skipOnWindows)('forwards exactly the validated cli_sha to the dispatch', async () => {
+    const root = await makeTempDir('ocbox-release-dispatch-')
+    const gh = join(root, 'gh')
+    const argumentsFile = join(root, 'gh-arguments')
+    await writeFile(gh, `#!/bin/sh\nprintf '%s\\n' "$@" > "$GH_ARGS_FILE"\n`)
+    await chmod(gh, 0o755)
+    const cliSha = 'a'.repeat(40)
+
+    const result = spawnSync(
+      'bash',
+      ['-e', '-c', runBlock(workflow, 'Start the published-install acceptance workflow')],
+      {
+        cwd: root,
+        env: {
+          ...process.env,
+          // biome-ignore lint/complexity/useLiteralKeys: Environment is an index signature
+          PATH: `${root}:${process.env['PATH'] ?? ''}`,
+          GH_ARGS_FILE: argumentsFile,
+          GH_TOKEN: 'fixture-token-not-a-real-secret',
+          RELEASE_TAG: 'v1.2.3',
+          RELEASE_CLI_SHA: cliSha,
+        },
+        encoding: 'utf8',
+      },
+    )
+
+    expect(result.status, commandOutput(result)).toBe(0)
+    expect(await readFile(argumentsFile, 'utf8')).toBe(
+      [
+        'workflow',
+        'run',
+        'published-install.yml',
+        '--ref',
+        'main',
+        '--field',
+        'tag=v1.2.3',
+        '--field',
+        `cli_sha=${cliSha}`,
+        '',
+      ].join('\n'),
+    )
   })
 
   it('grants only contents: write and actions: write, nothing broader', () => {
