@@ -580,20 +580,15 @@ describe('execution command runner', () => {
     expect(execute).not.toHaveBeenCalled()
   })
 
-  it('says so and does not exit 130 when the remote cancel fails', async () => {
+  it('promptly reports a failed remote cancel without waiting for the event stream', async () => {
     const output = io()
     const interrupts = new TestInterrupts()
-    let rejectEvents!: (error: unknown) => void
-    const eventsEnd = new Promise<never>((_, reject) => {
-      rejectEvents = reject
-    })
     let started = false
     const provider = {
       exec: {
         execute: async (context: OperationContext): Promise<ExecHandle> => {
           async function* events() {
-            await eventsEnd
-            // The stream ends without an event.
+            await new Promise(() => {})
             yield* []
           }
           started = true
@@ -614,8 +609,6 @@ describe('execution command runner', () => {
           }
         },
         cancel: async () => {
-          // The local wait is aborted, but the API refuses the cancel.
-          rejectEvents(new Error('aborted locally'))
           throw new OcboxError({
             code: 'PROVIDER_UNAVAILABLE',
             message: 'The hosted service is unavailable',
@@ -624,15 +617,24 @@ describe('execution command runner', () => {
         },
       },
     } as unknown as SandboxProvider
-    const running = runExecutionCommand(['--', 'tool'], () => ({ ...target(), provider }), output, {
-      interrupts,
-    })
+    const running = runExecutionCommand(
+      ['--json', '--', 'tool'],
+      () => ({ ...target(), provider }),
+      output,
+      { interrupts },
+    )
     while (!started) {
       await new Promise<void>((resolve) => setImmediate(resolve))
     }
     interrupts.fire()
-    expect(await running).toBe(125)
-    expect(output.stderr.text()).toContain('could not be cancelled on the box')
+    const timeout = new Promise<'timed_out'>((resolve) => {
+      setTimeout(() => resolve('timed_out'), 100).unref()
+    })
+    expect(await Promise.race([running, timeout])).toBe(125)
+    expect(JSON.parse(output.stdout.text())).toMatchObject({
+      outcome: 'infrastructure_error',
+      error: { code: 'EXECUTION_CANCEL_FAILED' },
+    })
     expect(output.stderr.text()).not.toContain('Execution cancelled')
   })
 
