@@ -16,9 +16,16 @@ import type { HostedTokenManager } from '../../auth/token-manager.js'
 import type { OcboxError } from '../../errors/index.js'
 import { newRequestId } from '../../auth/errors.js'
 import { trace, type Tracer } from '../../cli/trace.js'
+import { cliVersion } from '../../version/current.js'
 import { envelopeOf, mapApiFailureToOcboxError } from './errors.js'
 
-export const OCBOX_CLI_USER_AGENT = 'ocbox-cli/0.1.0' as const
+/**
+ * The `User-Agent` every hosted API call carries, for service-side
+ * diagnostics. It names the package version that is actually running (the
+ * same `cliVersion()` the version gate and login reader report), so an
+ * upgrade changes it without another edit here.
+ */
+export const OCBOX_CLI_USER_AGENT = `ocbox-cli/${cliVersion()}`
 
 export interface OcboxApiClientOptions {
   readonly protocol: HostedProtocolEndpoints
