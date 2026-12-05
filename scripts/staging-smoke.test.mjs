@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
+  authLogoutView,
+  authenticatedSessionFromStatus,
   cliErrorLine,
   formatCliFailure,
   parseExecOutput,
@@ -328,6 +330,196 @@ test('parseExecOutput reports an infrastructure error message', () => {
     exitCode: null,
     error: 'SANDBOX_UNAVAILABLE: no sandbox',
   })
+})
+
+// The exact data `ocbox auth status --verify --json` prints for the seeded
+// staging credential (src/auth/service.ts AuthStatusView; redaction masks the
+// "token" field), pretty-printed the way --json writes it.
+const verifiedStatus = {
+  accessTokenExpiresAt: '[REDACTED]',
+  expired: false,
+  expiresAt: null,
+  issuer: 'https://staging.example.test',
+  loggedIn: true,
+  scopes: ['source:read', 'product:read', 'product:edit', 'product:run', 'offline_access'],
+}
+
+function prettyResult(name, data) {
+  return `${JSON.stringify(resultEnvelope(name, data), null, 2)}\n`
+}
+
+test('authenticatedSessionFromStatus accepts the verified envelope and canonicalizes the issuer', () => {
+  assert.deepEqual(
+    authenticatedSessionFromStatus(verifiedStatus, 'https://staging.example.test'),
+    verifiedStatus,
+  )
+  // normalizeIssuer strips a trailing slash and a pinned /v1; a subpath stays.
+  assert.doesNotThrow(() =>
+    authenticatedSessionFromStatus(verifiedStatus, 'https://staging.example.test/'),
+  )
+  assert.doesNotThrow(() =>
+    authenticatedSessionFromStatus(verifiedStatus, 'https://staging.example.test/v1'),
+  )
+  assert.doesNotThrow(() =>
+    authenticatedSessionFromStatus(
+      { ...verifiedStatus, issuer: 'https://staging.example.test/deploy/v1' },
+      'https://staging.example.test/deploy',
+    ),
+  )
+})
+
+test('authenticatedSessionFromStatus refuses every state that is not a usable session', () => {
+  assert.throws(
+    () =>
+      authenticatedSessionFromStatus(
+        { ...verifiedStatus, loggedIn: false, issuer: null, scopes: [] },
+        'https://staging.example.test',
+      ),
+    /did not prove a signed-in session/,
+  )
+  assert.throws(
+    () =>
+      authenticatedSessionFromStatus(
+        {
+          ...verifiedStatus,
+          loggedIn: false,
+          expired: true,
+          reasonCode: 'cli_auth_refresh_missing',
+        },
+        'https://staging.example.test',
+      ),
+    /reported an expired credential/,
+  )
+  assert.throws(
+    () =>
+      authenticatedSessionFromStatus(
+        { ...verifiedStatus, scopes: [] },
+        'https://staging.example.test',
+      ),
+    /did not report the session scopes/,
+  )
+  assert.throws(
+    () =>
+      authenticatedSessionFromStatus(
+        { ...verifiedStatus, issuer: 'https://other.example.test' },
+        'https://staging.example.test',
+      ),
+    /not bound to the configured hosted API/,
+  )
+  assert.throws(
+    () =>
+      authenticatedSessionFromStatus(
+        { ...verifiedStatus, issuer: null },
+        'https://staging.example.test',
+      ),
+    /not bound to the configured hosted API/,
+  )
+  assert.throws(
+    () => authenticatedSessionFromStatus(null, 'https://staging.example.test'),
+    /status object/,
+  )
+  assert.throws(
+    () => authenticatedSessionFromStatus([], 'https://staging.example.test'),
+    /status object/,
+  )
+})
+
+test('the auth.status result can be read from the same stdout the CLI prints for --json', () => {
+  // parseResultEnvelope is what verifyInstalledAuth reads; pin that the
+  // pretty-printed envelope yields the fields the check asserts on.
+  const data = parseResultEnvelope(prettyResult('auth.status', verifiedStatus), 'auth.status')
+  assert.equal(data.loggedIn, true)
+  assert.equal(data.expired, false)
+  assert.equal(data.issuer, 'https://staging.example.test')
+  assert.deepEqual(data.scopes, verifiedStatus.scopes)
+  assert.equal(data.accessTokenExpiresAt, '[REDACTED]')
+})
+
+test('authLogoutView accepts only a confirmed auth.logged_out envelope', () => {
+  const view = authLogoutView({
+    status: 0,
+    stderr: '',
+    timedOut: false,
+    stdout: jsonLines([
+      resultEnvelope('auth.logged_out', {
+        loggedOut: true,
+        revocationAttempted: true,
+        revoked: true,
+        revocationReason: 'revoked',
+      }),
+    ]),
+  })
+  assert.deepEqual(view, {
+    loggedOut: true,
+    revocationAttempted: true,
+    revoked: true,
+    revocationReason: 'revoked',
+  })
+
+  // The CLI exits 0 for a logout that could not revoke the family. The smoke
+  // must see that truthfully instead of reading the exit code as success.
+  const unrevoked = authLogoutView({
+    status: 0,
+    stderr: '',
+    timedOut: false,
+    stdout: jsonLines([
+      resultEnvelope('auth.logged_out', {
+        loggedOut: true,
+        revocationAttempted: true,
+        revoked: false,
+        revocationReason: 'remote_failed',
+      }),
+    ]),
+  })
+  assert.equal(unrevoked.revoked, false)
+  assert.equal(unrevoked.revocationReason, 'remote_failed')
+})
+
+test('authLogoutView fails on a non-zero exit, an error envelope or a missing field', () => {
+  assert.throws(
+    () =>
+      authLogoutView({
+        status: 1,
+        stderr: jsonLines([errorEnvelope('AUTH_CLEANUP_FAILED', 'local material not cleared')]),
+        stdout: '',
+        timedOut: false,
+      }),
+    /ocbox auth logout failed with exit code 1: AUTH_CLEANUP_FAILED: local material not cleared/,
+  )
+  assert.throws(
+    () =>
+      authLogoutView({
+        status: 0,
+        stderr: jsonLines([errorEnvelope('AUTH_CLEANUP_FAILED', 'local material not cleared')]),
+        stdout: '',
+        timedOut: false,
+      }),
+    /^Error: AUTH_CLEANUP_FAILED: local material not cleared$/,
+  )
+  assert.throws(
+    () => authLogoutView({ status: 0, stderr: '', stdout: '', timedOut: false }),
+    /ocbox did not print a auth\.logged_out result/,
+  )
+  assert.throws(
+    () =>
+      authLogoutView({
+        status: 0,
+        stderr: '',
+        timedOut: false,
+        stdout: jsonLines([resultEnvelope('auth.logged_out', { loggedOut: true })]),
+      }),
+    /did not report whether the credential was revoked/,
+  )
+  assert.throws(
+    () =>
+      authLogoutView({
+        status: 0,
+        stderr: '',
+        timedOut: false,
+        stdout: jsonLines([resultEnvelope('auth.logged_out', { loggedOut: false, revoked: true })]),
+      }),
+    /did not report loggedOut: true/,
+  )
 })
 
 test('selfTest runs the fake CLI flow and resolves', async () => {
