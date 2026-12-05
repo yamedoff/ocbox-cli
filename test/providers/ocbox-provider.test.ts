@@ -804,6 +804,125 @@ describe('hosted ocbox provider lifecycle', () => {
     await expect(handle.result).rejects.toMatchObject({ code: 'OPERATION_CANCELLED' })
   })
 
+  it('releases the parked event poll and transport when the event stream consumer stops', async () => {
+    // The refused-cancel path: nobody cancels remotely, the consumer of the
+    // event stream simply stops reading. An async generator parked in an
+    // `await` does not settle `return()` on Node, so the provider itself must
+    // release the parked poll and abort its HTTP wait when its iterator is
+    // released. Otherwise one refused cancel leaves a live request (and its
+    // socket) for the rest of the process.
+    const HOSTED_EXECUTION = 'exec_hosted_1'
+    const STARTED_AT = '2026-09-12T10:00:00.000Z'
+    let parkedPolls = 0
+    let pendingPollSignal: AbortSignal | null | undefined
+    const { api } = await seededApi((input, init) => {
+      const url = String(input)
+      const method = (init?.method ?? 'GET').toUpperCase()
+      if (url.endsWith(`/projects/${HOSTED_PROJECT}`) && method === 'GET') {
+        return Promise.resolve(jsonResponse(projectFixture()))
+      }
+      if (url.endsWith(`/sessions/${HOSTED_SESSION}`) && method === 'GET') {
+        return Promise.resolve(jsonResponse(hostedSessionFixture({})))
+      }
+      if (url.endsWith(`/sessions/${HOSTED_SESSION}/executions`) && method === 'POST') {
+        return Promise.resolve(
+          jsonResponse(
+            {
+              createdAt: STARTED_AT,
+              id: HOSTED_EXECUTION,
+              sandboxId: HOSTED_SANDBOX,
+              sessionId: HOSTED_SESSION,
+              state: 'running',
+            },
+            202,
+          ),
+        )
+      }
+      if (url.includes(`/executions/${HOSTED_EXECUTION}/events`)) {
+        if (!url.includes('cursor=')) {
+          return Promise.resolve(
+            jsonResponse({
+              data: [
+                {
+                  at: STARTED_AT,
+                  kind: 'started',
+                  message: '',
+                  sequence: 0,
+                  stream: null,
+                },
+              ],
+              nextCursor: 'cursor_live',
+            }),
+          )
+        }
+        parkedPolls += 1
+        return new Promise<Response>((_resolve, reject) => {
+          const signal = init?.signal
+          pendingPollSignal = signal
+          const onAbort = (): void =>
+            reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))
+          if (signal?.aborted === true) onAbort()
+          else signal?.addEventListener('abort', onAbort, { once: true })
+        })
+      }
+      return Promise.resolve(jsonResponse({}))
+    })
+    const provider = new OcboxSandboxProvider({ api, hostedProjectId: HOSTED_PROJECT })
+    provider.seedForTests({
+      hostedSandboxId: HOSTED_SANDBOX,
+      hostedSessionId: HOSTED_SESSION,
+      localId: LOCAL_IDS.sandbox,
+      localProjectId: LOCAL_IDS.project,
+      localSessionId: LOCAL_IDS.session,
+      spec: testSpec() as never,
+    })
+    const handle = await provider.exec.execute(
+      operationContext() as never,
+      {
+        command: { mode: 'argv', argv: ['sleep', '30'] },
+        environment: {},
+        sandboxId: LOCAL_IDS.sandbox,
+        timeoutMilliseconds: 3_600_000,
+        workingDirectory: null,
+      } as never,
+    )
+    const iterator = handle.events[Symbol.asyncIterator]()
+    expect((await iterator.next()).value?.type).toBe('started')
+    // The second read parks on the real transport poll the provider opened.
+    const parkedRead = iterator.next().then((result) => ({ kind: 'settled', result }))
+    for (let turn = 0; turn < 500 && pendingPollSignal === undefined; turn += 1) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 5))
+    }
+    expect(parkedPolls).toBe(1)
+    expect(pendingPollSignal?.aborted).toBe(false)
+    // Released the way `for await ... break` releases a stream: the iterator's
+    // own return(), not the remote cancel the provider exposes separately. A
+    // bounded race keeps a regression a prompt assertion, not a hung suite.
+    const released = iterator.return?.(undefined)
+    expect(
+      await Promise.race([
+        released,
+        new Promise<'still_parked'>((resolve) =>
+          setTimeout(() => resolve('still_parked'), 1_000).unref(),
+        ),
+      ]),
+    ).toEqual({ done: true, value: undefined })
+    expect(pendingPollSignal?.aborted).toBe(true)
+    expect(
+      await Promise.race([
+        parkedRead,
+        new Promise<'still_parked'>((resolve) =>
+          setTimeout(() => resolve('still_parked'), 1_000).unref(),
+        ),
+      ]),
+    ).toEqual({ kind: 'settled', result: { done: true, value: undefined } })
+    // Later reads answer `done` at once instead of opening a new wait.
+    expect(await iterator.next()).toEqual({ done: true, value: undefined })
+    // The released wait settles as a typed cancellation, never a command
+    // result or an infinite hang.
+    await expect(handle.result).rejects.toMatchObject({ code: 'OPERATION_CANCELLED' })
+  })
+
   it('sends --timeout-seconds 300 and --timeout 300000 as timeoutSeconds 300', async () => {
     const HOSTED_EXECUTION = 'exec_hosted_timeout'
     const STARTED_AT = '2026-09-12T10:00:00.000Z'
