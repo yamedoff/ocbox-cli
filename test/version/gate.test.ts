@@ -515,7 +515,7 @@ describe('API minimum version gate cache', () => {
 
     await runStartupVersionGate(['status'])
     expect(output(stderrSpy)).toBe(
-      'ocbox 0.1.1 is older than the minimum supported version 0.2.0; run: ocbox update\n',
+      'ocbox 0.1.2 is older than the minimum supported version 0.2.0; run: ocbox update\n',
     )
 
     stderrSpy.mockClear()
@@ -547,7 +547,7 @@ describe('API minimum version gate cache', () => {
     )
 
     const text = output(stderrSpy)
-    const notice = outdatedVersionMessage('0.1.1', '0.2.0')
+    const notice = outdatedVersionMessage('0.1.2', '0.2.0')
     expect(text.split(notice)).toHaveLength(2)
     expect(text).toContain('Update ocbox before using the hosted API')
     expect(process.exitCode).toBe(1)
