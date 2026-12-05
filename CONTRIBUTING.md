@@ -88,6 +88,11 @@ workflow needs no new repository write token: it authenticates with the
 default `GITHUB_TOKEN`, using `contents: write` to create the release and
 `actions: write` to start the acceptance workflow below.
 
+Publication dispatches share the `publish-release` concurrency group and do not
+cancel one another. Before any build work, the workflow also checks
+`gh release view` and refuses an already published tag; duplicates never reach
+artifact construction or release creation.
+
 After the release assets are created, the workflow starts **Published install**
 (`published-install.yml`) explicitly:
 

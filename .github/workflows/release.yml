@@ -27,6 +27,12 @@ permissions:
   # terminal step dispatches it explicitly; no other write scope is granted.
   actions: write
 
+concurrency:
+  # Manual publication is serialized; overlapping dispatches must not race
+  # tag checkout, artifact construction or creation of the same/latest release.
+  group: publish-release
+  cancel-in-progress: false
+
 jobs:
   publish:
     name: Publish release
@@ -121,6 +127,18 @@ jobs:
             echo "journeys, cleanup, and no static bearer token."
           } >> "$GITHUB_STEP_SUMMARY"
           echo "Releasing $INPUT_TAG at $tag_commit; external release check $RELEASE_CHECK."
+      - name: Refuse an already published release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.tag.outputs.tag }}
+        # A duplicate fails before the build/pack work. A missing release lets
+        # the normal create step continue; creation remains the final guard.
+        run: |
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "::error::Release $RELEASE_TAG is already published; refusing to publish it again."
+            exit 1
+          fi
       - name: Require the tag to match package.json
         shell: bash
         env:

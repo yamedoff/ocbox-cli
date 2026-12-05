@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -433,6 +433,48 @@ describe('release workflow: publish started by hand', () => {
     // cannot read its conclusion; it never claims to have verified the run.
     expect(resolve).toContain("cannot read that run's conclusion")
     expect(resolve).toContain('supplied by the maintainer')
+  })
+})
+
+describe('release workflow: safe manual publication', () => {
+  it('serializes publication and refuses an existing release before build work', () => {
+    expect(workflow).toMatch(
+      /^concurrency:\s*\n(?:\s+#.*\n)*\s+group:\s*publish-release\s*\n\s+cancel-in-progress:\s*false\s*$/m,
+    )
+    const resolveAt = workflow.indexOf('- name: Resolve the release tag')
+    const duplicateAt = workflow.indexOf('- name: Refuse an already published release')
+    const buildAt = workflow.indexOf('- name: Require the tag to match package.json')
+    expect(duplicateAt).toBeGreaterThan(resolveAt)
+    expect(duplicateAt).toBeLessThan(buildAt)
+  })
+
+  it.skipIf(skipOnWindows)('runs the duplicate-release guard against gh', async () => {
+    const run = async (alreadyReleased: boolean) => {
+      const root = await makeTempDir('ocbox-release-duplicate-')
+      const gh = join(root, 'gh')
+      await writeFile(gh, `#!/bin/sh\nexit ${alreadyReleased ? 0 : 1}\n`)
+      await chmod(gh, 0o755)
+      const result = spawnSync(
+        'bash',
+        ['-e', '-c', runBlock(workflow, 'Refuse an already published release')],
+        {
+          cwd: root,
+          env: {
+            ...process.env,
+            PATH: `${root}:${process.env['PATH'] ?? ''}`,
+            RELEASE_TAG: 'v9.9.9',
+            GH_TOKEN: 'fixture-token-not-a-real-secret',
+          },
+          encoding: 'utf8',
+        },
+      )
+      return result
+    }
+
+    expect((await run(false)).status).toBe(0)
+    const existing = await run(true)
+    expect(existing.status).not.toBe(0)
+    expect(commandOutput(existing)).toContain('already published')
   })
 })
 
