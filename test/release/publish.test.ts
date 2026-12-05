@@ -93,6 +93,9 @@ function commandOutput(result: {
 // workflow_dispatch when a run is dispatched by hand. Pin the event this step is
 // written for so the tests stay hermetic whatever event started the suite.
 const workflowRunEvent = { GITHUB_EVENT_NAME: 'workflow_run' }
+// The by-hand branch: a maintainer dispatches the publish after the live check.
+const workflowDispatchEvent = { GITHUB_EVENT_NAME: 'workflow_dispatch' }
+const liveReleaseCheck = 'https://github.com/yamedoff/ocbox-cli/actions/runs/1234567890'
 
 /** package.json 1.2.3 plus the three assets scripts/pack-release.mjs writes. */
 async function makeReleaseFixture(): Promise<string> {
@@ -149,6 +152,108 @@ describe('release workflow', () => {
 })
 
 describe('release workflow: publish started by hand', () => {
+  /**
+   * Runs the Resolve the release tag step as a by-hand dispatch and returns
+   * the step's exit status plus the GITHUB_OUTPUT and GITHUB_STEP_SUMMARY files.
+   */
+  async function dispatchRun(inputs: {
+    tag: string
+    releaseCheck?: string
+    createTag?: boolean
+  }): Promise<{ status: number | null; output: string; summary: string; text: string }> {
+    const { root } = await makeTaggedCommit(inputs.createTag === false ? undefined : inputs.tag)
+    const output = join(root, 'github-output')
+    const summary = join(root, 'step-summary')
+    await writeFile(output, '')
+    await writeFile(summary, '')
+
+    const result = spawnSync('bash', ['-e', '-c', runBlock(workflow, 'Resolve the release tag')], {
+      cwd: root,
+      env: {
+        ...process.env,
+        ...workflowDispatchEvent,
+        HEAD_SHA: '',
+        HEAD_BRANCH: '',
+        INPUT_TAG: inputs.tag,
+        RELEASE_CHECK: inputs.releaseCheck ?? liveReleaseCheck,
+        GITHUB_OUTPUT: output,
+        GITHUB_STEP_SUMMARY: summary,
+      },
+      encoding: 'utf8',
+    })
+
+    return {
+      status: result.status,
+      output: await readFile(output, 'utf8'),
+      summary: await readFile(summary, 'utf8'),
+      text: commandOutput(result),
+    }
+  }
+
+  it('resolves the tag from the input, not from the workflow_run fields', () => {
+    const resolve = runBlock(workflow, 'Resolve the release tag')
+    const dispatchBranch = resolve.slice(
+      resolve.indexOf('GITHUB_EVENT_NAME" = workflow_dispatch'),
+      resolve.indexOf('exit 0'),
+    )
+    expect(dispatchBranch).toContain('INPUT_TAG')
+    expect(dispatchBranch).not.toContain('HEAD_')
+  })
+
+  it.skipIf(skipOnWindows)(
+    'publishes an existing tag and records the live release check',
+    async () => {
+      const run = await dispatchRun({ tag: 'v1.2.3' })
+
+      expect(run.status, run.text).toBe(0)
+      expect(run.output).toContain('tag=v1.2.3')
+      expect(run.summary).toContain(liveReleaseCheck)
+      expect(run.text).toContain('started by hand')
+    },
+  )
+
+  it.skipIf(skipOnWindows)(
+    'accepts a prerelease tag in the shape parseVersion supports',
+    async () => {
+      // src/version/version.ts allows a -prerelease/+build suffix after the core.
+      const run = await dispatchRun({ tag: 'v1.2.3-rc.1' })
+
+      expect(run.status, run.text).toBe(0)
+      expect(run.output).toContain('tag=v1.2.3-rc.1')
+    },
+  )
+
+  it.skipIf(skipOnWindows)('refuses a tag input that does not exist', async () => {
+    const run = await dispatchRun({ tag: 'v1.2.4', createTag: false })
+
+    expect(run.status, run.text).not.toBe(0)
+    expect(run.text).toContain('does not exist')
+    expect(run.output).not.toContain('tag=')
+  })
+
+  it.skipIf(skipOnWindows)('refuses a release_check that is not a GitHub Actions run', async () => {
+    const run = await dispatchRun({
+      tag: 'v1.2.3',
+      releaseCheck: 'https://example.test/actions/runs/1',
+    })
+
+    expect(run.status, run.text).not.toBe(0)
+    expect(run.text).toContain('release_check must link to a GitHub Actions run')
+    expect(run.output).not.toContain('tag=')
+  })
+
+  // A tag created from each value proves the shape check, not the missing-ref
+  // check, is what refuses it: git accepts every one of these as a ref name.
+  for (const tag of ['1.2.3', 'v1', 'v1.2', 'v1garbage', 'v1.2.3.4', 'V1.2.3']) {
+    it.skipIf(skipOnWindows)(`refuses a malformed tag input ${tag}`, async () => {
+      const run = await dispatchRun({ tag })
+
+      expect(run.status, run.text).not.toBe(0)
+      expect(run.text).toContain('must look like v1.2.3')
+      expect(run.output).not.toContain('tag=')
+    })
+  }
+
   it('needs an existing tag and a link to the passing live release check', () => {
     const dispatch = workflow.slice(
       workflow.indexOf('workflow_dispatch:'),
