@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process'
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
@@ -92,9 +92,19 @@ async function writeFakeOcbox(root: string, version: string | null): Promise<str
 
 /** The step must parse and run as a POSIX sh script; bash runs it here. */
 function runStep(root: string, binDirectory: string | null) {
-  // Environment is an index signature; bracket access is required by TypeScript.
-  // biome-ignore lint/complexity/useLiteralKeys: see explanation above
-  const path = [binDirectory, process.env['PATH'] ?? ''].filter(Boolean).join(':')
+  // No shim (binDirectory === null) still gives node its own directory plus the
+  // shell homedirs, never an unrelated real `ocbox` already installed on PATH.
+  const { PATH: inheritedPath, SystemRoot: windowsRoot = 'C:\\Windows\\System32' } = process.env
+  const usableDirectories: string[] =
+    binDirectory !== null
+      ? [binDirectory, inheritedPath ?? '']
+      : [
+          dirname(process.execPath),
+          ...(process.platform === 'win32'
+            ? [windowsRoot, 'C:\\Program Files\\Git\\bin']
+            : ['/usr/bin', '/bin']),
+        ]
+  const path = usableDirectories.filter(Boolean).join(delimiter)
   return spawnSync('bash', ['-e', '-c', runBlock(workflow, stepName)], {
     cwd: root,
     env: { ...process.env, PATH: path },
