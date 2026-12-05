@@ -964,12 +964,14 @@ export async function main(argv, { loginFault } = {}) {
     const streams = ['build', 'pack', 'install'].includes(substep)
       ? [result.stdout, result.stderr]
       : [result.stderr]
-    const diagnostic = streams
+    const lines = streams
       .flatMap((stream) => stream.split(/\r?\n/))
       .map((line) => line.trim())
       .filter((line) => line !== '')
-      .slice(-4)
-      .join('\n')
+    const issues = lines.filter((line) =>
+      /ERR|Error|error:|Failed|failed|Cannot|ENOENT|EISDIR|EACCES/.test(line),
+    )
+    const diagnostic = [...new Set([...issues, ...lines.slice(-4)])].slice(0, 16).join('\n')
     if (diagnostic === '') return
     process.stderr.write(
       `${JSON.stringify({
