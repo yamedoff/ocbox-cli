@@ -26,7 +26,7 @@ describe('package identity', () => {
     const metadata = await readPackageMetadata()
 
     expect(metadata.name).toBe('opencloudbox')
-    expect(metadata.version).toBe('0.1.0')
+    expect(metadata.version).toBe('0.1.1')
     expect(metadata).not.toHaveProperty('private')
     expect(metadata.engines).toEqual({ node: '>=22' })
     expect(metadata.scripts.prepublishOnly).toBe(
