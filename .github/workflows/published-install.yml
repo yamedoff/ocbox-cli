@@ -69,6 +69,81 @@ jobs:
             echo "Testing the published release $tag." >> "$GITHUB_STEP_SUMMARY"
           fi
 
+      - name: Verify the release metadata
+        # Public, unauthenticated metadata for exactly this tag. The documented
+        # unauthenticated limit is 60 requests per hour per IP
+        # (docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api);
+        # this job makes one request, and a refusal fails the step rather than
+        # skipping the check. A release event does not count against it.
+        shell: bash
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          VERSION: ${{ steps.tag.outputs.version }}
+          RELEASE_DOWNLOAD_BASE: https://github.com/yamedoff/ocbox-cli/releases/download
+          RELEASES_API: https://api.github.com/repos/yamedoff/ocbox-cli/releases
+        run: |
+          # install.sh reads LATEST from the release it installs, so a LATEST
+          # naming another version makes default installs fetch a release
+          # other than the one under test, and a "v" prefix does not match the
+          # documented format pack-release.mjs writes: exactly "<version>\n".
+          # The release must also carry exactly the three assets pack-release
+          # writes; GitHub's source archive and zipball are not uploaded assets.
+          directory="$RUNNER_TEMP/ocbox-metadata-$TAG"
+          mkdir -p "$directory"
+          curl -fsSL "$RELEASE_DOWNLOAD_BASE/$TAG/LATEST" -o "$directory/LATEST"
+          # The tag endpoint, never the latest alias: that names whichever
+          # release is newest rather than the release under test.
+          curl -fsSL -H 'accept: application/vnd.github+json' -H 'x-github-api-version: 2022-11-28' "$RELEASES_API/tags/$TAG" -o "$directory/release.json"
+          # The metadata is read from the downloaded file and never
+          # interpolated into this shell. The check prints one fixed sentence:
+          # no JSON, no headers, no auth material.
+          node -e '
+          const fs = require("node:fs")
+          const [metadataFile, latestFile, tag, version] = process.argv.slice(1)
+          const fail = (message) => {
+            console.error("::error::" + message)
+            process.exit(1)
+          }
+          const clean = (value) => String(value).replace(/[^A-Za-z0-9._+-]/g, "?").slice(0, 160)
+          if (!fs.readFileSync(latestFile).equals(Buffer.from(version + "\n"))) {
+            fail("LATEST does not contain exactly " + version + ", the version of " + tag + ".")
+          }
+          let release
+          try {
+            release = JSON.parse(fs.readFileSync(metadataFile, "utf8"))
+          } catch {
+            fail("The release metadata for " + tag + " could not be read as JSON.")
+          }
+          if (release === null || typeof release !== "object" || Array.isArray(release)) {
+            fail("The release metadata for " + tag + " is not a release object.")
+          }
+          if (release.tag_name !== tag) {
+            fail("The release metadata is for tag " + clean(release.tag_name) + ", not " + tag + ".")
+          }
+          if (release.draft !== false) {
+            fail("The release for " + tag + " is not a published release.")
+          }
+          const names = (Array.isArray(release.assets) ? release.assets : []).map((asset) =>
+            asset !== null && typeof asset === "object" && typeof asset.name === "string" ? asset.name : "",
+          )
+          const expected = ["ocbox-" + version + ".tgz", "SHA256SUMS", "LATEST"]
+          const missing = expected.filter((name) => !names.includes(name))
+          const extra = names.filter((name) => !expected.includes(name))
+          if (missing.length > 0 || extra.length > 0 || names.length !== expected.length) {
+            fail(
+              "The release for " + tag + " has uploaded assets [" + clean(names.join(", ")) +
+                "], not exactly [" + clean(expected.join(", ")) + "].",
+            )
+          }
+          const summary =
+            "LATEST contains exactly " + version +
+            " and the release for " + tag + " has exactly the three uploaded assets."
+          console.log(summary)
+          if (process.env.GITHUB_STEP_SUMMARY) {
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary + "\n")
+          }
+          ' "$directory/release.json" "$directory/LATEST" "$TAG" "$VERSION"
+
       - name: Download and verify the release tarball (macOS and Linux)
         if: runner.os != 'Windows'
         shell: bash

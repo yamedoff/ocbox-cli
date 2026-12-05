@@ -7,9 +7,12 @@ import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
   CHECKSUM_FILE_NAME,
+  expectedReleaseAssetNames,
   INSTALL_POWERSHELL_URL,
   INSTALL_SCRIPT_URL,
+  LATEST_FILE_NAME,
   RELEASE_DOWNLOAD_URL_PREFIX,
+  RELEASES_API_URL,
   REPOSITORY_URL,
   releaseTarballName,
 } from '../../src/release/source.js'
@@ -159,6 +162,46 @@ async function makePublishedFixture(options: {
   return { downloadBase: `file://${join(root, 'releases', 'download')}` }
 }
 
+/**
+ * A fixture release metadata response in the shape GitHub documents for
+ * `GET /repos/{owner}/{repo}/releases/tags/{tag}`: a release object whose
+ * `assets` array lists each uploaded asset's `name`. `assets` defaults to the
+ * three files pack-release writes; `tag_name` defaults to the tag under test,
+ * so a test names only the field it is breaking.
+ */
+async function makeReleaseMetadata(options: {
+  tag: string
+  version: string
+  tagName?: string
+  assetNames?: readonly string[]
+  assetEntries?: readonly unknown[]
+  draft?: boolean
+  raw?: string
+}): Promise<string> {
+  const root = await makeTempDir('ocbox-published-metadata-')
+  const names = options.assetNames ?? expectedReleaseAssetNames(options.version)
+  const body =
+    options.raw ??
+    JSON.stringify({
+      tag_name: options.tagName ?? options.tag,
+      draft: options.draft ?? false,
+      prerelease: false,
+      name: options.tag,
+      assets:
+        options.assetEntries ??
+        names.map((name, index) => ({
+          id: index + 1,
+          name,
+          state: 'uploaded',
+          content_type: 'application/octet-stream',
+          browser_download_url: `https://github.com/yamedoff/ocbox-cli/releases/download/${options.tag}/${name}`,
+        })),
+    })
+  const file = join(root, 'release.json')
+  await writeFile(file, body)
+  return file
+}
+
 /** An installed `ocbox` shim and its `opencloudbox` alias on a private PATH. */
 async function makeInstalledCli(options: {
   version: string
@@ -272,11 +315,44 @@ describe('published install workflow: triggers and exact tag', () => {
     expect(resolve).toMatch(/INPUT_TAG:\s*\$\{\{\s*inputs\.tag\s*\}\}/)
     expect(resolve).toContain('GITHUB_EVENT_NAME')
 
-    // Nothing may resolve "latest": that would test a newer release than the
-    // one this run is about.
-    expect(workflow).not.toMatch(/releases\/latest/i)
-    expect(workflow).not.toContain('LATEST')
-    expect(workflow).not.toMatch(/api\.github\.com/)
+    // Nothing may resolve "latest" as the release under test: that would test
+    // a newer release than the one this run is about. (`/LATEST` is the asset
+    // file the install scripts read, addressed by the exact tag below.)
+    expect(workflow).not.toMatch(/releases\/(latest)(?![A-Za-z])/i)
+    expect(workflow).not.toContain('/releases/latest')
+  })
+
+  it('reads only the exact-tag metadata endpoint, never the latest alias', () => {
+    const metadata = stepText(workflow, 'Verify the release metadata')
+
+    // The releases API is named once, by constant, and used only with /tags/.
+    expect(metadata).toContain(`RELEASES_API: ${RELEASES_API_URL}`)
+    expect(metadata).toContain('"$RELEASES_API/tags/$TAG"')
+    expect(metadata).toContain('TAG: ${{ steps.tag.outputs.tag }}')
+    expect(metadata).toContain('VERSION: ${{ steps.tag.outputs.version }}')
+    expect(metadata).not.toMatch(/\/releases\/latest/)
+    expect(metadata).not.toMatch(/api\.github\.com\/repos\/[^/\s]+\/[^/\s]+\/releases\/latest/)
+
+    // Public data only: no secret, and no JSON or header values printed.
+    expect(metadata).not.toMatch(/secrets\./)
+    expect(metadata).not.toContain('Authorization')
+    expect(metadata).not.toContain('GH_TOKEN')
+    expect(metadata).toContain('::error::')
+  })
+
+  it('checks the exact-tag LATEST asset before any install', () => {
+    const metadata = stepText(workflow, 'Verify the release metadata')
+    expect(metadata).toContain('"$RELEASE_DOWNLOAD_BASE/$TAG/LATEST"')
+
+    // The metadata step runs before the download and install steps.
+    const order = [
+      'Resolve the published tag',
+      'Verify the release metadata',
+      'Download and verify the release tarball (macOS and Linux)',
+      'Install with the documented one-line script (macOS and Linux)',
+    ].map((name) => workflow.indexOf(`- name: ${name}`))
+    expect(order.every((index) => index >= 0)).toBe(true)
+    expect([...order].sort((a, b) => a - b)).toEqual(order)
   })
 
   it('refuses a tag that does not exist publicly before any install runs', () => {
@@ -616,5 +692,193 @@ describe('published install workflow: executable installed-version check', () =>
 
     expect(result.status, result.output).not.toBe(0)
     expect(result.output).toContain('ocbox: command not found')
+  })
+})
+
+describe('published install workflow: executable release metadata check', () => {
+  const stepName = 'Verify the release metadata'
+  const script = () => runBlock(workflow, stepName)
+
+  /**
+   * Serves the metadata step's two public reads from a filesystem fixture:
+   * `<download base>/<tag>/LATEST`, and the releases API's
+   * `<api root>/tags/<tag>`. curl reads both over file://, so the step runs
+   * exactly as written and no network is involved.
+   */
+  async function runMetadata(options: {
+    tag: string
+    version?: string
+    latestContents?: string
+    metadata?: string
+  }): Promise<{ status: number | null; output: string; summary: string }> {
+    const version = options.version ?? options.tag.replace(/^v/, '')
+    const root = await makeTempDir('ocbox-published-metadata-run-')
+    const downloadBase = join(root, 'releases', 'download')
+    const apiRoot = join(root, 'releases')
+    const releaseDirectory = join(downloadBase, options.tag)
+    const tagDirectory = join(apiRoot, 'tags')
+    await mkdir(releaseDirectory, { recursive: true })
+    await mkdir(tagDirectory, { recursive: true })
+
+    await writeFile(
+      join(releaseDirectory, LATEST_FILE_NAME),
+      options.latestContents ?? `${version}\n`,
+    )
+    const metadataFile =
+      options.metadata ?? (await makeReleaseMetadata({ tag: options.tag, version }))
+    await writeFile(join(tagDirectory, options.tag), await readFile(metadataFile))
+
+    const runnerTemp = await makeTempDir('ocbox-published-metadata-temp-')
+    const summary = join(root, 'step-summary')
+    await writeFile(summary, '')
+    const result = spawnSync('bash', ['-e', '-c', script()], {
+      env: {
+        ...process.env,
+        RUNNER_TEMP: runnerTemp,
+        GITHUB_STEP_SUMMARY: summary,
+        RELEASE_DOWNLOAD_BASE: `file://${downloadBase}`,
+        RELEASES_API: `file://${apiRoot}`,
+        TAG: options.tag,
+        VERSION: version,
+      },
+      encoding: 'utf8',
+    })
+    return {
+      status: result.status,
+      output: commandOutput(result),
+      summary: await readFile(summary, 'utf8'),
+    }
+  }
+
+  it.skipIf(skipOnWindows)('accepts LATEST and exactly the three uploaded assets', async () => {
+    const result = await runMetadata({ tag: 'v1.2.3' })
+
+    expect(result.status, result.output).toBe(0)
+    expect(result.output).toContain('LATEST contains exactly 1.2.3')
+    expect(result.summary).toContain('LATEST contains exactly 1.2.3')
+    expect(result.summary).toContain('exactly the three uploaded assets')
+    // No metadata is echoed back, and the success line is one fixed sentence.
+    expect(result.output).not.toContain('tag_name')
+    expect(result.output).not.toContain('browser_download_url')
+  })
+
+  it.skipIf(skipOnWindows)('accepts a prerelease and a build-metadata tag', async () => {
+    for (const tag of ['v1.2.3-rc.1', 'v1.2.3+build.5', 'v1.2.3-rc.1+build.5']) {
+      const result = await runMetadata({ tag })
+      expect(result.status, `${tag}: ${result.output}`).toBe(0)
+      expect(result.output).toContain(`LATEST contains exactly ${tag.replace(/^v/, '')}`)
+    }
+  })
+
+  it.skipIf(skipOnWindows)('refuses a malformed LATEST', async () => {
+    for (const latestContents of ['9.9.9\n', 'v1.2.3\n', '1.2.3 \n', '1.2.3', '', '1.2.3\r\n']) {
+      const result = await runMetadata({ tag: 'v1.2.3', latestContents })
+      expect(result.status, `${JSON.stringify(latestContents)}: ${result.output}`).not.toBe(0)
+      expect(result.output).toContain('LATEST does not contain exactly 1.2.3')
+    }
+  })
+
+  it.skipIf(skipOnWindows)('refuses a missing uploaded asset', async () => {
+    for (const assetNames of [
+      [releaseTarballName('1.2.3'), CHECKSUM_FILE_NAME],
+      [releaseTarballName('1.2.3'), LATEST_FILE_NAME],
+      [CHECKSUM_FILE_NAME, LATEST_FILE_NAME],
+      [],
+    ]) {
+      const metadata = await makeReleaseMetadata({ tag: 'v1.2.3', version: '1.2.3', assetNames })
+      const result = await runMetadata({ tag: 'v1.2.3', metadata })
+
+      expect(result.status, `${assetNames.join(',')}: ${result.output}`).not.toBe(0)
+      expect(result.output).toContain('not exactly')
+    }
+  })
+
+  it.skipIf(skipOnWindows)('refuses an additional uploaded asset', async () => {
+    // GitHub's generated source archive and zipball are not uploaded assets;
+    // any fourth name is a file the publisher did not intend to ship.
+    for (const extra of ['ocbox-1.2.3.zip', 'notes.txt', 'ocbox-v1.2.3.tgz']) {
+      const metadata = await makeReleaseMetadata({
+        tag: 'v1.2.3',
+        version: '1.2.3',
+        assetNames: [...expectedReleaseAssetNames('1.2.3'), extra],
+      })
+      const result = await runMetadata({ tag: 'v1.2.3', metadata })
+
+      expect(result.status, `${extra}: ${result.output}`).not.toBe(0)
+      expect(result.output).toContain('not exactly')
+    }
+  })
+
+  it.skipIf(skipOnWindows)('refuses metadata for another tag', async () => {
+    const metadata = await makeReleaseMetadata({
+      tag: 'v1.2.3',
+      version: '1.2.3',
+      tagName: 'v1.2.4',
+    })
+    const result = await runMetadata({ tag: 'v1.2.3', metadata })
+
+    expect(result.status, result.output).not.toBe(0)
+    expect(result.output).toContain('is for tag v1.2.4, not v1.2.3')
+  })
+
+  it.skipIf(skipOnWindows)(
+    'refuses assets from a different version than LATEST names',
+    async () => {
+      // LATEST says 1.2.3 while the release carries a 1.2.4 tarball: the exact
+      // three names must be checked against the version under test, not counted.
+      const metadata = await makeReleaseMetadata({
+        tag: 'v1.2.3',
+        version: '1.2.3',
+        assetNames: expectedReleaseAssetNames('1.2.4'),
+      })
+      const result = await runMetadata({ tag: 'v1.2.3', metadata })
+
+      expect(result.status, result.output).not.toBe(0)
+      expect(result.output).toContain('not exactly')
+      expect(result.output).toContain('ocbox-1.2.4.tgz')
+    },
+  )
+
+  it.skipIf(skipOnWindows)('refuses a draft release', async () => {
+    const metadata = await makeReleaseMetadata({ tag: 'v1.2.3', version: '1.2.3', draft: true })
+    const result = await runMetadata({ tag: 'v1.2.3', metadata })
+
+    expect(result.status, result.output).not.toBe(0)
+    expect(result.output).toContain('not a published release')
+  })
+
+  it.skipIf(skipOnWindows)('refuses unreadable or non-object metadata', async () => {
+    for (const raw of ['not json', '[]', 'null', '']) {
+      const metadata = await makeReleaseMetadata({ tag: 'v1.2.3', version: '1.2.3', raw })
+      const result = await runMetadata({ tag: 'v1.2.3', metadata })
+
+      expect(result.status, `${raw}: ${result.output}`).not.toBe(0)
+    }
+  })
+
+  it.skipIf(skipOnWindows)('refuses a release object with no assets array', async () => {
+    const metadata = await makeReleaseMetadata({
+      tag: 'v1.2.3',
+      version: '1.2.3',
+      assetEntries: [],
+    })
+    const result = await runMetadata({ tag: 'v1.2.3', metadata })
+
+    expect(result.status, result.output).not.toBe(0)
+    expect(result.output).toContain('not exactly')
+  })
+
+  it.skipIf(skipOnWindows)('refuses malformed asset entries without printing them', async () => {
+    const metadata = await makeReleaseMetadata({
+      tag: 'v1.2.3',
+      version: '1.2.3',
+      assetEntries: [null, { name: 42 }, { name: LATEST_FILE_NAME }],
+    })
+    const result = await runMetadata({ tag: 'v1.2.3', metadata })
+
+    expect(result.status, result.output).not.toBe(0)
+    expect(result.output).toContain('not exactly')
+    expect(result.output).not.toContain('browser_download_url')
+    expect(result.output).not.toContain('"name"')
   })
 })
