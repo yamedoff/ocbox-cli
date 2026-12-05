@@ -31,6 +31,7 @@ import {
   readdir,
   realpath,
   rm,
+  stat,
   writeFile,
 } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -844,7 +845,14 @@ async function liveSmoke({ packageRoot }) {
   return result
 }
 
-const fakeCliSource = `import { appendFileSync, readFileSync, realpathSync } from 'node:fs'
+/** Captures a directory's identity while it exists, not its OS-specific spelling. */
+async function directoryIdentity(path) {
+  const canonical = await realpath(path)
+  const metadata = await stat(canonical)
+  return `${metadata.dev}:${metadata.ino}`
+}
+
+const fakeCliSource = `import { appendFileSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 
 const argv = process.argv.slice(2)
@@ -860,6 +868,13 @@ if (process.env.OCBOX_STATE_DIR) {
     setupProof = null
   }
 }
+let cwdIdentity = null
+try {
+  const metadata = statSync(realpathSync(process.cwd()))
+  cwdIdentity = metadata.dev + ':' + metadata.ino
+} catch {
+  cwdIdentity = process.cwd()
+}
 let cwdReal = null
 try {
   cwdReal = realpathSync(process.cwd())
@@ -872,6 +887,7 @@ if (logPath) appendFileSync(
     command,
     args: argv.slice(1),
     cwd: process.cwd(),
+    cwdIdentity,
     cwdReal,
     home: process.env.HOME,
     state: process.env.OCBOX_STATE_DIR,
@@ -1315,6 +1331,7 @@ async function journeySelfTest(root, fake) {
       proofPath,
       JSON.stringify({
         cwd: context.cwd,
+        cwdIdentity: await directoryIdentity(context.cwd),
         cwdReal: await realpath(context.cwd),
         root: context.root,
         home: context.env.HOME,
@@ -1381,14 +1398,19 @@ async function journeySelfTest(root, fake) {
   assert.equal(journeyEnv.OCB_STAGING_CLI_TOKEN, hostileStagingSentinel)
 
   // Every child saw the same scrubbed environment and inherited no staging name.
-  // macOS reports a symlink-free /private/var cwd to a child, so the workspace
-  // compares by the real path each side saw while the directory still existed.
+  // Capture the workspace's filesystem identity before the journey removes it:
+  // a POSIX symlink may produce different path strings, and Windows may spell
+  // one directory using its long name or its 8.3 alias (RUNNER~1/runneradmin).
   const childEntries = journeyLog.filter((entry) => entry.command !== 'setup')
   assert.equal(childEntries.length, 8, 'every CLI command must log its environment')
   for (const entry of childEntries) {
     assert.equal(entry.state, recorded.state, 'every command must use the setup state dir')
     assert.equal(entry.home, recorded.home, 'every command must use the setup home dir')
-    assert.equal(entry.cwdReal, setupContext.cwdReal, 'every command must use the same workspace')
+    assert.equal(
+      entry.cwdIdentity,
+      setupContext.cwdIdentity,
+      'every command must use the same workspace',
+    )
     assert.equal(entry.apiUrl, 'https://api.staging.example.test')
     assert.deepEqual(
       entry.stagingNames,
