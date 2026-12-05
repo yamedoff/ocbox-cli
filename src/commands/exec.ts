@@ -103,19 +103,18 @@ async function lifecycleContext(runtime: RuntimeFlags): Promise<{
 }
 
 /**
- * `ocbox exec` never invokes a local shell. Structured argv is carried unchanged
- * to the execution runner, which drives the provider-neutral streaming/exit
- * contract. Host flags are parsed only for config/state discovery.
+ * Removes the `--session` selection from an exec token stream. The exec grammar
+ * accepts only a local UUID/ULID there, while `--session` also names a hosted
+ * `ses_`/`bnd_` reference; the command resolves such a reference itself, so the
+ * grammar must not see it. Dropping the flag (rather than substituting another
+ * ID) leaves the parsed `sessionId` null, and the runner's own target/session
+ * identity check then compares nothing against a value the user never typed.
+ * Only tokens before `--` are inspected; tokens after it are remote argv and
+ * are never rewritten. A `--session` with no value, or one immediately
+ * followed by `--`, is left in place so the grammar reports its own missing
+ * value instead of the separator being consumed.
  */
-/**
- * Replaces the `--session` value in an exec token stream, keeping the flag's
- * original spelling. Only the value is touched; tokens after `--` are remote
- * argv and never rewritten.
- */
-export function rewriteSessionReference(
-  input: readonly string[],
-  sessionId: string,
-): readonly string[] {
+export function withoutSessionReference(input: readonly string[]): readonly string[] {
   const out: string[] = []
   for (let index = 0; index < input.length; index += 1) {
     const token = input[index] ?? ''
@@ -124,19 +123,25 @@ export function rewriteSessionReference(
       break
     }
     if (token === '--session') {
-      out.push(token, sessionId)
-      index += 1
+      const value = input[index + 1]
+      if (value !== undefined && value !== '--') {
+        index += 1
+        continue
+      }
+      out.push(token)
       continue
     }
-    if (token.startsWith('--session=')) {
-      out.push(`--session=${sessionId}`)
-      continue
-    }
+    if (token.startsWith('--session=') && token.length > '--session='.length) continue
     out.push(token)
   }
   return out
 }
 
+/**
+ * `ocbox exec` never invokes a local shell. Structured argv is carried unchanged
+ * to the execution runner, which drives the provider-neutral streaming/exit
+ * contract. Host flags are parsed only for config/state discovery.
+ */
 export default class Exec extends OcboxCommand {
   static override description =
     "Execute a program in the selected Session Sandbox; for example: ocbox exec -- npm test\n\nBy default commands run in the box's workspace folder, where `ocbox sync push` puts the files.\n\nTokens after `--` are passed to the remote program verbatim as a structured argv array; they are never evaluated by any shell. Use `--shell COMMAND` for an explicit Bash command string."
@@ -177,19 +182,16 @@ export default class Exec extends OcboxCommand {
     }
     const tokens = executionTokens(this.argv)
     // The exec grammar accepts a local UUID/ULID for --session only. A hosted
-    // `ses_`/`bnd_` reference is swapped for a placeholder so the grammar
-    // passes, then resolved to its local Session inside the target resolver:
-    // every resolution failure is reported by the execution boundary exactly
-    // like any other pre-start failure.
+    // `ses_`/`bnd_` reference is resolved to its local Session inside the
+    // target resolver, so the grammar is given the token stream without that
+    // selection: every resolution failure is reported by the execution
+    // boundary exactly like any other pre-start failure.
     const reference = rawSessionReference(tokens)
     let hostedReference: string | undefined
     if (reference !== undefined && !SessionIdSchema.safeParse(reference).success) {
       hostedReference = reference
     }
-    const input =
-      hostedReference === undefined
-        ? tokens
-        : rewriteSessionReference(tokens, '00000000-0000-4000-8000-000000000000')
+    const input = hostedReference === undefined ? tokens : withoutSessionReference(tokens)
     const exitCode = await runExecutionCommand(
       input,
       async (arguments_) => {

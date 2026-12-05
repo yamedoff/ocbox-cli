@@ -15,7 +15,7 @@ import { FakeSandboxProvider } from '../../src/providers/fake/index.js'
 import { ProviderRegistry } from '../../src/providers/index.js'
 import { OcboxSandboxProvider } from '../../src/providers/ocbox/provider.js'
 import { parseExecArguments } from '../../src/execution/cli-arguments.js'
-import { rawSessionReference, rewriteSessionReference } from '../../src/commands/exec.js'
+import { rawSessionReference, withoutSessionReference } from '../../src/commands/exec.js'
 import {
   errorResponse,
   HOSTED_PROJECT,
@@ -244,9 +244,36 @@ describe('A3: one resolver accepts local, ses_ and bnd_ ids', () => {
     expect(rawSessionReference(tokens)).toBe(SES_ID)
     // The grammar rejects the hosted id itself...
     expect(() => parseExecArguments(tokens)).toThrow()
-    // ...so the command pre-resolves it and swaps in a local id.
-    const rewritten = rewriteSessionReference(tokens, LOCAL_SESSION)
-    expect(parseExecArguments(rewritten).sessionId).toBe(LOCAL_SESSION)
+    // ...so the command pre-resolves it from the token stream and gives the
+    // grammar the selection removed, not a placeholder ID: the runner's own
+    // target/session identity check must not compare a value the user never
+    // typed against the Session that was resolved.
+    const stripped = withoutSessionReference(tokens)
+    expect(parseExecArguments(stripped).sessionId).toBeNull()
+    expect(parseExecArguments(stripped).command).toEqual({ mode: 'argv', argv: ['tool'] })
+  })
+
+  it('removes --session in both spellings and leaves remote argv untouched', () => {
+    expect(withoutSessionReference(['--session', SES_ID, '--json', '--', 'tool'])).toEqual([
+      '--json',
+      '--',
+      'tool',
+    ])
+    expect(withoutSessionReference(['--session=ses_x', '--', 'tool'])).toEqual(['--', 'tool'])
+    // A missing value is left in place so the grammar reports it, and a value
+    // after `--` is remote argv, never a selection.
+    expect(withoutSessionReference(['--session', '--', 'tool'])).toEqual([
+      '--session',
+      '--',
+      'tool',
+    ])
+    expect(withoutSessionReference(['--session'])).toEqual(['--session'])
+    expect(withoutSessionReference(['--json', '--', '--session', SES_ID])).toEqual([
+      '--json',
+      '--',
+      '--session',
+      SES_ID,
+    ])
   })
 })
 
