@@ -62,10 +62,13 @@ jobs:
           RELEASE_CHECK: ${{ inputs.release_check }}
         run: |
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
-            case "$INPUT_TAG" in
-              v[0-9]*) ;;
-              *) echo "::error::Tag input must look like v1.2.3."; exit 1 ;;
-            esac
+            # v<major>.<minor>.<patch>, with the -prerelease/+build suffix
+            # src/version/version.ts accepts. A v[0-9]* glob would also accept
+            # v1garbage, and the tag must equal v<package.json version> anyway.
+            if [[ ! "$INPUT_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?$ ]]; then
+              echo "::error::Tag input must look like v1.2.3."
+              exit 1
+            fi
             if ! git rev-parse --verify --quiet "refs/tags/$INPUT_TAG" >/dev/null; then
               echo "::error::Tag $INPUT_TAG does not exist."
               exit 1
