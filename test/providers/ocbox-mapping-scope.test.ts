@@ -9,7 +9,7 @@ import { credentialFromTokenPair } from '../../src/auth/token-manager.js'
 import { ProjectIdSchema, SandboxIdSchema } from '../../src/contracts.js'
 import { LifecycleStore } from '../../src/lifecycle/store.js'
 import { createOcboxProvider } from '../../src/providers/ocbox/factory.js'
-import { tokenPair } from '../auth/doubles.js'
+import { deferred, tokenPair } from '../auth/doubles.js'
 import {
   HOSTED_PROJECT,
   HOSTED_SANDBOX,
@@ -178,12 +178,18 @@ async function seedLegacyMapping(root: string): Promise<void> {
  * A stub hosted API. `sessions` maps a hosted Session id to the accounts whose
  * token may read it; a token that is not listed gets the server's own 403, the
  * same refusal a real account switch produces. `failWith` makes every session
- * read answer that status instead, to model an unhealthy service.
+ * read answer that status instead, to model an unhealthy service. `respond`
+ * replaces the session answer entirely, for adversarial bodies and for holding
+ * a response open while another writer races the migration.
  */
 function stubApi(
   options: {
     readonly sessions?: Readonly<Record<string, readonly string[]>>
     readonly failWith?: number
+    readonly respond?: (
+      input: unknown,
+      init: RequestInit | undefined,
+    ) => Promise<Response> | undefined
   } = {},
 ): { calls: string[] } {
   const calls: string[] = []
@@ -197,6 +203,8 @@ function stubApi(
       const authorization = new Headers(init?.headers).get('authorization') ?? ''
       const token = authorization.replace(/^Bearer /, '')
       if (url.pathname.endsWith(`/sessions/${HOSTED_SESSION}`)) {
+        const custom = options.respond?.(input, init)
+        if (custom !== undefined) return custom
         if (options.failWith !== undefined)
           return errorResponse('SERVICE_UNAVAILABLE', options.failWith)
         const allowed = sessions[HOSTED_SESSION] ?? []
@@ -587,5 +595,121 @@ describe('hosted mapping scope', () => {
     await expect(provider.hostedSessionIdForLocalSession(LOCAL_IDS.session)).resolves.toBe(
       'sess_newer_1',
     )
+  })
+
+  it('does not import or delete a replacement written while the ownership read was in flight', async () => {
+    if (directory === undefined) throw new Error('missing test directory')
+    const environment = environmentFor(directory)
+    await seedLogin(directory)
+    await seedLegacyMapping(directory)
+    const aliceLegacy = await legacyScope(directory)
+    const stable = await stableScope(directory)
+    const store = new LifecycleStore(directory, ProjectIdSchema.parse(LOCAL_IDS.project))
+    const sandboxId = SandboxIdSchema.parse(LOCAL_IDS.sandbox)
+    // Hold the ownership response open, then replace the same-keyed record
+    // with a newer generation before releasing it. The migration verified the
+    // old snapshot; it must not import that snapshot or delete the replacement.
+    const held = deferred<void>()
+    const released = deferred<void>()
+    stubApi({
+      respond: async () => {
+        held.resolve()
+        await released.promise
+        return jsonResponse(hostedSessionFixture())
+      },
+    })
+    const provider = createOcboxProvider({
+      apiUrl: ISSUER,
+      environment,
+      projectId: HOSTED_PROJECT,
+      stateDirectory: directory,
+    })
+    provider.bindLifecycleStore(store)
+    const lookup = provider.hostedSessionIdForLocalSession(LOCAL_IDS.session)
+    await held.promise
+    await store.update((state) => {
+      const bucket = state.hostedMappings[aliceLegacy]
+      if (bucket === undefined) throw new Error('the legacy bucket is missing')
+      bucket[sandboxId] = {
+        ...bucket[sandboxId],
+        hostedSandboxId: 'sbx_replacement',
+        hostedSessionId: 'sess_replacement',
+        updatedAt: new Date(Date.now() + 60_000).toISOString(),
+      } as never
+      return state
+    })
+    released.resolve()
+    await lookup
+    const state = await store.load()
+    // The replacement is still in the legacy bucket, untouched.
+    expect(state.hostedMappings[aliceLegacy]?.[sandboxId]?.hostedSessionId).toBe('sess_replacement')
+    // The stale snapshot was not imported into the stable scope.
+    expect(state.hostedMappings[stable]?.[sandboxId]).toBeUndefined()
+  })
+
+  it('refuses a session response that names a different id', async () => {
+    if (directory === undefined) throw new Error('missing test directory')
+    const environment = environmentFor(directory)
+    await seedLogin(directory)
+    await seedLegacyMapping(directory)
+    const aliceLegacy = await legacyScope(directory)
+    // A schema-valid 200 for another Session with the same project and primary
+    // sandbox proves nothing about the requested record.
+    stubApi({
+      respond: async () => jsonResponse(hostedSessionFixture({ id: 'sess_somebody_else' })),
+    })
+    const store = new LifecycleStore(directory, ProjectIdSchema.parse(LOCAL_IDS.project))
+    const provider = createOcboxProvider({
+      apiUrl: ISSUER,
+      environment,
+      projectId: HOSTED_PROJECT,
+      stateDirectory: directory,
+    })
+    provider.bindLifecycleStore(store)
+    await expect(
+      provider.hostedSessionIdForLocalSession(LOCAL_IDS.session),
+    ).resolves.toBeUndefined()
+    const state = await store.load()
+    expect(state.hostedMappings[aliceLegacy]).toBeDefined()
+  })
+
+  it('aborts when the account switches during the final ownership read', async () => {
+    if (directory === undefined) throw new Error('missing test directory')
+    const environment = environmentFor(directory)
+    await seedLogin(directory, { subject: 'user-alice', token: DEFAULT_TOKEN })
+    await seedLegacyMapping(directory)
+    const aliceLegacy = await legacyScope(directory)
+    const aliceStable = await stableScope(directory)
+    const store = new LifecycleStore(directory, ProjectIdSchema.parse(LOCAL_IDS.project))
+    // Hold Alice's ownership response open, switch the real metadata and
+    // credential stores to Bob, then release it. The migration must not write
+    // or return Alice's mapping under either account.
+    const held = deferred<void>()
+    const released = deferred<void>()
+    stubApi({
+      respond: async () => {
+        held.resolve()
+        await released.promise
+        return jsonResponse(hostedSessionFixture())
+      },
+    })
+    const provider = createOcboxProvider({
+      apiUrl: ISSUER,
+      environment,
+      projectId: HOSTED_PROJECT,
+      stateDirectory: directory,
+    })
+    provider.bindLifecycleStore(store)
+    const lookup = provider.hostedSessionIdForLocalSession(LOCAL_IDS.session)
+    await held.promise
+    await seedLogin(directory, { subject: 'user-bob', token: 'b'.repeat(48) })
+    const bobStable = await stableScope(directory)
+    released.resolve()
+    await expect(lookup).rejects.toMatchObject({ code: 'AUTH_FORBIDDEN' })
+    const state = await store.load()
+    // Nothing was written for either account, and Alice's legacy bucket stays.
+    expect(state.hostedMappings[aliceStable]).toBeUndefined()
+    expect(state.hostedMappings[bobStable]).toBeUndefined()
+    expect(state.hostedMappings[aliceLegacy]).toBeDefined()
   })
 })
