@@ -74,8 +74,53 @@ export function failureEvidence(error) {
         error.unexpectedParameterCount > 0
           ? { unexpectedParameterCount: error.unexpectedParameterCount }
           : {}),
+        ...(error.check === 'scratch_root_removal' &&
+        typeof error.removalErrorCode === 'string' &&
+        /^[A-Z_]{1,32}$/.test(error.removalErrorCode)
+          ? { removalErrorCode: error.removalErrorCode }
+          : {}),
       }
     : { failure: 'operation_failed' }
+}
+
+/** Runs every teardown, then throws only the first failure. */
+export async function firstFailure(teardowns) {
+  let primary
+  for (const teardown of teardowns) {
+    try {
+      await teardown()
+    } catch (error) {
+      primary ??= error
+    }
+  }
+  if (primary) throw primary
+}
+
+/**
+ * The isolated environment points `tmpdir()` inside the scratch root, so a
+ * detached helper the installed CLI starts from there can outlive the journey
+ * and keep those directories open; Windows refuses to delete a process's
+ * working directory. Node's recursive `rm` then retries the whole tree up to
+ * `maxRetries` times with a growing delay, re-walking it on every pass, which
+ * is the ~66 s `cleanup` failure this journey hit. Remove in bounded passes
+ * instead, and report a persistent failure with its platform error code rather
+ * than the generic operation label.
+ */
+export async function removeScratchRoot(root, { attempts = 6, delayMs = 250, remove = rm } = {}) {
+  let lastError
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    try {
+      await remove(root, { recursive: true, force: true, maxRetries: 2, retryDelay: 100 })
+      return
+    } catch (error) {
+      lastError = error
+      if (attempt < attempts) await delay(delayMs * attempt)
+    }
+  }
+  const failure = new CheckFailure('scratch_root_removal')
+  const code = lastError?.code
+  if (typeof code === 'string' && /^[A-Z_]{1,32}$/.test(code)) failure.removalErrorCode = code
+  throw failure
 }
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -164,6 +209,13 @@ export function privateEnvironment(root) {
     TMPDIR: join(root, 'tmp'),
     TEMP: join(root, 'tmp'),
     TMP: join(root, 'tmp'),
+    // `ocbox exec` may start the optional warm-session daemon detached with
+    // `cwd: tmpdir()`. Inside this journey that working directory is the
+    // scratch root, and Windows refuses to delete a process's current
+    // directory; the one-shot journey has no one to shut the daemon down
+    // afterwards, so it must not start here. Other harnesses that exercise the
+    // daemon own its process and stop it explicitly.
+    OCBOX_WARM: '0',
     NO_COLOR: '1',
     NPM_CONFIG_USERCONFIG: join(root, 'npmrc'),
     NPM_CONFIG_GLOBALCONFIG: join(root, 'global-npmrc'),
@@ -1287,16 +1339,12 @@ export async function main(argv, { loginFault } = {}) {
     }
     await step('cleanup', async () => {
       for (const child of children) child.kill('SIGKILL')
-      try {
-        if (mock) mock.assertComplete(steps)
-      } finally {
-        try {
-          if (mock) await mock.stop()
-          if (registry) await registry.stop()
-        } finally {
-          await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
-        }
-      }
+      await firstFailure([
+        () => mock?.assertComplete(steps),
+        () => mock?.stop(),
+        () => registry?.stop(),
+        () => removeScratchRoot(root),
+      ])
     })
     process.removeListener('SIGINT', interrupt)
     process.removeListener('SIGTERM', interrupt)
