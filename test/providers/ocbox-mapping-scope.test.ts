@@ -15,6 +15,7 @@ import {
   HOSTED_SANDBOX,
   HOSTED_SESSION,
   LOCAL_IDS,
+  errorResponse,
   hostedSessionFixture,
   jsonResponse,
   operationContext,
@@ -54,18 +55,40 @@ function environmentFor(root: string): NodeJS.ProcessEnv {
 }
 
 const SUBJECT = 'user-alice'
+/** The access token `tokenPair('a')` mints, which the default login carries. */
+const DEFAULT_TOKEN = 'a'.repeat(48)
+/**
+ * The generation timestamps every seeded login shares by default. They are
+ * what origin/main hashed into the legacy key, so two accounts seeded with the
+ * same value deliberately produce the SAME legacy key — the condition the
+ * ownership gate must survive.
+ */
+const GENERATION_AT = Date.parse('2026-12-01T00:00:00.000Z')
 
 async function seedLogin(
   root: string,
-  options: { readonly subject?: string | null; readonly now?: number } = {},
+  options: {
+    readonly subject?: string | null
+    /** The generation time the metadata records; the legacy key hashes it. */
+    readonly now?: number
+    /** The access token the seeded credential carries; the stub keys on it. */
+    readonly token?: string
+  } = {},
 ): Promise<{ expiresAt: string; updatedAt: string }> {
   const environment = environmentFor(root)
   const endpoints = protocolEndpointsFromIssuer(ISSUER)
   const identity = defaultCredentialKey()
-  const now = options.now ?? Date.now()
+  const generationAt = options.now ?? GENERATION_AT
+  // The credential itself is minted now, so it is valid and no refresh runs;
+  // only the metadata's generation facts are pinned, because those are what
+  // the legacy key hashes.
   const credential = credentialFromTokenPair(
-    { ...tokenPair('a'), scope: endpoints.scopes.join(' ') },
-    now,
+    {
+      ...tokenPair('a'),
+      ...(options.token === undefined ? {} : { accessToken: options.token }),
+      scope: endpoints.scopes.join(' '),
+    },
+    Date.now(),
   )
   await createCredentialStore(environment).set(identity, credential)
   // `null` seeds a login that never confirmed its subject; an omitted option
@@ -73,13 +96,13 @@ async function seedLogin(
   const subject = options.subject === undefined ? SUBJECT : options.subject
   const metadata = AuthMetadataSchema.parse({
     clientId: endpoints.clientId,
-    expiresAt: credential.expiresAt,
+    expiresAt: new Date(generationAt + 900_000).toISOString(),
     identity,
     issuer: endpoints.issuer,
     schemaVersion: 1,
     scopes: [...endpoints.scopes],
     ...(subject === null ? {} : { subject }),
-    updatedAt: new Date(now).toISOString(),
+    updatedAt: new Date(generationAt).toISOString(),
   })
   await new AuthMetadataStore(join(root, 'auth.json')).save(metadata)
   return { expiresAt: metadata.expiresAt ?? '', updatedAt: metadata.updatedAt }
@@ -151,15 +174,35 @@ async function seedLegacyMapping(root: string): Promise<void> {
   })
 }
 
-function stubApi(): { calls: string[] } {
+/**
+ * A stub hosted API. `sessions` maps a hosted Session id to the accounts whose
+ * token may read it; a token that is not listed gets the server's own 403, the
+ * same refusal a real account switch produces. `failWith` makes every session
+ * read answer that status instead, to model an unhealthy service.
+ */
+function stubApi(
+  options: {
+    readonly sessions?: Readonly<Record<string, readonly string[]>>
+    readonly failWith?: number
+  } = {},
+): { calls: string[] } {
   const calls: string[] = []
+  // The default login's token is the one `tokenPair('a')` mints.
+  const sessions = options.sessions ?? { [HOSTED_SESSION]: [DEFAULT_TOKEN] }
   vi.stubGlobal(
     'fetch',
-    vi.fn(async (input: unknown) => {
+    vi.fn(async (input: unknown, init?: RequestInit) => {
       const url = new URL(String(input))
       calls.push(url.pathname)
-      if (url.pathname.endsWith(`/sessions/${HOSTED_SESSION}`))
+      const authorization = new Headers(init?.headers).get('authorization') ?? ''
+      const token = authorization.replace(/^Bearer /, '')
+      if (url.pathname.endsWith(`/sessions/${HOSTED_SESSION}`)) {
+        if (options.failWith !== undefined)
+          return errorResponse('SERVICE_UNAVAILABLE', options.failWith)
+        const allowed = sessions[HOSTED_SESSION] ?? []
+        if (!allowed.includes(token)) return errorResponse('FORBIDDEN', 403)
         return jsonResponse(hostedSessionFixture())
+      }
       return jsonResponse({ data: [], nextCursor: null })
     }),
   )
@@ -339,8 +382,8 @@ describe('hosted mapping scope', () => {
     const environment = environmentFor(directory)
     // A CLI upgraded from origin/main finds its running box under the old
     // scope, which hashed the volatile metadata timestamps. The first read
-    // moves it into the stable scope, so the box is reachable and the old
-    // bucket is gone.
+    // proves ownership through the hosted Session and moves it into the
+    // stable scope, so the box is reachable and the old bucket is gone.
     await seedLogin(directory)
     await seedLegacyMapping(directory)
     stubApi()
@@ -406,23 +449,28 @@ describe('hosted mapping scope', () => {
     )
   })
 
-  it('never merges another account or project through the legacy key', async () => {
+  it('does not hand a legacy mapping to a different account with the same legacy key', async () => {
     if (directory === undefined) throw new Error('missing test directory')
     const environment = environmentFor(directory)
-    // A legacy bucket written by another account (or another project) must not
-    // be reachable through this login's legacy key: the key names the issuer,
-    // identity, project and generation, so a different subject or project
-    // computes a different key and the bucket stays isolated.
-    // Distinct login generations: the legacy key hashes the timestamps, so
-    // Bob's login must not reproduce Alice's key. Explicit times keep the test
-    // independent of how fast the two logins run.
-    const aliceAt = Date.now() - 120_000
-    await seedLogin(directory, { subject: 'user-alice', now: aliceAt })
+    // The reviewer's exact case. Production uses one fixed credential identity
+    // and the legacy key hashes only issuer, identity, generation and project,
+    // so Alice and Bob — same machine, same project, same generation — compute
+    // the SAME legacy key. The key therefore proves nothing about ownership;
+    // only the hosted read can.
+    await seedLogin(directory, { subject: 'user-alice', token: 'a'.repeat(48) })
     await seedLegacyMapping(directory)
     const aliceLegacy = await legacyScope(directory)
-    stubApi()
+    const aliceStable = await stableScope(directory)
+    // The stub lets only Alice's token read her Session.
+    stubApi({ sessions: { [HOSTED_SESSION]: ['a'.repeat(48)] } })
     const store = new LifecycleStore(directory, ProjectIdSchema.parse(LOCAL_IDS.project))
-    await seedLogin(directory, { subject: 'user-bob', now: aliceAt + 60_000 })
+    // Bob signs in with the same generation timestamps and a different token.
+    await seedLogin(directory, { subject: 'user-bob', token: 'b'.repeat(48) })
+    const bobStable = await stableScope(directory)
+    // The two accounts really do share the legacy key — the condition under
+    // test — while their stable scopes differ.
+    expect(await legacyScope(directory)).toBe(aliceLegacy)
+    expect(bobStable).not.toBe(aliceStable)
     const bob = createOcboxProvider({
       apiUrl: ISSUER,
       environment,
@@ -431,8 +479,113 @@ describe('hosted mapping scope', () => {
     })
     bob.bindLifecycleStore(store)
     await expect(bob.hostedSessionIdForLocalSession(LOCAL_IDS.session)).resolves.toBeUndefined()
-    // Bob's read did not consume Alice's legacy bucket.
+    // Bob's read neither copied nor deleted Alice's legacy bucket.
+    const afterBob = await store.load()
+    expect(afterBob.hostedMappings[aliceLegacy]).toBeDefined()
+    expect(afterBob.hostedMappings[bobStable]).toBeUndefined()
+    // Alice signs back in and still migrates her own box.
+    await seedLogin(directory, { subject: 'user-alice', token: 'a'.repeat(48) })
+    const alice = createOcboxProvider({
+      apiUrl: ISSUER,
+      environment,
+      projectId: HOSTED_PROJECT,
+      stateDirectory: directory,
+    })
+    alice.bindLifecycleStore(store)
+    await expect(alice.hostedSessionIdForLocalSession(LOCAL_IDS.session)).resolves.toBe(
+      HOSTED_SESSION,
+    )
+    const afterAlice = await store.load()
+    expect(afterAlice.hostedMappings[aliceStable]).toBeDefined()
+    expect(afterAlice.hostedMappings[aliceLegacy]).toBeUndefined()
+  })
+
+  it('fails closed when ownership cannot be established', async () => {
+    if (directory === undefined) throw new Error('missing test directory')
+    const environment = environmentFor(directory)
+    await seedLogin(directory)
+    await seedLegacyMapping(directory)
+    const aliceLegacy = await legacyScope(directory)
+    // An unhealthy service proves nothing about ownership: the read must fail
+    // rather than import or drop the record.
+    stubApi({ failWith: 503 })
+    const store = new LifecycleStore(directory, ProjectIdSchema.parse(LOCAL_IDS.project))
+    const provider = createOcboxProvider({
+      apiUrl: ISSUER,
+      environment,
+      projectId: HOSTED_PROJECT,
+      stateDirectory: directory,
+    })
+    provider.bindLifecycleStore(store)
+    await expect(provider.hostedSessionIdForLocalSession(LOCAL_IDS.session)).rejects.toMatchObject({
+      code: 'PROVIDER_UNAVAILABLE',
+    })
     const state = await store.load()
-    expect(Object.keys(state.hostedMappings)).toContain(aliceLegacy)
+    expect(state.hostedMappings[aliceLegacy]).toBeDefined()
+    expect(Object.keys(state.hostedMappings)).toEqual([aliceLegacy])
+  })
+
+  it('leaves a legacy record whose hosted Session is gone for its rightful account', async () => {
+    if (directory === undefined) throw new Error('missing test directory')
+    const environment = environmentFor(directory)
+    await seedLogin(directory)
+    await seedLegacyMapping(directory)
+    const aliceLegacy = await legacyScope(directory)
+    // A 404 is a definitive "not this login's box": the record stays put and
+    // the read simply sees no mapping, rather than deleting evidence.
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: unknown) => {
+        const url = new URL(String(input))
+        if (url.pathname.endsWith(`/sessions/${HOSTED_SESSION}`))
+          return errorResponse('NOT_FOUND', 404)
+        return jsonResponse({ data: [], nextCursor: null })
+      }),
+    )
+    const store = new LifecycleStore(directory, ProjectIdSchema.parse(LOCAL_IDS.project))
+    const provider = createOcboxProvider({
+      apiUrl: ISSUER,
+      environment,
+      projectId: HOSTED_PROJECT,
+      stateDirectory: directory,
+    })
+    provider.bindLifecycleStore(store)
+    await expect(
+      provider.hostedSessionIdForLocalSession(LOCAL_IDS.session),
+    ).resolves.toBeUndefined()
+    const state = await store.load()
+    expect(state.hostedMappings[aliceLegacy]).toBeDefined()
+  })
+
+  it('keeps a stable-scope record when a legacy record shares its local id', async () => {
+    if (directory === undefined) throw new Error('missing test directory')
+    const environment = environmentFor(directory)
+    await seedLogin(directory)
+    await seedLegacyMapping(directory)
+    // A newer record already in the stable scope wins; the legacy copy is not
+    // allowed to overwrite it, and the bucket is left for its owner.
+    const store = new LifecycleStore(directory, ProjectIdSchema.parse(LOCAL_IDS.project))
+    const stable = await stableScope(directory)
+    const sandboxId = SandboxIdSchema.parse(LOCAL_IDS.sandbox)
+    await store.update((state) => {
+      state.hostedMappings[stable] = {
+        [sandboxId]: {
+          ...(mappingRecord(state)[sandboxId] as Record<string, unknown>),
+          hostedSessionId: 'sess_newer_1',
+        },
+      } as never
+      return state
+    })
+    stubApi({ sessions: { [HOSTED_SESSION]: [SUBJECT] } })
+    const provider = createOcboxProvider({
+      apiUrl: ISSUER,
+      environment,
+      projectId: HOSTED_PROJECT,
+      stateDirectory: directory,
+    })
+    provider.bindLifecycleStore(store)
+    await expect(provider.hostedSessionIdForLocalSession(LOCAL_IDS.session)).resolves.toBe(
+      'sess_newer_1',
+    )
   })
 })

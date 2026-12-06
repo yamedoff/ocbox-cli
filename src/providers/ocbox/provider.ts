@@ -24,6 +24,7 @@ import {
   ProviderSandboxIdSchema,
   type RequestId,
   RequestIdSchema,
+  type SandboxId,
   SandboxIdSchema,
   type SessionId,
   SessionIdSchema,
@@ -593,14 +594,22 @@ export class OcboxSandboxProvider implements SandboxProvider {
 
   /**
    * Moves the mappings an earlier CLI version wrote under a scope that hashed
-   * volatile metadata timestamps into the current stable scope. Runs once per
-   * provider instance, before the first mapping read, and only when the caller
-   * supplied the legacy key: that key names this issuer, credential identity,
-   * project and login generation, so it can never reach another account's or
-   * project's bucket. A record already present in the stable scope wins, so a
-   * migration can never overwrite newer state; the legacy bucket is removed
-   * only after its records are copied, and only when it is not the stable
-   * scope itself.
+   * volatile metadata timestamps into the current stable scope.
+   *
+   * The legacy key cannot prove ownership: origin/main hashed the issuer, the
+   * fixed credential identity, the timestamps and the project, but never the
+   * account, and the persisted record schema carries no owner either. Two
+   * accounts on one machine therefore share the legacy key, so copying the
+   * bucket on a key match would hand one account another's boxes.
+   *
+   * Ownership is established per record by the authoritative hosted read: the
+   * current token asks for the record's Session, and only a Session this login
+   * can read (same project, same primary binding) is imported. A record the
+   * server refuses, cannot be reached, or answers without the expected binding
+   * is left untouched in the legacy bucket for its rightful account, and the
+   * read fails closed rather than guessing. A record already present in the
+   * stable scope wins, so a migration never overwrites newer state; the legacy
+   * bucket is removed only when every one of its records was imported.
    */
   async #migrateLegacyMappings(scope: string): Promise<void> {
     if (this.#legacyMappingScope === undefined) return
@@ -610,20 +619,71 @@ export class OcboxSandboxProvider implements SandboxProvider {
         if (legacyScope === undefined || legacyScope === scope) return
         if (this.#lifecycleStore === undefined)
           throw new TypeError('Hosted mapping requires a lifecycle store')
-        await this.#lifecycleStore.update((state) => {
-          const legacy = state.hostedMappings[legacyScope]
-          if (legacy === undefined) return state
-          const current = state.hostedMappings[scope] ?? {}
-          const merged = { ...legacy, ...current }
-          const { [legacyScope]: _migrated, ...rest } = state.hostedMappings
-          return {
-            ...state,
-            hostedMappings: { ...rest, [scope]: merged },
+        const state = await this.#lifecycleStore.load()
+        const legacy = state.hostedMappings[legacyScope]
+        if (legacy === undefined) return
+        const current = state.hostedMappings[scope] ?? {}
+        const imported = new Map<SandboxId, SandboxRecord>()
+        for (const record of Object.values(legacy)) {
+          // A record already in the stable scope is newer state and wins.
+          if (current[record.localId] !== undefined) continue
+          if (!(await this.#ownsLegacyRecord(record))) continue
+          imported.set(record.localId, record)
+        }
+        // Nothing imported: leave the bucket exactly as it is. This is the
+        // common case for a second account on the same machine, whose legacy
+        // key matches but whose token cannot read the first account's boxes.
+        if (imported.size === 0) return
+        await this.#lifecycleStore.update((latest) => {
+          const bucket = latest.hostedMappings[legacyScope]
+          if (bucket === undefined) return latest
+          const merged = { ...(latest.hostedMappings[scope] ?? {}) }
+          for (const [localId, record] of imported) {
+            if (merged[localId] === undefined) merged[localId] = record
           }
+          // Keep every record this login could not claim where it is, so the
+          // account that owns it can still migrate it later.
+          const remaining: Record<SandboxId, SandboxRecord> = {}
+          for (const [localId, record] of Object.entries(bucket) as [SandboxId, SandboxRecord][]) {
+            if (!imported.has(localId)) remaining[localId] = record
+          }
+          const hostedMappings = { ...latest.hostedMappings, [scope]: merged }
+          if (Object.keys(remaining).length === 0) delete hostedMappings[legacyScope]
+          else hostedMappings[legacyScope] = remaining
+          return { ...latest, hostedMappings }
         })
       })()
     }
     await this.#legacyMigration
+  }
+
+  /**
+   * Whether the current login can read this legacy record's hosted Session with
+   * the expected primary binding.
+   *
+   * A definitive refusal (`SANDBOX_NOT_FOUND`, `AUTH_FORBIDDEN`) says the
+   * record is not this login's: it stays in the legacy bucket for its rightful
+   * account. Any other failure — an unreachable service, a 5xx, a timeout —
+   * proves nothing about ownership, so it propagates and the caller fails
+   * closed instead of guessing. A Session whose primary binding moved is not
+   * this record's box either, so it is left alone.
+   */
+  async #ownsLegacyRecord(record: SandboxRecord): Promise<boolean> {
+    let session: HostedSession
+    try {
+      session = await this.#getOwnedSession(record.hostedSessionId)
+    } catch (error) {
+      if (
+        error instanceof OcboxError &&
+        (error.code === 'SANDBOX_NOT_FOUND' || error.code === 'AUTH_FORBIDDEN')
+      ) {
+        return false
+      }
+      throw error
+    }
+    if (record.hostedSandboxId === undefined) return true
+    const primary = resolvePrimaryBinding(session)
+    return primary !== null && primary.sandboxId === record.hostedSandboxId
   }
 
   /**
