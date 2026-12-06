@@ -427,9 +427,10 @@ export function generateClient({ document, provenance, sha256 }) {
   lines.push(' * Node runtime. It never imports private implementation or domain code.')
   lines.push(' */')
   lines.push('')
-  lines.push(`export const OPENAPI_SOURCE_COMMIT = ${literal(provenance.sourceCommit)} as const`)
-  lines.push(`export const OPENAPI_CHECKSUM = ${literal(`sha256:${sha256}`)} as const`)
-  lines.push('')
+  // The pinned commit and checksum stay in the header comment and in
+  // openapi/PROVENANCE.json. They are deliberately not emitted as runtime
+  // constants: nothing imports them, and a 40-hex assignment reads as a key to
+  // the secret scanner, which then flags public revision provenance.
   lines.push('export interface ApiTransport {')
   lines.push('  fetch(input: string | URL | Request, init?: RequestInit): Promise<Response>')
   lines.push('}')

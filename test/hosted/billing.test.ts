@@ -38,6 +38,18 @@ describe('BillingStateSchema', () => {
     expect(parsed.creditMicroUsd).toBe('-1')
   })
 
+  it('accepts the allowance billing mode the beta-free plan publishes', () => {
+    const parsed = BillingStateSchema.parse({
+      plan: 'beta-free',
+      billing: 'allowance',
+      boxHoursUsed: 3.5,
+      boxHoursCap: 50,
+      month: '2026-12',
+    })
+    expect(parsed.billing).toBe('allowance')
+    expect(billingLine(parsed)).toContain('billing allowance')
+  })
+
   it('rejects a state the contract cannot mean', () => {
     expect(BillingStateSchema.safeParse({}).success).toBe(false)
     expect(BillingStateSchema.safeParse({ plan: '' }).success).toBe(false)

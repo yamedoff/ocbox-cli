@@ -116,6 +116,45 @@ export class AtomicJsonStore<Value> {
   }
 
   /**
+   * A guarded update for a caller whose mutation depends on state outside this
+   * file (an account boundary, a live login). The guard runs after the lock is
+   * acquired and after the file is read, and its result is checked
+   * synchronously in the same tick as the mutation: no await separates the
+   * guard's decision from the write.
+   *
+   * A refusal is a discriminated result with no value: nothing is initialized,
+   * mutated or written, so a missing file stays missing and the caller cannot
+   * mistake a synthesized default for real state. `initialize` runs only after
+   * the guard accepts and only when the file is absent, exactly once.
+   *
+   * The guard itself may await (it may re-read another store), but that await
+   * happens before the mutation, never between the check and the write. A
+   * caller that needs a check against live state must do the awaiting inside
+   * the guard, not before calling this method.
+   */
+  async updateGuarded<Guard>(
+    initialize: () => Value,
+    guard: () => Promise<
+      { readonly proceed: true; readonly value: Guard } | { readonly proceed: false }
+    >,
+    mutate: (current: Value, guard: Guard) => Value,
+    signal?: AbortSignal,
+  ): Promise<{ readonly applied: true; readonly value: Value } | { readonly applied: false }> {
+    return this.#lock.withLock(`${this.#path}.lock`, signal, async () => {
+      // Read the file before the guard so a guard can inspect current state,
+      // but do not synthesize a default yet: a refusal must leave a missing
+      // file missing and must not run the initializer at all.
+      const stored = await this.#read()
+      const decision = await guard()
+      if (!decision.proceed) return { applied: false }
+      const current = stored ?? this.#schema.parse(initialize())
+      const next = this.#schema.parse(mutate(current, decision.value))
+      await this.#write(next)
+      return { applied: true, value: next }
+    })
+  }
+
+  /**
    * Removes the underlying file under the same cross-process lock used by
    * load/update, so a reader never sees the file vanish mid-replacement and a
    * writer never resurrects it after a concurrent delete. On Windows,

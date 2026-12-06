@@ -22,7 +22,7 @@ import {
   AuthMetadataSchema,
   isPersistableAuthMetadata,
 } from './metadata.js'
-import type { CliOAuthClientPort, RevokeInput } from './oauth-client.js'
+import type { CliOAuthClientPort } from './oauth-client.js'
 import { codeChallengeS256, generateCodeVerifier, generateState } from './pkce.js'
 import type { BrowserOpenerPort } from './ports.js'
 import type { SessionGate } from './session-gate.js'
@@ -496,28 +496,51 @@ export class AuthSessionService {
         }
         if (client !== null) {
           // Revoke both halves as two best-effort calls. The refresh token ends the whole
-          // login on the server (revocation of one token revokes its family), and the access
-          // token is revoked explicitly so it stops working even when no refresh token was
-          // ever issued. A failure of one call does not skip the other, and neither blocks
-          // the local cleanup below.
-          const tokens = [credential.refreshToken, credential.accessToken].filter(
-            (token): token is string => typeof token === 'string' && token.length > 0,
-          )
-          let anyRevoked = false
-          let anyFailed = false
-          for (const token of tokens) {
-            const input: RevokeInput = {
-              token,
-              ...(options.signal === undefined ? {} : { signal: options.signal }),
-            }
+          // login on the server: revoking it revokes its family, and the family revocation
+          // deletes the access tokens linked to it. The access token is then revoked as a
+          // best-effort extra, so it stops working even when no refresh token was ever
+          // issued. A failure of one call does not skip the other, and neither blocks the
+          // local cleanup below.
+          //
+          // The refresh token's revocation is the authoritative one. When it succeeds the
+          // login is dead server-side, and the access-token call's failure must not be
+          // reported as a remote failure: the family revocation has usually already deleted
+          // that token, so the server answers `invalid_request` for a token that is gone
+          // precisely because the logout worked. Only when no refresh token was stored does
+          // the access token's own revocation decide. A failed refresh revocation still
+          // reports `remote_failed` even if the access token was revoked, because the
+          // refresh token may remain live and mint new access tokens.
+          const refreshToken = credential.refreshToken
+          const accessToken = credential.accessToken
+          const hasRefreshToken = typeof refreshToken === 'string' && refreshToken.length > 0
+          let refreshRevoked = false
+          let accessRevoked = false
+          if (hasRefreshToken) {
             try {
-              await client.revoke(input)
-              anyRevoked = true
+              await client.revoke({
+                token: refreshToken,
+                ...(options.signal === undefined ? {} : { signal: options.signal }),
+              })
+              refreshRevoked = true
             } catch {
-              anyFailed = true
+              // A failed refresh revocation leaves the family possibly live; the access
+              // token is still attempted below, and the reason stays truthful.
             }
           }
-          revoked = anyRevoked && !anyFailed
+          if (accessToken.length > 0) {
+            try {
+              await client.revoke({
+                token: accessToken,
+                ...(options.signal === undefined ? {} : { signal: options.signal }),
+              })
+              accessRevoked = true
+            } catch {
+              // Expected after a successful family revocation: the access token was
+              // deleted with its refresh row. It only decides the outcome when no
+              // refresh token was stored.
+            }
+          }
+          revoked = hasRefreshToken ? refreshRevoked : accessRevoked
           revocationReason = revoked ? 'revoked' : 'remote_failed'
         }
       }

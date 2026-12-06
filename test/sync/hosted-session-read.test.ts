@@ -109,7 +109,8 @@ async function seedHostedSession(options: { readonly stale?: boolean } = {}): Pr
       // the account directory without an identity read. Without it the
       // resolver would have to reach `/v1/me`, and a run that cannot confirm
       // the account fails closed (OCB-K16) rather than touching the shared
-      // root. The subject is not part of the provider's mapping scope.
+      // root. The subject is also part of the provider's mapping scope: it is
+      // the only per-user discriminator behind the fixed credential identity.
       subject: HOSTED_SUBJECT,
       updatedAt,
     }),
@@ -119,20 +120,16 @@ async function seedHostedSession(options: { readonly stale?: boolean } = {}): Pr
   // so the fixture must live in the same store for the command to see it.
   const localProject = projectIdForPath(root)
   const store = new LifecycleStore(stateDirectory, localProject)
-  // The provider factory derives its mapping scope from the login generation
-  // and the selected hosted project. The stored metadata — not the literal
-  // passed in — is authoritative: the schema reorders `identity`, and the
-  // hash is over that serialized order.
+  // The provider factory derives its mapping scope from the account boundary:
+  // the issuer, the credential identity, the verified account subject and the
+  // selected hosted project. The volatile metadata timestamps are deliberately
+  // excluded, so a token refresh never moves a running box's mapping. The
+  // stored metadata — not the literal passed in — is authoritative: the schema
+  // reorders `identity`, and the hash is over that serialized order.
   const metadata = await new AuthMetadataStore(join(stateDirectory, 'auth.json')).load()
   const scope = createHash('sha256')
     .update(
-      JSON.stringify([
-        endpoints.issuer,
-        metadata?.identity,
-        metadata?.updatedAt,
-        metadata?.expiresAt,
-        HOSTED_PROJECT,
-      ]),
+      JSON.stringify([endpoints.issuer, metadata?.identity, metadata?.subject, HOSTED_PROJECT]),
     )
     .digest('hex')
   await store.update((current) => ({

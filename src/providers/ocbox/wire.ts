@@ -8,6 +8,29 @@ import { z } from 'zod'
  * private provider SDK boundary.
  */
 
+/**
+ * The provider's own closed code, when a refusal names one: a bounded token,
+ * never provider text. The contract closes it to `^[a-z0-9_:.-]{1,64}$`, so a
+ * value outside that alphabet is contract drift rather than a provider message.
+ */
+const HostedProviderCodeSchema = z
+  .string()
+  .max(64)
+  .regex(/^[a-z0-9_:.-]{1,64}$/)
+
+/** One GPU size a refusal names as free right now (the contract's `GpuAlternative`). */
+export const HostedGpuAlternativeSchema = z
+  .strictObject({
+    sizeId: z.string().min(1).max(64),
+    gpu: z
+      .strictObject({
+        type: z.string().max(64),
+        count: z.number().int().min(1),
+      })
+      .readonly(),
+  })
+  .readonly()
+
 export const HostedSafeErrorSchema = z
   .strictObject({
     code: z.string().min(1).max(64),
@@ -18,12 +41,21 @@ export const HostedSafeErrorSchema = z
     retryAfterSeconds: z.number().int().min(0).optional(),
     nextStep: z.string().max(1024).optional(),
     executionId: z.string().max(128).optional(),
-    runningExecutionIds: z.array(z.string().max(128)).max(16).readonly().optional(),
-    limit: z.number().int().min(1).max(16).optional(),
+    // The contract allows 128 concurrent commands, so a full box's refusal can
+    // name 17–128 running executions; the older 16 cap made it unparsable.
+    runningExecutionIds: z.array(z.string().max(128)).max(128).readonly().optional(),
+    limit: z.number().int().min(1).max(128).optional(),
     limitName: z.string().max(128).optional(),
     limitValue: z.number().int().min(1).optional(),
     planId: z.string().max(128).optional(),
     snapshotId: z.string().max(128).optional(),
+    // A source sync conflict names the box-edited files it would replace; the
+    // list may be shorter than the exact count.
+    conflictPaths: z.array(z.string().max(4096)).max(50).readonly().optional(),
+    conflictCount: z.number().int().min(1).optional(),
+    // A refused GPU create names the sizes free right now, at most five.
+    gpuAlternatives: z.array(HostedGpuAlternativeSchema).max(5).readonly().optional(),
+    providerCode: HostedProviderCodeSchema.optional(),
   })
   .readonly()
 
@@ -124,6 +156,10 @@ export const HostedSessionSchema = z
         limitName: z.string().max(128).exactOptional(),
         limitValue: z.number().int().min(1).exactOptional(),
         retryAfterSeconds: z.number().int().min(0).exactOptional(),
+        // The provider's own closed code, when the refusal names one. A GPU
+        // capacity refusal carries `gpu_capacity_exhausted` here while its
+        // `reasonCode` reads `gpu_unavailable`, so the cause stays readable.
+        providerCode: HostedProviderCodeSchema.exactOptional(),
       })
       .readonly()
       .exactOptional(),
@@ -239,6 +275,7 @@ export const HostedExecutionResultSchema = z.discriminatedUnion('kind', [
 ])
 
 export type HostedSafeError = z.infer<typeof HostedSafeErrorSchema>
+export type HostedGpuAlternative = z.infer<typeof HostedGpuAlternativeSchema>
 export type HostedErrorEnvelope = z.infer<typeof HostedErrorEnvelopeSchema>
 export type HostedResourceLink = z.infer<typeof HostedResourceLinkSchema>
 export type HostedOperationState = z.infer<typeof HostedOperationStateSchema>

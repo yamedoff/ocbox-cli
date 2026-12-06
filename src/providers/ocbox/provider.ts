@@ -24,6 +24,7 @@ import {
   ProviderSandboxIdSchema,
   type RequestId,
   RequestIdSchema,
+  type SandboxId,
   SandboxIdSchema,
   type SessionId,
   SessionIdSchema,
@@ -177,6 +178,26 @@ export function executionWaitDeadlineMilliseconds(
 
 type SandboxRecord = HostedSandboxMapping
 
+/**
+ * Whether two snapshots are the same record, not merely the same local id.
+ * The migration compares the exact value it verified against the one it is
+ * about to move, so a replacement written while the hosted read was in flight
+ * is never imported or deleted in place of the record that was proved.
+ */
+function sameRecord(left: SandboxRecord, right: SandboxRecord): boolean {
+  return (
+    left.localId === right.localId &&
+    left.localSessionId === right.localSessionId &&
+    left.localProjectId === right.localProjectId &&
+    left.hostedSessionId === right.hostedSessionId &&
+    left.hostedSandboxId === right.hostedSandboxId &&
+    left.createdAt === right.createdAt &&
+    left.updatedAt === right.updatedAt &&
+    left.deleted === right.deleted &&
+    left.stale === right.stale
+  )
+}
+
 /** Builds a live mapping record, so every write has the same shape. */
 function recordFor(input: {
   readonly createdAt: string
@@ -205,6 +226,14 @@ function recordFor(input: {
 export interface OcboxProviderOptions {
   readonly requestedSpec?: HostedRequestedSpec | undefined
   readonly mappingScope?: (() => Promise<string>) | undefined
+  /**
+   * The mapping key an earlier CLI version wrote for this same login
+   * generation, when it hashed volatile metadata timestamps into the scope.
+   * The provider reads it once, before its first mapping read, and moves those
+   * records into the current scope so an upgrade never strands a running box.
+   * The callback must return a key that names this account and project only.
+   */
+  readonly legacyMappingScope?: (() => Promise<string | undefined>) | undefined
   readonly api: OcboxApiClient
   readonly hostedProjectId: string
   readonly now?: (() => string) | undefined
@@ -503,6 +532,8 @@ export class OcboxSandboxProvider implements SandboxProvider {
   #pinnedMappingScope: string | undefined
   #lifecycleStore: LifecycleStore | undefined
   readonly #mappingScope: (() => Promise<string>) | undefined
+  readonly #legacyMappingScope: (() => Promise<string | undefined>) | undefined
+  #legacyMigration: Promise<void> | undefined
   readonly #sessionCache: HostedSessionCache | undefined
   readonly #sandboxes = new Map<string, SandboxRecord>()
   readonly #executionSessions = new Map<
@@ -540,6 +571,7 @@ export class OcboxSandboxProvider implements SandboxProvider {
     }
     this.#requestedSpec = options.requestedSpec
     this.#mappingScope = options.mappingScope
+    this.#legacyMappingScope = options.legacyMappingScope
     this.#api = options.api
     this.#hostedProjectId = options.hostedProjectId
     this.#now = options.now ?? (() => new Date().toISOString())
@@ -565,6 +597,9 @@ export class OcboxSandboxProvider implements SandboxProvider {
       })
     }
     this.#pinnedMappingScope = scope
+    // Every mapping read and write resolves the scope first, so migrating here
+    // covers both: a write can never land beside an un-migrated legacy bucket.
+    await this.#migrateLegacyMappings(scope)
     return scope
   }
 
@@ -574,7 +609,181 @@ export class OcboxSandboxProvider implements SandboxProvider {
       throw new TypeError('Hosted mapping requires a lifecycle store')
     const scope = await this.#scope()
     const state = await this.#lifecycleStore.load()
+    // The load is an await after the pinned scope was proved. Re-prove the
+    // live account boundary before returning the records: a login switch
+    // during the load must not let the old account's mapping satisfy the
+    // lookup.
+    await this.#assertScopeUnchanged(scope)
     return new Map(Object.entries(state.hostedMappings[scope] ?? {}))
+  }
+
+  /**
+   * Moves the mappings an earlier CLI version wrote under a scope that hashed
+   * volatile metadata timestamps into the current stable scope.
+   *
+   * The legacy key cannot prove ownership: origin/main hashed the issuer, the
+   * fixed credential identity, the timestamps and the project, but never the
+   * account, and the persisted record schema carries no owner either. Two
+   * accounts on one machine therefore share the legacy key, so copying the
+   * bucket on a key match would hand one account another's boxes.
+   *
+   * Ownership is established per record by the authoritative hosted read: the
+   * current token asks for the record's Session, and only a Session this login
+   * can read — the requested id, the expected project and the expected primary
+   * binding — is imported. A record the server refuses, cannot be reached, or
+   * answers with a different id or binding is left untouched in the legacy
+   * bucket for its rightful account, and the read fails closed rather than
+   * guessing.
+   *
+   * The commit re-reads the state under the store lock and revalidates the
+   * exact record it verified: a concurrent writer that replaced the record
+   * (a newer generation, another CLI, another account) wins, and the stale
+   * snapshot is neither imported nor deleted. The verified account scope is
+   * checked again after the last awaited read and before the commit, so a
+   * login switch mid-migration aborts instead of writing one account's boxes
+   * into another's scope.
+   */
+  async #migrateLegacyMappings(scope: string): Promise<void> {
+    if (this.#legacyMappingScope === undefined) return
+    if (this.#legacyMigration === undefined) {
+      this.#legacyMigration = (async () => {
+        const legacyScope = await this.#legacyMappingScope?.()
+        if (legacyScope === undefined || legacyScope === scope) return
+        if (this.#lifecycleStore === undefined)
+          throw new TypeError('Hosted mapping requires a lifecycle store')
+        const state = await this.#lifecycleStore.load()
+        const legacy = state.hostedMappings[legacyScope]
+        if (legacy === undefined) return
+        const current = state.hostedMappings[scope] ?? {}
+        // Each verified record is remembered with the exact snapshot the
+        // hosted read proved, so the commit can tell it apart from a
+        // replacement written while the read was in flight.
+        const verified = new Map<SandboxId, SandboxRecord>()
+        for (const record of Object.values(legacy)) {
+          // A record already in the stable scope is newer state and wins.
+          if (current[record.localId] !== undefined) continue
+          if (!(await this.#ownsLegacyRecord(record))) continue
+          verified.set(record.localId, record)
+        }
+        // Nothing verified: leave the bucket exactly as it is. This is the
+        // common case for a second account on the same machine, whose legacy
+        // key matches but whose token cannot read the first account's boxes.
+        if (verified.size === 0) return
+        // The commit runs under the lifecycle store's own lock, and the live
+        // account boundary is re-proved there — after the lock is acquired and
+        // after the file is read, in the same section that compares records
+        // and writes. A check made before `update` would leave the lock wait
+        // open: another process could switch the login while this one waits,
+        // and the stale decision would still be applied.
+        const outcome = await this.#lifecycleStore.updateGuarded(
+          async () => {
+            const current = await this.#liveScope()
+            if (current !== scope) return { proceed: false }
+            return { proceed: true, value: undefined }
+          },
+          (latest) => {
+            const bucket = latest.hostedMappings[legacyScope]
+            if (bucket === undefined) return latest
+            const merged = { ...(latest.hostedMappings[scope] ?? {}) }
+            const imported = new Set<SandboxId>()
+            for (const [localId, snapshot] of verified) {
+              const latestRecord = bucket[localId]
+              // The record must still be exactly the one the hosted read
+              // proved. A replacement (newer generation, another writer) is
+              // not ours to import or delete; it stays where it is.
+              if (latestRecord === undefined || !sameRecord(latestRecord, snapshot)) continue
+              if (merged[localId] !== undefined) continue
+              merged[localId] = latestRecord
+              imported.add(localId)
+            }
+            if (imported.size === 0) return latest
+            // Keep every record this login could not claim where it is, so the
+            // account that owns it can still migrate it later.
+            const remaining: Record<SandboxId, SandboxRecord> = {}
+            for (const [localId, record] of Object.entries(bucket) as [
+              SandboxId,
+              SandboxRecord,
+            ][]) {
+              if (!imported.has(localId)) remaining[localId] = record
+            }
+            const hostedMappings = { ...latest.hostedMappings, [scope]: merged }
+            if (Object.keys(remaining).length === 0) delete hostedMappings[legacyScope]
+            else hostedMappings[legacyScope] = remaining
+            return { ...latest, hostedMappings }
+          },
+        )
+        if (!outcome.applied) {
+          throw new OcboxError({
+            code: 'PROVIDER_AUTH',
+            message: 'The hosted login changed during this operation; rerun the command',
+            requestId: toRequestId(null),
+          })
+        }
+      })()
+    }
+    await this.#legacyMigration
+  }
+
+  /**
+   * The live account scope, read from the caller's scope callback. Unlike
+   * `#scope()` it does not pin or migrate: it is the raw current answer, used
+   * to prove the boundary still holds at commit time and on the return path.
+   */
+  async #liveScope(): Promise<string> {
+    if (this.#mappingScope === undefined) throw new TypeError('Hosted mapping scope is missing')
+    return this.#mappingScope()
+  }
+
+  /**
+   * Re-proves the account boundary after an awaited read. The pinned scope is
+   * the one this provider already committed to; asking the caller's scope
+   * callback again re-reads the live login metadata, so a switch to another
+   * account is refused here instead of being written under the old scope.
+   */
+  async #assertScopeUnchanged(scope: string): Promise<void> {
+    if (this.#mappingScope === undefined) return
+    const current = await this.#liveScope()
+    if (current !== scope) {
+      throw new OcboxError({
+        code: 'PROVIDER_AUTH',
+        message: 'The hosted login changed during this operation; rerun the command',
+        requestId: toRequestId(null),
+      })
+    }
+  }
+
+  /**
+   * Whether the current login can read this legacy record's hosted Session with
+   * the requested id, the expected project and the expected primary binding.
+   *
+   * A definitive refusal (`SANDBOX_NOT_FOUND`, `AUTH_FORBIDDEN`) says the
+   * record is not this login's: it stays in the legacy bucket for its rightful
+   * account. Any other failure — an unreachable service, a 5xx, a timeout —
+   * proves nothing about ownership, so it propagates and the caller fails
+   * closed instead of guessing. A response that names a different Session, or
+   * a Session whose primary binding moved, is not this record's box either, so
+   * it is left alone.
+   */
+  async #ownsLegacyRecord(record: SandboxRecord): Promise<boolean> {
+    let session: HostedSession
+    try {
+      session = await this.#getOwnedSession(record.hostedSessionId)
+    } catch (error) {
+      if (
+        error instanceof OcboxError &&
+        (error.code === 'SANDBOX_NOT_FOUND' || error.code === 'AUTH_FORBIDDEN')
+      ) {
+        return false
+      }
+      throw error
+    }
+    // The response must name the Session that was requested. A server that
+    // answers a different id proves nothing about this record, so the record
+    // stays put rather than being imported on a mismatched body.
+    if (session.id !== record.hostedSessionId) return false
+    if (record.hostedSandboxId === undefined) return true
+    const primary = resolvePrimaryBinding(session)
+    return primary !== null && primary.sandboxId === record.hostedSandboxId
   }
 
   /**

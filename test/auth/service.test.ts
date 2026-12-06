@@ -74,7 +74,7 @@ function harness(
   options: {
     exchange?: (input: ExchangeAuthorizationCodeInput) => Promise<ReturnType<typeof tokenPair>>
     refresh?: (refreshToken: string) => Promise<ReturnType<typeof tokenPair>>
-    revoke?: () => Promise<void>
+    revoke?: (token: string) => Promise<void>
     openResult?: boolean
     readIdentity?: (accessToken: string, signal?: AbortSignal) => Promise<string | null>
   } = {},
@@ -95,7 +95,7 @@ function harness(
     },
     revoke: async (input) => {
       revokeCalls.push({ token: input.token })
-      if (options.revoke !== undefined) await options.revoke()
+      if (options.revoke !== undefined) await options.revoke(input.token)
     },
   }
   const open = vi.fn(() => Promise.resolve(options.openResult ?? true))
@@ -432,6 +432,104 @@ describe('auth session service', () => {
     expect(result.revoked).toBe(true)
     // Refresh first, then the access token, so a family revocation and the bare token both land.
     expect(h.revokeCalls.map((call) => call.token)).toEqual(['A'.repeat(48), 'a'.repeat(48)])
+  })
+
+  it('reports a successful logout when the family revocation already deleted the access token', async () => {
+    // Revoking the refresh token revokes its family and deletes the access
+    // tokens linked to it, so the follow-up access-token call answers
+    // `invalid_request` for a token that is gone because the logout worked.
+    // That must read as a successful revocation, not `remote_failed`.
+    const h = harness({
+      revoke: (token) =>
+        token === 'A'.repeat(48) ? Promise.resolve() : Promise.reject(new Error('token not found')),
+    })
+    await h.credentials.set(TEST_KEY, credentialFromTokenPair(tokenPair('a'), TEST_NOW))
+    h.metadata.value = AuthMetadataSchema.parse({
+      clientId: 'ocb_cli',
+      expiresAt: new Date(TEST_NOW + 900_000).toISOString(),
+      identity: TEST_KEY,
+      issuer: 'https://api.example.test',
+      schemaVersion: 1,
+      scopes: ['source:read'],
+      updatedAt: new Date(TEST_NOW).toISOString(),
+    })
+    const result = await h.service.logout()
+    expect(result).toEqual({
+      loggedOut: true,
+      revocationAttempted: true,
+      revoked: true,
+      revocationReason: 'revoked',
+    })
+    // Both halves are still attempted, refresh first.
+    expect(h.revokeCalls.map((call) => call.token)).toEqual(['A'.repeat(48), 'a'.repeat(48)])
+    expect(h.credentials.values.size).toBe(0)
+    expect(h.metadata.value).toBeNull()
+  })
+
+  it('reports a remote failure when the refresh revocation fails even if the access token was revoked', async () => {
+    // The refresh token may still be live and able to mint new access tokens,
+    // so a failed refresh revocation is the authoritative failure.
+    const h = harness({
+      revoke: (token) =>
+        token === 'A'.repeat(48) ? Promise.reject(new Error('server down')) : Promise.resolve(),
+    })
+    await h.credentials.set(TEST_KEY, credentialFromTokenPair(tokenPair('a'), TEST_NOW))
+    h.metadata.value = AuthMetadataSchema.parse({
+      clientId: 'ocb_cli',
+      expiresAt: new Date(TEST_NOW + 900_000).toISOString(),
+      identity: TEST_KEY,
+      issuer: 'https://api.example.test',
+      schemaVersion: 1,
+      scopes: ['source:read'],
+      updatedAt: new Date(TEST_NOW).toISOString(),
+    })
+    const result = await h.service.logout()
+    expect(result).toEqual({
+      loggedOut: true,
+      revocationAttempted: true,
+      revoked: false,
+      revocationReason: 'remote_failed',
+    })
+    expect(h.revokeCalls.map((call) => call.token)).toEqual(['A'.repeat(48), 'a'.repeat(48)])
+    expect(h.credentials.values.size).toBe(0)
+    expect(h.metadata.value).toBeNull()
+  })
+
+  it('decides by the access token alone when no refresh token was stored', async () => {
+    const accessOnly = harness({
+      revoke: () => Promise.reject(new Error('server down')),
+    })
+    const pair = tokenPair('a')
+    const { refreshToken: _refresh, ...withoutRefresh } = pair
+    await accessOnly.credentials.set(TEST_KEY, credentialFromTokenPair(withoutRefresh, TEST_NOW))
+    accessOnly.metadata.value = AuthMetadataSchema.parse({
+      clientId: 'ocb_cli',
+      expiresAt: new Date(TEST_NOW + 900_000).toISOString(),
+      identity: TEST_KEY,
+      issuer: 'https://api.example.test',
+      schemaVersion: 1,
+      scopes: ['source:read'],
+      updatedAt: new Date(TEST_NOW).toISOString(),
+    })
+    const failed = await accessOnly.service.logout()
+    expect(failed.revoked).toBe(false)
+    expect(failed.revocationReason).toBe('remote_failed')
+    expect(accessOnly.revokeCalls.map((call) => call.token)).toEqual(['a'.repeat(48)])
+
+    const revoked = harness()
+    await revoked.credentials.set(TEST_KEY, credentialFromTokenPair(withoutRefresh, TEST_NOW))
+    revoked.metadata.value = AuthMetadataSchema.parse({
+      clientId: 'ocb_cli',
+      expiresAt: new Date(TEST_NOW + 900_000).toISOString(),
+      identity: TEST_KEY,
+      issuer: 'https://api.example.test',
+      schemaVersion: 1,
+      scopes: ['source:read'],
+      updatedAt: new Date(TEST_NOW).toISOString(),
+    })
+    const result = await revoked.service.logout()
+    expect(result.revoked).toBe(true)
+    expect(revoked.revokeCalls.map((call) => call.token)).toEqual(['a'.repeat(48)])
   })
 
   it('clears local material without sending it to an invalid stored issuer', async () => {

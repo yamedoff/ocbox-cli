@@ -90,7 +90,9 @@ derived locally from `expires_in`). A signed-out `status` exits 1 and prints
 `Not logged in` (or the expiry/reason detail) followed by a `Next:` line naming
 `ocbox auth login`, the same next step the other unauthenticated commands print;
 the `--json`/`--jsonl` envelope keeps the facts and gains no field. `logout` revokes the refresh token
-and the access token as two best-effort calls and always clears local material. All three support
+and then the access token as two best-effort calls and always clears local material; the refresh
+token's revocation is authoritative (it ends the family and deletes the linked access tokens), so
+a follow-up access-token refusal for an already-deleted token still reports `revoked`. All three support
 `--json`/`--jsonl` and never emit secret values.
 
 ## Flow and listener
@@ -183,8 +185,19 @@ That artifact is the hosted product's own sanitised export of its contract
 (`openapi/public/openapi.yaml` there), which drops server-only operations and
 neutralises vendor and deployment names before it is vendored here; the
 provenance file records the product commit it came from. `pnpm run api:check`
-verifies the SHA-256 checksum and regenerates the client to detect drift; it
-runs in CI and in `pnpm run test`.
+verifies the SHA-256 checksum, regenerates the client to detect drift, and
+compares the committed `openapi/SURFACE.json` snapshot against the artifact so
+an added, removed or renamed operation is visible in review; it runs in CI and
+in `pnpm run test`. `pnpm run api:surface` rewrites the snapshot, and
+`pnpm run api:drift --canonical <path>` (or `OCB_CANONICAL_OPENAPI`) requires
+the vendored artifact to be byte-identical to a checkout of the product's
+canonical `openapi/public/openapi.yaml`. Byte equality is the gate because the
+surface names operations and schemas but cannot see a changed enum value, a new
+required field or a narrowed type inside a schema that keeps its name; the
+surface diff is printed only as the diagnostic that names what moved. The
+check is zero-secret and zero-network, so it runs the same on a laptop and a
+runner; the cross-repository comparison against the private product repository
+belongs on the product side.
 
 ## Hosted provider composition (T14)
 

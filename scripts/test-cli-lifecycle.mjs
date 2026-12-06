@@ -630,26 +630,19 @@ async function hostedLifecycle() {
     await success(['status', '--json'])
     assert.equal(refreshes, 1)
 
-    // The fixed default credential slot is insufficient: a new login must not
-    // inherit the former login's mapping even if its server accepts the same IDs.
+    // The mapping scope is the account boundary, not the credential
+    // generation: a refresh or re-login of the same account rewrites the
+    // volatile metadata timestamps, and the running box must stay reachable.
+    // (A different issuer or project still isolates; those are asserted below.)
     const sessionCalls = () => calls.filter(([, path]) => path.startsWith('/v1/sessions/')).length
     let before = sessionCalls()
     await metadataStore.save({ ...metadata, updatedAt: new Date(Date.now() + 1000).toISOString() })
-    assert.equal((await failure(['status', '--json'])).data.code, 'SANDBOX_NOT_FOUND')
-    assert.equal(
-      (await failure(['sync', 'push', '--local-dir', root, '--json'])).data.code,
-      'SANDBOX_NOT_FOUND',
-    )
-    assert.equal(
-      (await failure(['cancel', 'hosted_execution', '--json'])).data.code,
-      'SANDBOX_NOT_FOUND',
-    )
-    assert.equal(
-      (await failure(['exec', '--json', '--', 'echo', 'mock'])).data.code,
-      'SANDBOX_NOT_FOUND',
-    )
-    assert.equal(sessionCalls(), before)
+    assert.equal((await success(['status', '--json'])).data.session.state, 'active')
+    assert.equal((await success(['cancel', 'hosted_execution', '--json'])).data.state, 'cancelled')
+    assert.equal((await success(['exec', '--json', '--', 'echo', 'mock'])).result.exitCode, 0)
+    assert(sessionCalls() > before, 'a refreshed login must still reach the running box')
     await metadataStore.save(metadata)
+    before = sessionCalls()
     await metadataStore.save({ ...metadata, issuer: otherOrigin })
     assert.equal(
       (await failure(['status', '--json'], { OCBOX_API_URL: otherOrigin })).data.code,

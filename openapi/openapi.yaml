@@ -1495,6 +1495,8 @@ paths:
           $ref: "#/components/responses/AuthRefused"
         "429":
           $ref: "#/components/responses/AuthRateLimited"
+        "500":
+          $ref: "#/components/responses/AuthRefused"
         "503":
           $ref: "#/components/responses/ServiceUnavailable"
   /meta:
@@ -1510,6 +1512,127 @@ paths:
           $ref: "#/components/responses/ApiMeta"
         "503":
           $ref: "#/components/responses/ServiceUnavailable"
+  /auth/get-session:
+    get:
+      operationId: readAuthSession
+      tags:
+        - Auth
+      summary: Read the current browser session, or `null` when signed out.
+      description: "The web app checks whether a browser is signed in without treating \"signed out\" as an error: a live session cookie answers the session and user, and no session (or an expired one) answers the JSON literal `null` with a 200. It takes no body; a caller that posts one answers `405 auth_method_not_allowed` (this deployment does not enable Better Auth's POST form of the read), in the flat `AuthRefusal` envelope, not a retryable 500. A body sent to the GET is refused `415 auth_content_type_invalid` (an internal issue)."
+      security:
+        - sessionCookie: []
+      responses:
+        "200":
+          description: The session and its user, or the JSON literal `null` when no session is presented.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/SessionRead"
+                  - type: "null"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "500":
+          $ref: "#/components/responses/AuthRefused"
+    post:
+      operationId: readAuthSessionByPost
+      x-idempotency: none
+      tags:
+        - Auth
+      summary: (Not served) A bodyless session read over POST.
+      description: Better Auth registers a POST form of the session read so a client can defer the session refresh, but only when `deferSessionRefresh` is on; this deployment leaves it off, so the POST answers `405 auth_method_not_allowed` in the flat `AuthRefusal` envelope, with or without a body. Use the GET.
+      security:
+        - sessionCookie: []
+      responses:
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+  /auth/list-sessions:
+    get:
+      operationId: listAuthSessions
+      tags:
+        - Auth
+      summary: List the signed-in account's sessions.
+      description: "The sessions the caller's cookie holds, newest first, as Better Auth's own list-sessions answers them: a bare array of session rows, each without a `user` beside it (unlike `/auth/get-session`, which nests the `session` and its `user`). Expired rows are left out. It requires a browser session: an unsigned caller answers `401 auth_session_required` in the flat `AuthRefusal` envelope, not a retryable 500. It takes no body; a body sent to the GET is refused `415 auth_content_type_invalid` (an internal issue)."
+      security:
+        - sessionCookie: []
+      responses:
+        "200":
+          description: Better Auth's list of the caller's own session rows, each a `SessionRecord`.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/SessionRecord"
+        "401":
+          $ref: "#/components/responses/AuthRefused"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "500":
+          $ref: "#/components/responses/AuthRefused"
+  /auth/list-accounts:
+    get:
+      operationId: listLinkedAccounts
+      tags:
+        - Auth
+      summary: List the sign-in methods linked to the signed-in account.
+      description: "The Better Auth account rows (email and password, GitHub) the caller's cookie can sign in with; the account page reads them to show which methods exist. It requires a browser session: an unsigned caller answers `401 auth_session_required` in the flat `AuthRefusal` envelope. It takes no body; a body sent to the GET is refused `415 auth_content_type_invalid` (an internal issue)."
+      security:
+        - sessionCookie: []
+      responses:
+        "200":
+          description: Better Auth's account rows for the caller.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  additionalProperties: true
+        "401":
+          $ref: "#/components/responses/AuthRefused"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "500":
+          $ref: "#/components/responses/AuthRefused"
+  /auth/revoke-sessions:
+    post:
+      operationId: revokeAllSessions
+      x-idempotency: none
+      tags:
+        - Auth
+      summary: End every session of the signed-in account.
+      description: "Deletes every session row the account holds, so each cookie is refused on its next call. It takes no body: a caller that sends one (any media type, any bytes) answers `415 auth_content_type_invalid` with `nextStep` \"Send the request with no body\", not a retryable 500 (an internal issue); a caller with no session answers `401 auth_session_required` in the flat `AuthRefusal` envelope."
+      security:
+        - sessionCookie: []
+      responses:
+        "200":
+          $ref: "#/components/responses/SessionRevoked"
+        "401":
+          $ref: "#/components/responses/AuthRefused"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "500":
+          $ref: "#/components/responses/AuthRefused"
+  /auth/revoke-other-sessions:
+    post:
+      operationId: revokeOtherSessions
+      x-idempotency: none
+      tags:
+        - Auth
+      summary: End every other session of the signed-in account.
+      description: "Deletes every session row but the caller's own, so other devices are signed out and this cookie still works. It takes no body: a caller that sends one answers `415 auth_content_type_invalid` (an internal issue); a caller with no session answers `401 auth_session_required`."
+      security:
+        - sessionCookie: []
+      responses:
+        "200":
+          $ref: "#/components/responses/SessionRevoked"
+        "401":
+          $ref: "#/components/responses/AuthRefused"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "500":
+          $ref: "#/components/responses/AuthRefused"
   /auth/oauth2/authorize:
     get:
       operationId: authorizeOAuth
@@ -2127,12 +2250,29 @@ components:
           schema:
             $ref: "#/components/schemas/ErrorEnvelope"
     UnsupportedMediaType:
-      description: "The request body is in a media type this endpoint does not take. `nextStep` names the media types it accepts. Not retryable: sending the same body again cannot succeed. The Worker answers it as a flat `AuthRefusal` (`reasonCode: auth_content_type_invalid`, `code: AUTH_REFUSED`), not the product error envelope."
+      description: "The request body is in a media type this endpoint does not take. `nextStep` names the media types it accepts. Not retryable: sending the same body again cannot succeed. The Worker answers it as a flat `AuthRefusal` (`reasonCode: auth_content_type_invalid`, `code: AUTH_REFUSED`), not the product error envelope. On an endpoint that takes no body at all the same 415 answers a body sent anyway, with `nextStep` saying to send the request with no body (an internal issue)."
       headers:
         Cache-Control:
           description: "`no-store`."
           schema:
             type: string
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/AuthRefusal"
+    MethodNotAllowed:
+      description: "The endpoint does not expose this HTTP method. Not retryable: the answer is fixed by the route, not the request. The Worker answers it as a flat `AuthRefusal` (`reasonCode: auth_method_not_allowed`, `code: AUTH_REFUSED`), not the product error envelope (an internal issue). The one endpoint that registers a method this deployment does not enable is `POST /auth/get-session`: it answers 405 because `deferSessionRefresh` is off, and `GET` is the method it serves."
+      headers:
+        Cache-Control:
+          description: "`no-store`."
+          schema:
+            type: string
+        Allow:
+          description: "The method this resource serves: `GET`."
+          schema:
+            type: string
+            enum:
+              - GET
       content:
         application/json:
           schema:
@@ -2144,7 +2284,7 @@ components:
           schema:
             $ref: "#/components/schemas/ErrorEnvelope"
     AuthRefused:
-      description: "A refusal from the auth surface: the Worker's flat envelope (`code`, `reasonCode`, `message`, `nextStep`, `retryable`, `requestId`), never nested under `error`. A 401 on `/me` carries `www-authenticate: Bearer`; the token and revocation endpoints' own 401 is described on `OAuthTokenRefused`."
+      description: "A refusal from the auth surface: the Worker's flat envelope (`code`, `reasonCode`, `message`, `nextStep`, `retryable`, `requestId`), never nested under `error`. The status is not always a 401: `reasonCode` and `retryable` say which refusal it is, and a client must read them rather than decide from the status alone. `auth_session_required` (401) is an unsigned caller — alone on `/me` it carries `www-authenticate: Bearer`; `auth_not_impersonating` (400) is a signed-in caller who is not impersonating anyone; `auth_content_type_invalid` (415) and `auth_method_not_allowed` (405) are a body or method the route does not take; `auth_unexpected` (500) is a server failure and the only state of these that is retryable. The token and revocation endpoints' own 401 is described on `OAuthTokenRefused`."
       content:
         application/json:
           schema:
@@ -2220,6 +2360,20 @@ components:
         application/json:
           schema:
             $ref: "#/components/schemas/SignOutResult"
+    SessionRevoked:
+      description: "Better Auth's own answer to a session revoke: `{status: true}`. The caller's own cookie is cleared by `revoke-sessions` (it ends every session), and left alone by `revoke-other-sessions`."
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required:
+              - status
+            properties:
+              status:
+                type: boolean
+                enum:
+                  - true
     OAuthRevoked:
       description: Revocation answered 200. A token that belonged to the caller is deleted and the body is empty; a token that names another client is left alone and the body is the JSON literal `null` (the provider's revoke endpoint returns null for that case and serialises it as `null`). RFC 7009 asks clients to ignore the body either way.
       headers:
@@ -2255,7 +2409,7 @@ components:
           schema:
             $ref: "#/components/schemas/OAuthTokenError"
     OAuthClientRegistrationFailed:
-      description: "A registration the provider refused as `invalid_client_metadata` answers `500 auth_unexpected` today (the routing gap tracked as an internal issue): the Worker's translateJson (`workers/api/src/routes/auth.ts:345-388`) maps Better Auth's 400 to its own 500, yet keeps RFC 6749's `error` and `error_description` beside its flat `code`, `reasonCode`, `message`, `nextStep`, `retryable` and `requestId`. An unsupported grant or response type, `backchannel_logout_uri` (this deployment runs with the JWT plugin off), `private_key_jwt` without a `jwks`, `subject_type: pairwise` (no `pairwiseSecret` is configured), an unreadable field and a non-object body all answer this way; a wrong or missing content type answers `415 auth_content_type_invalid` instead. The body carries `error` and `error_description` when the provider rejected the metadata, and the flat fields alone when the JSON itself could not be read; this schema allows both."
+      description: "A registration the provider refused as `invalid_client_metadata` answers `500 auth_unexpected` today (the routing gap tracked as an internal issue): the Worker's translateJson (`workers/api/src/routes/auth.ts:427-480`) maps Better Auth's 400 to its own 500, yet keeps RFC 6749's `error` and `error_description` beside its flat `code`, `reasonCode`, `message`, `nextStep`, `retryable` and `requestId`. An unsupported grant or response type, `backchannel_logout_uri` (this deployment runs with the JWT plugin off), `private_key_jwt` without a `jwks`, `subject_type: pairwise` (no `pairwiseSecret` is configured), an unreadable field and a non-object body all answer this way; a wrong or missing content type answers `415 auth_content_type_invalid` instead. The body carries `error` and `error_description` when the provider rejected the metadata, and the flat fields alone when the JSON itself could not be read; this schema allows both."
       headers:
         Cache-Control:
           description: "`no-store`."
@@ -4944,6 +5098,71 @@ components:
           type: boolean
           enum:
             - true
+    SessionRecord:
+      description: "One session row as Better Auth's `/auth/list-sessions` answers it: the `session` row alone, with no `user` beside it. The fields a client reads are named; Better Auth adds more, so the schema allows them. `/auth/get-session` nests this row under `session` and adds its `user` (see `SessionRead`)."
+      type: object
+      required:
+        - id
+        - userId
+        - expiresAt
+      properties:
+        id:
+          type: string
+        userId:
+          type: string
+        expiresAt:
+          type: string
+          format: date-time
+        token:
+          type: string
+          description: The opaque session token; cookie-borne, never a credential a client sends itself.
+        ipAddress:
+          type:
+            - string
+            - "null"
+          description: The address the session was created from; null when Better Auth did not record one.
+        userAgent:
+          type:
+            - string
+            - "null"
+          description: The user agent the session was created with; null when Better Auth did not record one.
+        impersonatedBy:
+          type:
+            - string
+            - "null"
+          description: The admin's user id when an admin impersonates this account; null otherwise.
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    SessionRead:
+      description: "Better Auth's own session read: a `SessionRecord` under `session` and the `user` it belongs to, as `/auth/get-session` answers it. `/auth/list-sessions` answers a bare array of `SessionRecord`, without the `user`. The fields a client reads are named; Better Auth adds more, so the schema allows them."
+      type: object
+      required:
+        - session
+        - user
+      properties:
+        session:
+          $ref: "#/components/schemas/SessionRecord"
+        user:
+          type: object
+          required:
+            - id
+            - email
+          properties:
+            id:
+              type: string
+            email:
+              type: string
+              format: email
+            name:
+              type: string
+            emailVerified:
+              type: boolean
+            role:
+              type: string
     BillingState:
       type: object
       additionalProperties: false
@@ -4958,14 +5177,15 @@ components:
       properties:
         plan:
           type: string
-          description: The plan id, such as none, payg or starter.
+          description: The plan id, such as beta-free, payg or starter.
         billing:
           type: string
           enum:
             - none
+            - allowance
             - credit
             - exempt
-          description: none refuses every create; credit draws running boxes from credit; exempt is never charged.
+          description: none refuses every create; allowance uses free monthly box-hours; credit draws running boxes from credit; exempt is never charged.
         creditMicroUsd:
           type: string
           pattern: ^-?[0-9]{1,30}$
