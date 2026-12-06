@@ -40,8 +40,8 @@ closed. Symlinks are rejected and reported, never dereferenced.
 Built-in exclusions (`.git`, dependency/build caches, `.env*`, key material,
 cloud/credential stores, browser/OS stores) are evaluated before user rules and
 cannot be weakened by `--include`. Excluded names are reported by `diff` but are
-never transferred. Provisional caps are 1 GiB total, 100k files, 100k
-directories, and 256 MiB per file.
+never transferred. Caps are 2 GiB total, 100k files, 100k directories, and
+1 GiB per file, the same figures the hosted CAS v2 service enforces.
 
 Gitignore matching follows git: every `.gitignore` applies to its own folder and
 below, with patterns relative to that folder; `.git/info/exclude` is read when
@@ -173,7 +173,7 @@ The same scanner, `.gitignore`, `.opencloudboxignore`, `--exclude`/`--include`
 precedence and built-in exclusions apply. `.git`, `node_modules`, caches,
 secret files, the local state subtree and sync bookkeeping never transfer.
 Links and unsafe/colliding paths are refused. Limits are 100,000 entries,
-256 MiB per file and 1 GiB total content. Files retain executable/nonexecutable
+1 GiB per file and 2 GiB total content. Files retain executable/nonexecutable
 modes (0755/0644); empty files and directories are represented explicitly.
 
 Initial small files share deterministic bundles up to 8 MiB. Larger files use

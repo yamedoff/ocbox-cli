@@ -43,7 +43,10 @@ export const CasFileSchema = z.discriminatedUnion('type', [
     path,
     type: z.literal('file'),
     hash,
-    size: size.max(268_435_456),
+    // The contract's per-file ceiling: 1 GiB, the same figure the server's
+    // `maxFileBytes` enforces. A part is at most 16 MiB, so a 1 GiB file needs
+    // at most 64 parts plus the one a boundary can add.
+    size: size.max(1_073_741_824),
     mode: z.union([z.literal(420), z.literal(493)]),
     parts: z.array(part).max(65),
   }),
@@ -57,7 +60,9 @@ export const CasManifestSchema = z.strictObject({
   syncId: z.string().regex(/^[a-f0-9]{32}$/),
   pageHashes: z.array(hash).min(1).max(CAS_LIMITS.maxPages),
   fileCount: size.max(100_000),
-  totalBytes: size.max(1_073_741_824),
+  // The contract's total-content ceiling: 2 GiB, the same figure the server's
+  // `maxTotalBytes` enforces.
+  totalBytes: size.max(2_147_483_648),
 })
 export const CasCheckResultSchema = z.strictObject({
   version: z.literal(3),

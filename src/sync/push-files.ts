@@ -341,6 +341,15 @@ async function fileFromPath(
         },
       })
     }
+    // Refuse a file that alone exceeds the request's aggregate cap before
+    // reading it: the whole request is at most 2 MiB decoded, so a larger file
+    // can never fit, and reading it first would buffer it for nothing. The
+    // check reads the handle's own size, so a swapped file cannot slip past it.
+    if (opened.size > PUSH_FILES_MAX_DECODED_BYTES) {
+      throw invalid(
+        `Source push accepts at most ${PUSH_FILES_MAX_DECODED_BYTES} decoded bytes per call`,
+      )
+    }
     const bytes = await handle.readFile()
     // The size and timestamps are re-read after the bytes: a file rewritten in
     // place while being read yields bytes that match neither check, and the

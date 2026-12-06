@@ -14,9 +14,16 @@ import {
   type PathCollision,
 } from './path-policy.js'
 
-export const MAX_SYNC_BYTES = 1_073_741_824
+/**
+ * The CAS v2 limits the hosted service enforces, in bytes: 2 GiB of total
+ * content and 1 GiB per file. The CLI's own caps are the same numbers, so a
+ * tree the service would accept is never refused locally first, and a tree the
+ * service would refuse is refused before any upload. Every figure is binary
+ * (1 GiB = 1,073,741,824 bytes), matching the MiB/GiB units the contract uses.
+ */
+export const MAX_SYNC_BYTES = 2_147_483_648
 export const MAX_SYNC_FILES = 100_000
-export const MAX_SYNC_FILE_BYTES = 268_435_456
+export const MAX_SYNC_FILE_BYTES = 1_073_741_824
 /**
  * Provisional bound on directory entries. The file cap alone does not bound
  * directory-only trees, so this keeps total snapshot memory finite.

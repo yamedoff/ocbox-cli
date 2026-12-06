@@ -62,8 +62,14 @@ export function assertHostedMemoryMib(mib: number): void {
   )
 }
 
-/** The public view's largest MiB figure; a number above it is read as a byte count. */
-const MAX_HOSTED_MEMORY_MIB = 65_536
+/**
+ * The public view's largest MiB figure. The hosted Session lane answers memory
+ * in MiB, and the vendored OpenAPI caps the custom-shape `memoryMib` query at
+ * 262,144 MiB (256 GiB); a bare number at or below this ceiling is MiB, and a
+ * larger one is a byte count. The ceiling is a unit discriminator, never a
+ * limit the CLI enforces.
+ */
+const MAX_HOSTED_MEMORY_MIB = 262_144
 
 const HOSTED_REGION_PATTERN = /^[a-z0-9][a-z0-9-]{0,62}$/
 
@@ -90,8 +96,9 @@ function hostedCpuMillicores(value: unknown): number | null {
  * Parses the hosted memory value into bytes. The public Session lane the
  * CLI's create and list use answers MiB, so that is how a bare number is
  * read; a number above the public MiB ceiling is read as a byte count instead.
- * The byte reading is kept as a defensive fallback, so the comparison does not
- * depend on which unit a value arrives in. Explicit units always win.
+ * Explicit units always win, and every unit is binary: `KB`/`MB`/`GB` are read
+ * as `KiB`/`MiB`/`GiB` (1,024-based), matching the MiB the contract takes, so a
+ * decimal reading can never make a value mean 4.8% less than it says.
  */
 function hostedMemoryBytes(value: unknown): number | null {
   let amount: number

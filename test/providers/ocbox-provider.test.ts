@@ -1041,6 +1041,99 @@ describe('hosted ocbox provider lifecycle', () => {
     expect(calls).toBe(0)
   })
 
+  it('sends a structured argv as the allowlist-compatible command string', async () => {
+    const HOSTED_EXECUTION = 'exec_hosted_command'
+    const STARTED_AT = '2026-09-12T10:00:00.000Z'
+    const bodies: Array<{ command?: unknown }> = []
+    const { api } = await seededApi((input, init) => {
+      const url = String(input)
+      const method = (init?.method ?? 'GET').toUpperCase()
+      if (url.endsWith(`/projects/${HOSTED_PROJECT}`) && method === 'GET') {
+        return Promise.resolve(jsonResponse(projectFixture()))
+      }
+      if (url.endsWith(`/sessions/${HOSTED_SESSION}`) && method === 'GET') {
+        return Promise.resolve(jsonResponse(hostedSessionFixture({})))
+      }
+      if (url.endsWith(`/sessions/${HOSTED_SESSION}/executions`) && method === 'POST') {
+        bodies.push(JSON.parse(String(init?.body)) as { command?: unknown })
+        return Promise.resolve(
+          jsonResponse(
+            {
+              createdAt: STARTED_AT,
+              id: HOSTED_EXECUTION,
+              sandboxId: HOSTED_SANDBOX,
+              sessionId: HOSTED_SESSION,
+              state: 'running',
+            },
+            202,
+          ),
+        )
+      }
+      if (url.includes(`/executions/${HOSTED_EXECUTION}/events`)) {
+        return Promise.resolve(
+          jsonResponse({
+            data: [
+              { at: STARTED_AT, kind: 'started', message: '', sequence: 0, stream: null },
+              { at: STARTED_AT, kind: 'completed', message: '', sequence: 1, stream: null },
+            ],
+            nextCursor: null,
+          }),
+        )
+      }
+      if (url.includes(`/executions/${HOSTED_EXECUTION}/result`)) {
+        return Promise.resolve(
+          jsonResponse({
+            encoding: { stderr: 'utf-8', stdout: 'utf-8' },
+            exitCode: 0,
+            kind: 'command',
+            outputBytes: 0,
+            outputLimitBytes: 1_048_576,
+            stderr: '',
+            stdout: '',
+            truncated: false,
+          }),
+        )
+      }
+      return Promise.resolve(jsonResponse({}))
+    })
+    const provider = new OcboxSandboxProvider({ api, hostedProjectId: HOSTED_PROJECT })
+    provider.seedForTests({
+      hostedSandboxId: HOSTED_SANDBOX,
+      hostedSessionId: HOSTED_SESSION,
+      localId: LOCAL_IDS.sandbox,
+      localProjectId: LOCAL_IDS.project,
+      localSessionId: LOCAL_IDS.session,
+      spec: testSpec() as never,
+    })
+    for (const argv of [
+      ['echo', 'hi'],
+      ['printf', '%s\\n', 'two words'],
+      ['sh', '-c', 'echo $HOME && ls -la'],
+      ['echo', ''],
+    ]) {
+      const handle = await provider.exec.execute(
+        operationContext() as never,
+        {
+          command: { mode: 'argv', argv },
+          environment: {},
+          sandboxId: LOCAL_IDS.sandbox,
+          timeoutMilliseconds: null,
+          workingDirectory: null,
+        } as never,
+      )
+      await handle.result
+    }
+    // A plain command reads exactly as the deployment allowlist spells it; a
+    // word with whitespace or metacharacters is single-quoted so a POSIX shell
+    // reads it back as one argument.
+    expect(bodies.map((body) => body.command)).toEqual([
+      'echo hi',
+      "printf '%s\\n' 'two words'",
+      "sh -c 'echo $HOME && ls -la'",
+      "echo ''",
+    ])
+  })
+
   it('treats a post-deletion getSession 404 as a verified destroy', async () => {
     let destroyCalls = 0
     let sessionCalls = 0

@@ -422,7 +422,7 @@ working directory. Push reports uploaded paths and file bytes, and an unchanged
 push sends no blobs. The retired archive and manifest/chunk upload route is no
 longer used.
 
-Hosted sync limits are 100,000 entries, 256 MiB per file and 1 GiB total
+Hosted sync limits are 100,000 entries, 1 GiB per file and 2 GiB total
 content; manifest pages hold 512 entries and 512 KiB. Oversized or unsafe paths
 fail before upload and identify paths to exclude with `--exclude` or
 `.opencloudboxignore`. Existing ignore, secret, and path rules also apply.

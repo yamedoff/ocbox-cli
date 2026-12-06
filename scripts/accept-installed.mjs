@@ -1931,8 +1931,10 @@ export async function mockHosted({
         if (action === 'executions') {
           assert.equal(session.normalizedState, 'running')
           assert.equal(req.method, 'POST')
-          assert(["'cat' 'a.txt'", "'sleep' '600'"].includes(body.command))
-          const long = body.command === "'sleep' '600'"
+          // Plain words are emitted bare, so a deployment allowlist that names
+          // `cat a.txt` matches the command string byte for byte.
+          assert(['cat a.txt', 'sleep 600'].includes(body.command))
+          const long = body.command === 'sleep 600'
           const id = `execution_${executions.size}`
           if (!long) counts.cat++
           executions.set(id, {

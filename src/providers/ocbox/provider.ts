@@ -49,6 +49,7 @@ import {
 import type { HostedCreateBody, HostedSandboxMapping } from '../../lifecycle/schema.js'
 import { HostedCreateBodySchema } from '../../lifecycle/schema.js'
 import type { LifecycleStore } from '../../lifecycle/store.js'
+import { shellJoinArgv } from '../../platform/shell-quote.js'
 import type { ProviderCapabilities } from '../contract/capabilities.js'
 import type { ProviderFiles } from '../contract/files.js'
 import type {
@@ -294,10 +295,6 @@ function unsupported(requestId: RequestId, capability: string): OcboxError {
   })
 }
 
-function shellQuote(arg: string): string {
-  return `'${arg.replace(/'/g, `'\\''`)}'`
-}
-
 const HOSTED_SECRET_REFERENCE_PREFIX = 'ocbox:'
 
 /**
@@ -343,9 +340,21 @@ function hostedSecretReferenceIds(specification: SandboxSpec): readonly string[]
     .map((reference) => reference.slice(HOSTED_SECRET_REFERENCE_PREFIX.length))
 }
 
+/**
+ * The one command string the hosted create route takes. The route carries a
+ * shell string, not argv, so a structured argv is joined into one here. The
+ * join is the inverse of a POSIX shell's word split: a plain word is emitted
+ * bare and anything else is single-quoted, so `['echo', 'hi']` becomes
+ * `echo hi` (the literal a deployment allowlist names) rather than
+ * `'echo' 'hi'`, while `['echo', 'two words']` stays two arguments. Position
+ * zero is the command word, so an assignment-shaped or reserved word there is
+ * quoted: `['FOO=bar', 'echo']` must try to execute `FOO=bar`, not assign it
+ * and run `echo`. Explicit shell mode is already a command string and passes
+ * through unchanged.
+ */
 function commandString(request: ExecRequest): string {
   if (request.command.mode === 'shell') return request.command.shell
-  return request.command.argv.map(shellQuote).join(' ')
+  return shellJoinArgv(request.command.argv)
 }
 
 /**

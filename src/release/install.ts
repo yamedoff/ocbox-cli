@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process'
 import { mkdtemp, readdir, readFile, realpath, rename, rm, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { createRequire } from 'node:module'
-import { basename, dirname, join, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, posix, relative, sep, win32 } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { newRequestId } from '../auth/errors.js'
@@ -155,18 +155,33 @@ export function currentPackageRoot(): string {
     const root = dirname(localRequire.resolve(`${PACKAGE_NAME}/package.json`))
     // The running command must be the copy being replaced: a bin shim or a
     // resolution that escapes the package is not an install this can swap.
-    if (!isInside(root, fileURLToPath(import.meta.url))) throw new Error('not inside package')
+    if (!isInsideDirectory(root, fileURLToPath(import.meta.url))) {
+      throw new Error('not inside package')
+    }
     return root
   } catch {
     throw new NotInstalledError()
   }
 }
 
-function isInside(directory: string, path: string): boolean {
-  const root = directory.endsWith(sep) ? directory : `${directory}${sep}`
-  return process.platform === 'win32'
-    ? path.toLowerCase().startsWith(root.toLowerCase())
-    : path.startsWith(root)
+/**
+ * True when `path` is a true descendant of `directory`, by path-segment
+ * semantics rather than a string prefix: `relative()` answers `''` for the
+ * directory itself (not a descendant) and `..`-prefixed or absolute for a
+ * sibling whose name merely starts with the directory's (`/opt/ocbox` vs
+ * `/opt/ocbox-old`). The comparison is case-folded on Windows, whose
+ * filesystem folds case, and exact elsewhere. Both sides are normalized first,
+ * so a trailing separator, `.` segments or mixed separators on Windows cannot
+ * make a lookalike match.
+ */
+export function isInsideDirectory(directory: string, path: string): boolean {
+  const normalize = process.platform === 'win32' ? win32.normalize : posix.normalize
+  const fold = (value: string): string =>
+    process.platform === 'win32' ? value.toLowerCase() : value
+  const root = fold(normalize(directory))
+  const candidate = fold(normalize(path))
+  const rel = relative(root, candidate)
+  return rel !== '' && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)
 }
 
 /**
