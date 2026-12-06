@@ -11,13 +11,13 @@ Project, environment, Session, execution, operation, size and GPU commands use t
 - **Hosted readers** (`src/hosted/`, `src/api/client/client.ts`): strict-shape readers and the handwritten client routes the vendored contract does not publish (`/v1/me`, Session snapshots); sizes, the GPU check and project session listing use the same boundary for the shared transport and failure mapping.
 - **Hidden features** (`src/hosted/unavailable.ts`): the local refusal for commands the CLI does not send yet.
 
-`createMetadataClient` builds an issuer-bound authenticated client. `dispatchMetadataAction` covers project list/create/get/update/delete and environment list/create/get/update; generated-client response shapes are checked again at the metadata boundary, and server request ids and replay facts are retained safely. `runMetadataAction` turns an unexpected transport or parse failure into `INTERNAL` (or `OPERATION_CANCELLED` when the signal aborted) so raw response bytes never reach the caller.
+`createMetadataClient` builds an issuer-bound authenticated client. `dispatchMetadataAction` covers project list/create/get/update/delete and environment list/create/get/update; generated-client response shapes are checked again at the metadata boundary, and server request ids and replay facts are retained safely. `runMetadataAction` turns an unexpected transport or parse failure into `INTERNAL` (or `OPERATION_CANCELLED` when the signal aborted) so raw response bytes never reach the caller. Only the projects route publishes `order`, so its query schema is the one that accepts it.
 
 Command classes parse identifiers, names, pagination and idempotency flags before dispatch. Names are 1–200 characters and list limits 1–100. Mutations carry a supplied idempotency key or a new UUID; create requires HTTP 201, update/get 200, project delete 202. `project delete` needs `--yes` or an interactive `y`, answers no on a non-terminal stream, and refuses with `CONFIG_INVALID` when no project id is known.
 
 `ocbox init` writes the starter `opencloudbox.toml` exclusively with mode 0600 or validates and completes an existing file. With `--provider ocbox` (the default after login) it lists hosted projects page by page looking for one named like the folder, aborts on a repeated cursor, and creates the project (201) when none matches; the project id is written to the file. The fake provider keeps its placeholders for offline validation.
 
-Read-only inspection commands share one shape: `sizes`, `gpu check`, `session list`, `session get`, `execution get`, `logs`, `operation get`, `operation cancel` and the four snapshot commands all resolve through `parseHostedResponse` and print one line or envelope. `ocbox gpu check` exits 1 when the answer is "not possible", so a script can gate on it. `ocbox session list` prints the account-wide list when `--project-id` is omitted, the project page otherwise, and prints the follow-up command for a `nextCursor`. `ocbox sizes` lists cpu, memory, disk, maximum lifetime and hourly price; `ocbox gpu check` asks before anything is created; `ocbox project delete` needs confirmation and returns a durable Operation. The hidden `preview create`, `wallet get` and `usage list` commands refuse locally with `CAPABILITY_UNSUPPORTED` because the CLI does not send those requests.
+Read-only inspection commands share one shape: `sizes`, `gpu check`, `session list`, `session get`, `execution get`, `logs`, `operation get`, `operation cancel` and the four snapshot commands all resolve through `parseHostedResponse` and print one line or envelope. `ocbox gpu check` exits 1 when the answer is "not possible", so a script can gate on it. `ocbox session list` prints the account-wide list when `--project-id` is omitted, the project page otherwise, and prints the follow-up command for a `nextCursor`. `ocbox sizes` lists cpu, memory, disk, maximum lifetime and hourly price; `ocbox gpu check` asks before anything is created; `ocbox project list` takes `--order newest|oldest` (a cursor is bound to the order it was minted for); `ocbox project delete` needs `--yes` or an interactive `y` and returns a durable Operation; `--confirm-in-use` is an additional compatibility flag that only adds `{confirmInUse: true}` to the request body and never replaces that confirmation. `ocbox wallet get` reads the account's billing state from `GET /v1/billing` (plan, credit and box-hours this month) and turns a deployment's 404 into a local `cli_billing_not_enabled` refusal. The hidden `preview create` and `usage list` commands refuse locally with `CAPABILITY_UNSUPPORTED` because the CLI does not send those requests.
 
 ## Data it keeps
 
@@ -29,7 +29,7 @@ Parsed configuration → validated public request → typed API result or refusa
 
 ## Limits and config
 
-Metadata names are 1–200 characters; list limits are 1–100. The selected API base and deployment subpath govern where credentials may be sent. `--check`/`--no-color`/`--state-dir` are the shared runtime flags; hosted reads do not accept the resource overrides `start` and `exec` carry.
+Metadata names are 1–200 characters; list limits are 1–100. The selected API base and deployment subpath govern where credentials may be sent. `--config`/`--json`/`--jsonl`/`--no-color`/`--state-dir` are the shared runtime flags; hosted reads do not accept the resource overrides `start` and `exec` carry.
 
 ## When it fails
 
@@ -37,6 +37,6 @@ Invalid identifiers, bad response shape, authentication/ownership failure, capab
 
 ## Code evidence
 
-CRUD dispatch and strict schemas: `src/metadata/client.ts:103–260`. Command base and flags: `src/metadata/command.ts:64–108`. Onboarding: `src/cli/runtime.ts:315–445`. Hosted reads: `src/hosted/session.ts:51–114`, `src/hosted/execution.ts:77–169`, `src/hosted/operation.ts:14–62`, `src/hosted/gpu.ts:54–93`, `src/metadata/sizes.ts:26–75`, `src/commands/snapshot/index.ts:158–319`. Hidden-feature refusal: `src/hosted/unavailable.ts:10–16`.
+CRUD dispatch and strict schemas: `src/metadata/client.ts:109–285`. Command base and flags: `src/metadata/command.ts:64–108`. Onboarding: `src/cli/runtime.ts:420–568`. Hosted reads: `src/hosted/session.ts:51–114`, `src/hosted/execution.ts:77–169`, `src/hosted/operation.ts:14–62`, `src/hosted/gpu.ts:54–93`, `src/hosted/billing.ts:42–78`, `src/metadata/sizes.ts:26–75`, `src/commands/snapshot/index.ts:193–199,371–405`. Hidden-feature refusal: `src/hosted/unavailable.ts:10–16`.
 
-Verified against yamedoff/ocbox-cli @ c7f63865632e4dfb651d6dd5125b5bb5d33b6806
+Verified against yamedoff/ocbox-cli @ a2b7c5b515e6197487c9a187cc8177b5d160fb91

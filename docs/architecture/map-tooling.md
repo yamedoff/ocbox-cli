@@ -21,6 +21,6 @@ The public repo declares only its local libraries (`@oclif/core`, `zod`, `smol-t
 Wrong line anchors, broken references and undeclared renames fail validation. New packages do not silently evade an old vendor catalogue: unclassified imports warn. This architecture checker does not replace secret scanning. A post-push content guard only detects already-published content, so the complete public diff must be reviewed before publication.
 
 ## Code evidence
-Local validation/base selection: `tools/map/cli.mjs:44–112`. Definition anchors, depth warnings, coverage and dependency ownership: `tools/map/mapcore.mjs:370–400,408–722,814–891`. Regression checks: `tools/map/dependencies.test.mjs` (10 tests).
+Local validation/base selection: `tools/map/cli.mjs:44–112`. Definition anchors, depth warnings, coverage and dependency ownership: `tools/map/mapcore.mjs:370–405,408–722,814–891`. Regression checks: `tools/map/dependencies.test.mjs` (10 tests).
 
-Verified against yamedoff/ocbox-cli @ c7f63865632e4dfb651d6dd5125b5bb5d33b6806
+Verified against yamedoff/ocbox-cli @ a2b7c5b515e6197487c9a187cc8177b5d160fb91
