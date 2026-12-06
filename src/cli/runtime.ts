@@ -37,6 +37,7 @@ import {
   requestedSpecFromFlags,
 } from '../providers/ocbox/requested-spec.js'
 import { createWarmSessionCache, warmSessionsEnabled } from '../warm/client.js'
+import { toConfigError } from './config-error.js'
 import { trace } from './trace.js'
 
 export const DEFAULT_PROJECT_CONFIG = `schemaVersion = 1
@@ -187,13 +188,25 @@ export async function loadProjectConfig(flags: RuntimeFlags): Promise<ProjectCon
       parseProjectConfig(await readFile(resolveConfigPath(flags), 'utf8')),
     )
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT')
-      throw new OcboxError({
-        code: 'CONFIG_INVALID',
-        message: 'Workspace configuration was not found; run ocbox init',
-        requestId: newRequestId(),
-      })
-    throw error
+    // A missing file and a file that fails validation share the same typed
+    // boundary, whether the first or a later requested-spec read encounters it.
+    throw toConfigError(error)
+  }
+}
+
+/**
+ * Reads and validates the workspace file for a command that also needs the
+ * raw text (`requestedSpecFromConfig` re-reads it for the fields the schema
+ * fills in). A file that changed between the two reads still leaves the same
+ * typed error.
+ */
+async function loadRequestedSpec(flags: RuntimeFlags) {
+  try {
+    return await traceConfigRead(async () =>
+      requestedSpecFromConfig(await readFile(resolveConfigPath(flags), 'utf8')),
+    )
+  } catch (error) {
+    throw toConfigError(error)
   }
 }
 
@@ -374,9 +387,7 @@ export async function createLifecycleService(
           stateDirectory,
         })
       : undefined
-  const requestedSpec = await traceConfigRead(async () =>
-    requestedSpecFromConfig(await readFile(resolveConfigPath(flags), 'utf8')),
-  )
+  const requestedSpec = await loadRequestedSpec(flags)
   return new LifecycleService({
     config,
     projectId,
@@ -417,7 +428,14 @@ export async function initializeProject(flags: RuntimeFlags): Promise<ProjectIni
     exists = false
     source = DEFAULT_PROJECT_CONFIG
   }
-  const existing = parseProjectConfig(source)
+  let existing: ProjectConfig
+  try {
+    existing = parseProjectConfig(source)
+  } catch (error) {
+    // `init` validates an existing file too; a file it did not write leaves
+    // the same typed error as every other command that reads it.
+    throw toConfigError(error)
+  }
   if (flags.provider === undefined) {
     const metadata = await new AuthMetadataStore(
       join(resolveStateDirectory(flags), 'auth.json'),
@@ -512,10 +530,21 @@ export async function initializeProject(flags: RuntimeFlags): Promise<ProjectIni
     if (flags.runtime !== undefined) providerConfig['runtimeClass'] = flags.runtime
     source = stringify(document)
   }
-  parseProjectConfig(source)
+  try {
+    parseProjectConfig(source)
+  } catch (error) {
+    throw toConfigError(error)
+  }
   if (exists) {
-    if (source !== (await traceConfigRead(() => readFile(path, 'utf8'))))
-      await writeFile(path, source, { mode: 0o600 })
+    let current: string
+    try {
+      current = await traceConfigRead(() => readFile(path, 'utf8'))
+    } catch (error) {
+      // The file `init` was validating can disappear before this comparison
+      // read too; it leaves the same typed error as the first read.
+      throw toConfigError(error)
+    }
+    if (source !== current) await writeFile(path, source, { mode: 0o600 })
     return { status: 'validated', provider }
   }
   const handle = await open(path, 'wx', 0o600)
@@ -548,6 +577,6 @@ export async function loadProjectIdIfPresent(flags: RuntimeFlags): Promise<strin
     ).projectId
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
-    throw error
+    throw toConfigError(error)
   }
 }
