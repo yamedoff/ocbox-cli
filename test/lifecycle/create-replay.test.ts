@@ -718,31 +718,16 @@ describe('review round: a resume whose mapped box is not running yet', () => {
 
   it('reports a clear pending state when the starting box never binds in time', async () => {
     const directory = await temporaryDirectory()
-    // The mapped box never leaves provisioning inside the wait window. The
-    // resume must say the create is still pending, not throw a TypeError or
-    // claim a stopped box.
-    let polls = 0
+    // The box stays provisioning for the whole wait window: the stub never
+    // settles, so the pending outcome does not depend on whether a poll lands
+    // before the 5 ms deadline. The earlier fixture settled after a fixed poll
+    // count, which raced the deadline on a fast runner and made this test
+    // flake (the settle could arrive before the window closed).
     const stub = await stubApi({
       creates: [{ kind: 'accepted', sessionId: HOSTED_SESSION_ID }],
-      sessions: { [HOSTED_SESSION_ID]: sessionBody(HOSTED_SESSION_ID) },
+      sessions: { [HOSTED_SESSION_ID]: startingSessionBody(HOSTED_SESSION_ID) },
+      startingSessions: [HOSTED_SESSION_ID],
     })
-    // Serve provisioning until the resume's wait window closes, then settle.
-    const original = stub.api.generated.getSession.bind(stub.api.generated)
-    stub.api.generated.getSession = (async (args: Parameters<typeof original>[0]) => {
-      polls += 1
-      if (polls > 4 && args.path.sessionId === HOSTED_SESSION_ID) {
-        return original(args)
-      }
-      if (args.path.sessionId === HOSTED_SESSION_ID) {
-        return {
-          body: startingSessionBody(HOSTED_SESSION_ID),
-          replay: false,
-          requestId: 'r',
-          status: 200,
-        }
-      }
-      return original(args)
-    }) as typeof original
     const service = lostAnswerService(directory, stub.api, {
       mode: 'after-mapping',
       waitOptions: {

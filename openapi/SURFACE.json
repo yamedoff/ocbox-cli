@@ -1,0 +1,473 @@
+{
+  "operations": [
+    {
+      "method": "GET",
+      "operationId": "readAuthSession",
+      "path": "/auth/get-session"
+    },
+    {
+      "method": "POST",
+      "operationId": "readAuthSessionByPost",
+      "path": "/auth/get-session"
+    },
+    {
+      "method": "GET",
+      "operationId": "listLinkedAccounts",
+      "path": "/auth/list-accounts"
+    },
+    {
+      "method": "GET",
+      "operationId": "listAuthSessions",
+      "path": "/auth/list-sessions"
+    },
+    {
+      "method": "GET",
+      "operationId": "authorizeOAuth",
+      "path": "/auth/oauth2/authorize"
+    },
+    {
+      "method": "POST",
+      "operationId": "authorizeOAuthForm",
+      "path": "/auth/oauth2/authorize"
+    },
+    {
+      "method": "POST",
+      "operationId": "registerOAuthClient",
+      "path": "/auth/oauth2/register"
+    },
+    {
+      "method": "POST",
+      "operationId": "revokeOAuthToken",
+      "path": "/auth/oauth2/revoke"
+    },
+    {
+      "method": "POST",
+      "operationId": "exchangeOAuthToken",
+      "path": "/auth/oauth2/token"
+    },
+    {
+      "method": "POST",
+      "operationId": "revokeOtherSessions",
+      "path": "/auth/revoke-other-sessions"
+    },
+    {
+      "method": "POST",
+      "operationId": "revokeAllSessions",
+      "path": "/auth/revoke-sessions"
+    },
+    {
+      "method": "POST",
+      "operationId": "signOut",
+      "path": "/auth/sign-out"
+    },
+    {
+      "method": "POST",
+      "operationId": "createBillingCheckout",
+      "path": "/billing/checkout"
+    },
+    {
+      "method": "POST",
+      "operationId": "createBillingLimitRequest",
+      "path": "/billing/limit-requests"
+    },
+    {
+      "method": "POST",
+      "operationId": "createBillingPortal",
+      "path": "/billing/portal"
+    },
+    {
+      "method": "GET",
+      "operationId": "getBilling",
+      "path": "/billing"
+    },
+    {
+      "method": "GET",
+      "operationId": "listSecretReferences",
+      "path": "/environments/{environmentId}/secret-references"
+    },
+    {
+      "method": "POST",
+      "operationId": "createSecretReference",
+      "path": "/environments/{environmentId}/secret-references"
+    },
+    {
+      "method": "GET",
+      "operationId": "getEnvironment",
+      "path": "/environments/{environmentId}"
+    },
+    {
+      "method": "PATCH",
+      "operationId": "updateEnvironment",
+      "path": "/environments/{environmentId}"
+    },
+    {
+      "method": "POST",
+      "operationId": "cancelExecution",
+      "path": "/executions/{executionId}/cancel"
+    },
+    {
+      "method": "GET",
+      "operationId": "listExecutionEvents",
+      "path": "/executions/{executionId}/events"
+    },
+    {
+      "method": "GET",
+      "operationId": "getExecutionResult",
+      "path": "/executions/{executionId}/result"
+    },
+    {
+      "method": "GET",
+      "operationId": "getExecution",
+      "path": "/executions/{executionId}"
+    },
+    {
+      "method": "GET",
+      "operationId": "checkGpuSpec",
+      "path": "/gpu-check"
+    },
+    {
+      "method": "GET",
+      "operationId": "getMe",
+      "path": "/me"
+    },
+    {
+      "method": "GET",
+      "operationId": "getMeta",
+      "path": "/meta"
+    },
+    {
+      "method": "POST",
+      "operationId": "cancelOperation",
+      "path": "/operations/{operationId}/cancel"
+    },
+    {
+      "method": "GET",
+      "operationId": "getOperation",
+      "path": "/operations/{operationId}"
+    },
+    {
+      "method": "GET",
+      "operationId": "listOperations",
+      "path": "/operations"
+    },
+    {
+      "method": "GET",
+      "operationId": "listEnvironments",
+      "path": "/projects/{projectId}/environments"
+    },
+    {
+      "method": "POST",
+      "operationId": "createEnvironment",
+      "path": "/projects/{projectId}/environments"
+    },
+    {
+      "method": "GET",
+      "operationId": "listSessions",
+      "path": "/projects/{projectId}/sessions"
+    },
+    {
+      "method": "POST",
+      "operationId": "createSession",
+      "path": "/projects/{projectId}/sessions"
+    },
+    {
+      "method": "DELETE",
+      "operationId": "deleteProject",
+      "path": "/projects/{projectId}"
+    },
+    {
+      "method": "GET",
+      "operationId": "getProject",
+      "path": "/projects/{projectId}"
+    },
+    {
+      "method": "PATCH",
+      "operationId": "updateProject",
+      "path": "/projects/{projectId}"
+    },
+    {
+      "method": "GET",
+      "operationId": "listProjects",
+      "path": "/projects"
+    },
+    {
+      "method": "POST",
+      "operationId": "createProject",
+      "path": "/projects"
+    },
+    {
+      "method": "POST",
+      "operationId": "reconcileSecretReference",
+      "path": "/secret-references/{secretReferenceId}/reconcile"
+    },
+    {
+      "method": "POST",
+      "operationId": "rotateSecretReference",
+      "path": "/secret-references/{secretReferenceId}/rotate"
+    },
+    {
+      "method": "DELETE",
+      "operationId": "deleteSecretReference",
+      "path": "/secret-references/{secretReferenceId}"
+    },
+    {
+      "method": "GET",
+      "operationId": "getSecretReference",
+      "path": "/secret-references/{secretReferenceId}"
+    },
+    {
+      "method": "POST",
+      "operationId": "destroySession",
+      "path": "/sessions/{sessionId}/destroy"
+    },
+    {
+      "method": "POST",
+      "operationId": "createExecution",
+      "path": "/sessions/{sessionId}/executions"
+    },
+    {
+      "method": "POST",
+      "operationId": "restoreSnapshot",
+      "path": "/sessions/{sessionId}/snapshots/{snapshotId}/restore"
+    },
+    {
+      "method": "DELETE",
+      "operationId": "deleteSnapshot",
+      "path": "/sessions/{sessionId}/snapshots/{snapshotId}"
+    },
+    {
+      "method": "GET",
+      "operationId": "listSnapshots",
+      "path": "/sessions/{sessionId}/snapshots"
+    },
+    {
+      "method": "POST",
+      "operationId": "createSnapshot",
+      "path": "/sessions/{sessionId}/snapshots"
+    },
+    {
+      "method": "POST",
+      "operationId": "applySourceCas",
+      "path": "/sessions/{sessionId}/source/cas/apply"
+    },
+    {
+      "method": "POST",
+      "operationId": "checkSourceCas",
+      "path": "/sessions/{sessionId}/source/cas/check"
+    },
+    {
+      "method": "POST",
+      "operationId": "fastApplySourceCas",
+      "path": "/sessions/{sessionId}/source/cas/fast"
+    },
+    {
+      "method": "POST",
+      "operationId": "planSourceCas",
+      "path": "/sessions/{sessionId}/source/cas/plan"
+    },
+    {
+      "method": "POST",
+      "operationId": "createSourcePull",
+      "path": "/sessions/{sessionId}/source/cas/pull"
+    },
+    {
+      "method": "POST",
+      "operationId": "readSourceSnapshotPage",
+      "path": "/sessions/{sessionId}/source/cas/snapshot/page"
+    },
+    {
+      "method": "POST",
+      "operationId": "createSourceSnapshot",
+      "path": "/sessions/{sessionId}/source/cas/snapshot"
+    },
+    {
+      "method": "POST",
+      "operationId": "pushSourceFiles",
+      "path": "/sessions/{sessionId}/source/files"
+    },
+    {
+      "method": "GET",
+      "operationId": "listSourceManifests",
+      "path": "/sessions/{sessionId}/source/manifests"
+    },
+    {
+      "method": "POST",
+      "operationId": "createSourceManifest",
+      "path": "/sessions/{sessionId}/source/manifests"
+    },
+    {
+      "method": "POST",
+      "operationId": "startSession",
+      "path": "/sessions/{sessionId}/start"
+    },
+    {
+      "method": "POST",
+      "operationId": "stopSession",
+      "path": "/sessions/{sessionId}/stop"
+    },
+    {
+      "method": "GET",
+      "operationId": "getSession",
+      "path": "/sessions/{sessionId}"
+    },
+    {
+      "method": "GET",
+      "operationId": "listOwnerSessions",
+      "path": "/sessions"
+    },
+    {
+      "method": "GET",
+      "operationId": "listSizes",
+      "path": "/sizes"
+    },
+    {
+      "method": "POST",
+      "operationId": "verifySourceChecksum",
+      "path": "/source/manifests/{manifestId}/checksum"
+    },
+    {
+      "method": "PUT",
+      "operationId": "uploadSourceChunk",
+      "path": "/source/manifests/{manifestId}/chunks/{chunkIndex}"
+    }
+  ],
+  "responses": [
+    "Actor",
+    "ApiMeta",
+    "AuthRateLimited",
+    "AuthRefused",
+    "AuthorizeHop",
+    "BillingLimitRequestAccepted",
+    "BillingState",
+    "BillingUrl",
+    "BoxSizePage",
+    "ChunkReceipt",
+    "Conflict",
+    "Environment",
+    "EnvironmentPage",
+    "Execution",
+    "ExecutionEventPage",
+    "ExecutionResult",
+    "Forbidden",
+    "GpuCheck",
+    "MethodNotAllowed",
+    "NotFound",
+    "OAuthClientRegistered",
+    "OAuthClientRegistrationFailed",
+    "OAuthClientRegistrationRefused",
+    "OAuthRevoked",
+    "OAuthToken",
+    "OAuthTokenRateLimited",
+    "OAuthTokenRefused",
+    "Operation",
+    "OperationPage",
+    "PayloadTooLarge",
+    "Project",
+    "ProjectPage",
+    "RateLimited",
+    "SecretReference",
+    "SecretReferencePage",
+    "ServiceUnavailable",
+    "Session",
+    "SessionPage",
+    "SessionRevoked",
+    "SessionSnapshotList",
+    "SignOut",
+    "SourceManifest",
+    "SourceManifestPage",
+    "SourceVerification",
+    "Unauthenticated",
+    "UnsupportedMediaType",
+    "ValidationError"
+  ],
+  "schemas": [
+    "Actor",
+    "ActorResponse",
+    "ApiMeta",
+    "AuthRefusal",
+    "AuthorizeHop",
+    "AuthorizeRequest",
+    "BillingCheckoutRequest",
+    "BillingLimitRequestAccepted",
+    "BillingLimitRequestCreate",
+    "BillingState",
+    "BillingUrl",
+    "BoxSize",
+    "BoxSizePage",
+    "BoxSizePrice",
+    "CancelledResult",
+    "CasApplyRequest",
+    "CasCheckRequest",
+    "CasCheckResult",
+    "CasFastApplyRequest",
+    "CasFastApplyResult",
+    "CasPlanRequest",
+    "CasPullRequest",
+    "CasPullResult",
+    "CasSnapshotManifest",
+    "CasSnapshotPage",
+    "CasSnapshotPageRequest",
+    "CasSnapshotPageResult",
+    "CasSnapshotRequest",
+    "CasSnapshotResult",
+    "CasSourceResult",
+    "ChunkReceipt",
+    "CommandResult",
+    "CreateEnvironmentRequest",
+    "CreateExecutionRequest",
+    "CreateProjectRequest",
+    "CreateSecretReferenceRequest",
+    "CreateSessionRequest",
+    "CreateSourceManifestRequest",
+    "DeleteConfirmationRequest",
+    "DeleteSecretReferenceRequest",
+    "Environment",
+    "EnvironmentPage",
+    "ErrorEnvelope",
+    "Execution",
+    "ExecutionEvent",
+    "ExecutionEventPage",
+    "ExecutionResult",
+    "GpuAlternative",
+    "GpuCheck",
+    "GpuCheckAlternative",
+    "GpuCheckProblem",
+    "GpuShape",
+    "InfrastructureResult",
+    "OAuthClientRegistration",
+    "OAuthClientRegistrationFailure",
+    "OAuthClientRegistrationRequest",
+    "OAuthRevokeRequest",
+    "OAuthTokenError",
+    "OAuthTokenRequest",
+    "OAuthTokenResponse",
+    "Operation",
+    "OperationPage",
+    "Profile",
+    "Project",
+    "ProjectPage",
+    "ResourceLink",
+    "RotateSecretReferenceRequest",
+    "SafeError",
+    "Sandbox",
+    "SandboxBinding",
+    "SecretReference",
+    "SecretReferencePage",
+    "Session",
+    "SessionCreateResponse",
+    "SessionPage",
+    "SessionRead",
+    "SessionRecord",
+    "SessionSnapshot",
+    "SessionSnapshotList",
+    "SignOutResult",
+    "SourceFilesPushRequest",
+    "SourceManifest",
+    "SourceManifestPage",
+    "SourceVerification",
+    "UpdateEnvironmentRequest",
+    "UpdateProjectRequest",
+    "UploadSourceChunkRequest",
+    "User"
+  ]
+}

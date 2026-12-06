@@ -205,6 +205,14 @@ function recordFor(input: {
 export interface OcboxProviderOptions {
   readonly requestedSpec?: HostedRequestedSpec | undefined
   readonly mappingScope?: (() => Promise<string>) | undefined
+  /**
+   * The mapping key an earlier CLI version wrote for this same login
+   * generation, when it hashed volatile metadata timestamps into the scope.
+   * The provider reads it once, before its first mapping read, and moves those
+   * records into the current scope so an upgrade never strands a running box.
+   * The callback must return a key that names this account and project only.
+   */
+  readonly legacyMappingScope?: (() => Promise<string | undefined>) | undefined
   readonly api: OcboxApiClient
   readonly hostedProjectId: string
   readonly now?: (() => string) | undefined
@@ -503,6 +511,8 @@ export class OcboxSandboxProvider implements SandboxProvider {
   #pinnedMappingScope: string | undefined
   #lifecycleStore: LifecycleStore | undefined
   readonly #mappingScope: (() => Promise<string>) | undefined
+  readonly #legacyMappingScope: (() => Promise<string | undefined>) | undefined
+  #legacyMigration: Promise<void> | undefined
   readonly #sessionCache: HostedSessionCache | undefined
   readonly #sandboxes = new Map<string, SandboxRecord>()
   readonly #executionSessions = new Map<
@@ -540,6 +550,7 @@ export class OcboxSandboxProvider implements SandboxProvider {
     }
     this.#requestedSpec = options.requestedSpec
     this.#mappingScope = options.mappingScope
+    this.#legacyMappingScope = options.legacyMappingScope
     this.#api = options.api
     this.#hostedProjectId = options.hostedProjectId
     this.#now = options.now ?? (() => new Date().toISOString())
@@ -565,6 +576,9 @@ export class OcboxSandboxProvider implements SandboxProvider {
       })
     }
     this.#pinnedMappingScope = scope
+    // Every mapping read and write resolves the scope first, so migrating here
+    // covers both: a write can never land beside an un-migrated legacy bucket.
+    await this.#migrateLegacyMappings(scope)
     return scope
   }
 
@@ -575,6 +589,41 @@ export class OcboxSandboxProvider implements SandboxProvider {
     const scope = await this.#scope()
     const state = await this.#lifecycleStore.load()
     return new Map(Object.entries(state.hostedMappings[scope] ?? {}))
+  }
+
+  /**
+   * Moves the mappings an earlier CLI version wrote under a scope that hashed
+   * volatile metadata timestamps into the current stable scope. Runs once per
+   * provider instance, before the first mapping read, and only when the caller
+   * supplied the legacy key: that key names this issuer, credential identity,
+   * project and login generation, so it can never reach another account's or
+   * project's bucket. A record already present in the stable scope wins, so a
+   * migration can never overwrite newer state; the legacy bucket is removed
+   * only after its records are copied, and only when it is not the stable
+   * scope itself.
+   */
+  async #migrateLegacyMappings(scope: string): Promise<void> {
+    if (this.#legacyMappingScope === undefined) return
+    if (this.#legacyMigration === undefined) {
+      this.#legacyMigration = (async () => {
+        const legacyScope = await this.#legacyMappingScope?.()
+        if (legacyScope === undefined || legacyScope === scope) return
+        if (this.#lifecycleStore === undefined)
+          throw new TypeError('Hosted mapping requires a lifecycle store')
+        await this.#lifecycleStore.update((state) => {
+          const legacy = state.hostedMappings[legacyScope]
+          if (legacy === undefined) return state
+          const current = state.hostedMappings[scope] ?? {}
+          const merged = { ...legacy, ...current }
+          const { [legacyScope]: _migrated, ...rest } = state.hostedMappings
+          return {
+            ...state,
+            hostedMappings: { ...rest, [scope]: merged },
+          }
+        })
+      })()
+    }
+    await this.#legacyMigration
   }
 
   /**

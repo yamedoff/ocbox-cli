@@ -1175,13 +1175,19 @@ export const ROUTE_TEMPLATES: readonly string[] = [
   '/v1/sizes',
   '/v1/source/manifests/{manifestId}/checksum',
   '/v1/source/manifests/{manifestId}/chunks/{chunkIndex}',
-  // Routes the product's next steps name that the pinned vendored contract
-  // predates or omits: the owner-wide billing summary and its portal, the
-  // OAuth endpoints documented in docs/auth.md, the identity and version-gate
-  // reads, and the Session snapshot routes the handwritten client calls.
+  // Routes the product's next steps name that the vendored contract publishes
+  // outside the main product mount: the owner-wide billing summary and its
+  // portal, the OAuth endpoints documented in docs/auth.md, the Better Auth
+  // session reads and revokes, the identity and version-gate reads, and the
+  // Session snapshot routes the handwritten client calls.
+  '/v1/auth/get-session',
+  '/v1/auth/list-accounts',
+  '/v1/auth/list-sessions',
   '/v1/auth/oauth2/authorize',
   '/v1/auth/oauth2/revoke',
   '/v1/auth/oauth2/token',
+  '/v1/auth/revoke-other-sessions',
+  '/v1/auth/revoke-sessions',
   '/v1/billing',
   '/v1/billing/portal',
   '/v1/me',

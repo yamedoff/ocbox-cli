@@ -9,10 +9,14 @@ import { parseHostedResponse } from './response.js'
  * it is paid, the credit and the box-hours this UTC month. Unknown fields are
  * dropped so a newer service never leaks one into CLI output, and every field
  * except the plan may be absent, which the human line shows as `-`.
+ *
+ * `billing` is the contract's closed enum: `allowance` (free monthly box-hours)
+ * is the beta-free plan's mode, and refusing it made `ocbox wallet get` fail on
+ * every account the service bills that way.
  */
 export const BillingStateSchema = z.object({
   plan: z.string().min(1),
-  billing: z.enum(['none', 'credit', 'exempt']).optional(),
+  billing: z.enum(['none', 'allowance', 'credit', 'exempt']).optional(),
   /** Micro-USD as a decimal string; may be negative while boxes run on debt. */
   creditMicroUsd: z
     .string()

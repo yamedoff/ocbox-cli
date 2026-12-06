@@ -56,18 +56,17 @@ describe('streaming requests release the authentication gate before response wai
       clientId: endpoints.clientId,
       scopes: [...endpoints.scopes],
       expiresAt: credential.expiresAt,
+      subject: 'user-streaming',
       updatedAt: new Date(now).toISOString(),
     })
     await new AuthMetadataStore(join(directory, 'auth.json')).save(metadata)
+    // The mapping scope hashes only the account boundary (issuer, credential
+    // identity, verified account subject, hosted project); volatile metadata
+    // timestamps are excluded so a token refresh never moves a running box's
+    // mapping.
     const scope = createHash('sha256')
       .update(
-        JSON.stringify([
-          metadata.issuer,
-          metadata.identity,
-          metadata.updatedAt,
-          metadata.expiresAt,
-          HOSTED_PROJECT,
-        ]),
+        JSON.stringify([metadata.issuer, metadata.identity, metadata.subject, HOSTED_PROJECT]),
       )
       .digest('hex')
     const sandboxId = SandboxIdSchema.parse(LOCAL_IDS.sandbox)
@@ -232,19 +231,48 @@ describe('streaming requests release the authentication gate before response wai
     }
   })
 
-  it('detects a hosted login change between two requests before the second dispatch', async () => {
+  it('keeps the same mapping scope across a token refresh and an auth status rotation', async () => {
     const fetch = vi.fn(() => Promise.resolve(jsonResponse({ data: [], nextCursor: null })))
     vi.stubGlobal('fetch', fetch)
     await requesting.list(operationContext() as never, { projectId: null, sessionId: null })
     const store = new AuthMetadataStore(join(directory, 'auth.json'))
     const metadata = await store.load()
-    await store.save(AuthMetadataSchema.parse({ ...metadata, updatedAt: new Date().toISOString() }))
+    if (metadata === null) throw new Error('the test login metadata is missing')
+    // A refresh (and `auth status` on an expired access token) rewrites the
+    // volatile generation facts. The account boundary is unchanged, so the
+    // running box's mapping must stay reachable instead of stranding it.
+    await store.save(
+      AuthMetadataSchema.parse({
+        ...metadata,
+        expiresAt: new Date(Date.now() + 900_000).toISOString(),
+        updatedAt: new Date(Date.now() + 1_000).toISOString(),
+      }),
+    )
     await expect(
       requesting.list(operationContext() as never, { projectId: null, sessionId: null }),
-    ).rejects.toMatchObject({
-      code: 'AUTH_FORBIDDEN',
-      message: 'The hosted login changed during this operation; rerun the command',
-    })
+    ).resolves.toBeDefined()
+    expect(fetch).toHaveBeenCalledTimes(2)
+  })
+
+  it('detects a genuine account change between two requests before the second dispatch', async () => {
+    const fetch = vi.fn(() => Promise.resolve(jsonResponse({ data: [], nextCursor: null })))
+    vi.stubGlobal('fetch', fetch)
+    await requesting.list(operationContext() as never, { projectId: null, sessionId: null })
+    const store = new AuthMetadataStore(join(directory, 'auth.json'))
+    const metadata = await store.load()
+    if (metadata === null) throw new Error('the test login metadata is missing')
+    // A different credential identity is a different account: the credential
+    // binding refuses the second dispatch (before the pinned scope is even
+    // consulted) rather than reuse the first login's boxes.
+    await store.save(
+      AuthMetadataSchema.parse({
+        ...metadata,
+        identity: { accountId: 'someone-else', kind: 'hosted-oauth', provider: 'ocbox' },
+      }),
+    )
+    await expect(
+      requesting.list(operationContext() as never, { projectId: null, sessionId: null }),
+    ).rejects.toMatchObject({ code: 'AUTH_FORBIDDEN' })
     expect(fetch).toHaveBeenCalledTimes(1)
   })
 })

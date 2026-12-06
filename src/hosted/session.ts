@@ -18,6 +18,14 @@ const sessionFailure = z.strictObject({
   limitName: z.string().max(128).optional(),
   limitValue: z.number().int().min(1).optional(),
   retryAfterSeconds: z.number().int().min(0).optional(),
+  // The provider's own closed code, when the refusal names one. A GPU capacity
+  // refusal carries `gpu_capacity_exhausted` here while its `reasonCode` reads
+  // `gpu_unavailable`, so the cause stays readable instead of failing the read.
+  providerCode: z
+    .string()
+    .max(64)
+    .regex(/^[a-z0-9_:.-]{1,64}$/)
+    .optional(),
 })
 export const HostedSessionSchema = z.strictObject({
   id: z.string().min(1),
@@ -100,7 +108,7 @@ export function sessionLine(session: HostedSession): string {
   const line = `${session.id}  ${session.normalizedState}  project=${session.projectId}${primary}`
   if (session.failure === undefined) return line
   const parts: string[] = []
-  const { limitName, limitValue, retryAfterSeconds } = session.failure
+  const { limitName, limitValue, retryAfterSeconds, providerCode } = session.failure
   if (limitName !== undefined && limitValue !== undefined) {
     parts.push(`limit ${limitName} = ${limitValue}`)
   } else if (limitName !== undefined) {
@@ -109,6 +117,9 @@ export function sessionLine(session: HostedSession): string {
     parts.push(`limit = ${limitValue}`)
   }
   if (retryAfterSeconds !== undefined) parts.push(`retry after ${retryAfterSeconds} s`)
+  // The provider's own closed code tells a capacity refusal from a plain one
+  // the product words the same way; it is a bounded token, never free text.
+  if (providerCode !== undefined) parts.push(`provider ${providerCode}`)
   const suffix = parts.length === 0 ? '' : `; ${parts.join('; ')}`
   return `${line}\nReason ${session.failure.reasonCode}${suffix}.`
 }

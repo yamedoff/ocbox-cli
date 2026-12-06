@@ -1,16 +1,13 @@
 /**
  * Generated from openapi/openapi.yaml. DO NOT EDIT BY HAND.
  *
- * Pinned source commit: 47c17e0919df91bbc23212b0ccb19b69b0794816
- * Pinned source SHA-256: e11193682d12f7f49ace6673d3971a2a7a57dd8447d238bb66299f942814751c
+ * Pinned source commit: 9dfd282d6504bf31de7aed7051d0a833dcb88a9d
+ * Pinned source SHA-256: 4addf9c83e252cc1feaf167e56efdd8c05acb5b9e2b021e696c857f72e1b318e
  * Regenerate with: pnpm run api:generate
  *
  * This file depends only on the standard Web Fetch surface provided by the
  * Node runtime. It never imports private implementation or domain code.
  */
-
-export const OPENAPI_SOURCE_COMMIT = "47c17e0919df91bbc23212b0ccb19b69b0794816" as const
-export const OPENAPI_CHECKSUM = "sha256:e11193682d12f7f49ace6673d3971a2a7a57dd8447d238bb66299f942814751c" as const
 
 export interface ApiTransport {
   fetch(input: string | URL | Request, init?: RequestInit): Promise<Response>
@@ -699,9 +696,26 @@ export interface SignOutResult {
   readonly success: boolean
 }
 
+export interface SessionRecord {
+  readonly id: string
+  readonly userId: string
+  readonly expiresAt: string
+  readonly token?: string
+  readonly ipAddress?: string | null
+  readonly userAgent?: string | null
+  readonly impersonatedBy?: string | null
+  readonly createdAt?: string
+  readonly updatedAt?: string
+}
+
+export interface SessionRead {
+  readonly session: SessionRecord
+  readonly user: { readonly id: string; readonly email: string; readonly name?: string; readonly emailVerified?: boolean; readonly role?: string }
+}
+
 export interface BillingState {
   readonly plan: string
-  readonly billing: "none" | "credit" | "exempt"
+  readonly billing: "none" | "allowance" | "credit" | "exempt"
   readonly creditMicroUsd: string
   readonly boxHoursUsed: number
   readonly boxHoursCap: number | null
@@ -787,6 +801,12 @@ export interface OpenCloudBoxClient {
   createBillingLimitRequest(args: { readonly body: BillingLimitRequestCreate; readonly signal?: AbortSignal }): Promise<ApiResult<BillingLimitRequestAccepted | ErrorEnvelope>>
   getMe(args?: { readonly signal?: AbortSignal }): Promise<ApiResult<ActorResponse | ErrorEnvelope | AuthRefusal>>
   getMeta(args?: { readonly signal?: AbortSignal }): Promise<ApiResult<ApiMeta | ErrorEnvelope>>
+  readAuthSession(args?: { readonly signal?: AbortSignal }): Promise<ApiResult<SessionRead | null | ErrorEnvelope | AuthRefusal>>
+  readAuthSessionByPost(args?: { readonly signal?: AbortSignal }): Promise<ApiResult<unknown>>
+  listAuthSessions(args?: { readonly signal?: AbortSignal }): Promise<ApiResult<readonly SessionRecord[] | ErrorEnvelope | AuthRefusal>>
+  listLinkedAccounts(args?: { readonly signal?: AbortSignal }): Promise<ApiResult<readonly Record<string, unknown>[] | ErrorEnvelope | AuthRefusal>>
+  revokeAllSessions(args?: { readonly signal?: AbortSignal }): Promise<ApiResult<{ readonly status: boolean } | ErrorEnvelope | AuthRefusal>>
+  revokeOtherSessions(args?: { readonly signal?: AbortSignal }): Promise<ApiResult<{ readonly status: boolean } | ErrorEnvelope | AuthRefusal>>
   authorizeOAuth(args?: { readonly query?: { readonly response_type?: string; readonly client_id?: string; readonly redirect_uri?: string; readonly scope?: string; readonly state?: string; readonly code_challenge?: string; readonly code_challenge_method?: string; readonly resource?: string; readonly prompt?: string }; readonly signal?: AbortSignal }): Promise<ApiResult<AuthorizeHop | ErrorEnvelope>>
   authorizeOAuthForm(args: { readonly body: AuthorizeRequest; readonly signal?: AbortSignal }): Promise<ApiResult<AuthorizeHop | ErrorEnvelope | AuthRefusal>>
   exchangeOAuthToken(args: { readonly body: OAuthTokenRequest; readonly signal?: AbortSignal }): Promise<ApiResult<OAuthTokenResponse | ErrorEnvelope | OAuthTokenError | AuthRefusal>>
@@ -1889,6 +1909,114 @@ export function createClient(baseUrl: string, options: ClientOptions = {}): Open
       const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
       return {
         body: parsed as ApiMeta | ErrorEnvelope,
+        requestId: response.headers.get('x-request-id'),
+        replay: response.headers.get('idempotency-replayed') === 'true',
+        retryAfter: response.headers.get('retry-after'),
+        status: response.status,
+      }
+    },
+    async readAuthSession(args?: { readonly signal?: AbortSignal }): Promise<ApiResult<SessionRead | null | ErrorEnvelope | AuthRefusal>> {
+      const url = new URL(`${normalizedBase}/v1/auth/get-session`)
+      const headers: Record<string, string> = { ...defaultHeaders }
+      const response = await transport.fetch(url, {
+        method: "GET",
+        headers,
+        ...(args?.signal === undefined ? {} : { signal: args.signal }),
+      })
+      const text = await response.text()
+      const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
+      return {
+        body: parsed as SessionRead | null | ErrorEnvelope | AuthRefusal,
+        requestId: response.headers.get('x-request-id'),
+        replay: response.headers.get('idempotency-replayed') === 'true',
+        retryAfter: response.headers.get('retry-after'),
+        status: response.status,
+      }
+    },
+    async readAuthSessionByPost(args?: { readonly signal?: AbortSignal }): Promise<ApiResult<unknown>> {
+      const url = new URL(`${normalizedBase}/v1/auth/get-session`)
+      const headers: Record<string, string> = { ...defaultHeaders }
+      const response = await transport.fetch(url, {
+        method: "POST",
+        headers,
+        ...(args?.signal === undefined ? {} : { signal: args.signal }),
+      })
+      const text = await response.text()
+      const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
+      return {
+        body: parsed as unknown,
+        requestId: response.headers.get('x-request-id'),
+        replay: response.headers.get('idempotency-replayed') === 'true',
+        retryAfter: response.headers.get('retry-after'),
+        status: response.status,
+      }
+    },
+    async listAuthSessions(args?: { readonly signal?: AbortSignal }): Promise<ApiResult<readonly SessionRecord[] | ErrorEnvelope | AuthRefusal>> {
+      const url = new URL(`${normalizedBase}/v1/auth/list-sessions`)
+      const headers: Record<string, string> = { ...defaultHeaders }
+      const response = await transport.fetch(url, {
+        method: "GET",
+        headers,
+        ...(args?.signal === undefined ? {} : { signal: args.signal }),
+      })
+      const text = await response.text()
+      const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
+      return {
+        body: parsed as readonly SessionRecord[] | ErrorEnvelope | AuthRefusal,
+        requestId: response.headers.get('x-request-id'),
+        replay: response.headers.get('idempotency-replayed') === 'true',
+        retryAfter: response.headers.get('retry-after'),
+        status: response.status,
+      }
+    },
+    async listLinkedAccounts(args?: { readonly signal?: AbortSignal }): Promise<ApiResult<readonly Record<string, unknown>[] | ErrorEnvelope | AuthRefusal>> {
+      const url = new URL(`${normalizedBase}/v1/auth/list-accounts`)
+      const headers: Record<string, string> = { ...defaultHeaders }
+      const response = await transport.fetch(url, {
+        method: "GET",
+        headers,
+        ...(args?.signal === undefined ? {} : { signal: args.signal }),
+      })
+      const text = await response.text()
+      const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
+      return {
+        body: parsed as readonly Record<string, unknown>[] | ErrorEnvelope | AuthRefusal,
+        requestId: response.headers.get('x-request-id'),
+        replay: response.headers.get('idempotency-replayed') === 'true',
+        retryAfter: response.headers.get('retry-after'),
+        status: response.status,
+      }
+    },
+    async revokeAllSessions(args?: { readonly signal?: AbortSignal }): Promise<ApiResult<{ readonly status: boolean } | ErrorEnvelope | AuthRefusal>> {
+      const url = new URL(`${normalizedBase}/v1/auth/revoke-sessions`)
+      const headers: Record<string, string> = { ...defaultHeaders }
+      const response = await transport.fetch(url, {
+        method: "POST",
+        headers,
+        ...(args?.signal === undefined ? {} : { signal: args.signal }),
+      })
+      const text = await response.text()
+      const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
+      return {
+        body: parsed as { readonly status: boolean } | ErrorEnvelope | AuthRefusal,
+        requestId: response.headers.get('x-request-id'),
+        replay: response.headers.get('idempotency-replayed') === 'true',
+        retryAfter: response.headers.get('retry-after'),
+        status: response.status,
+      }
+    },
+    async revokeOtherSessions(args?: { readonly signal?: AbortSignal }): Promise<ApiResult<{ readonly status: boolean } | ErrorEnvelope | AuthRefusal>> {
+      const url = new URL(`${normalizedBase}/v1/auth/revoke-other-sessions`)
+      const headers: Record<string, string> = { ...defaultHeaders }
+      const response = await transport.fetch(url, {
+        method: "POST",
+        headers,
+        ...(args?.signal === undefined ? {} : { signal: args.signal }),
+      })
+      const text = await response.text()
+      const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
+      return {
+        body: parsed as { readonly status: boolean } | ErrorEnvelope | AuthRefusal,
         requestId: response.headers.get('x-request-id'),
         replay: response.headers.get('idempotency-replayed') === 'true',
         retryAfter: response.headers.get('retry-after'),

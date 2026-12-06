@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createOcboxApiClient } from '../../api/client/index.js'
 import { AuthBindingError, newRequestId } from '../../auth/errors.js'
-import { AuthMetadataStore } from '../../auth/metadata.js'
+import { AuthMetadataSchema, AuthMetadataStore, type AuthMetadata } from '../../auth/metadata.js'
 import {
   createCredentialStore,
   createHostedTokenManager,
@@ -15,6 +16,39 @@ import { FileOperationCheckpointStore } from './checkpoints.js'
 import { OcboxSandboxProvider } from './provider.js'
 import type { HostedRequestedSpec } from './requested-spec.js'
 import type { HostedSessionCache } from './session-cache.js'
+
+/**
+ * The origin/main mapping key for this login generation, read synchronously so
+ * no refresh in this process can rewrite the timestamps it hashes. Returns
+ * undefined when the metadata is absent, malformed or for another issuer, in
+ * which case there is nothing to migrate.
+ */
+function readLegacyMappingScope(
+  metadataPath: string,
+  issuer: string,
+  hostedProjectId: string,
+): string | undefined {
+  let metadata: AuthMetadata
+  try {
+    // Parse through the same schema the store uses, so `identity` serializes
+    // in the schema's key order exactly as origin/main hashed it.
+    metadata = AuthMetadataSchema.parse(JSON.parse(readFileSync(metadataPath, 'utf8')))
+  } catch {
+    return undefined
+  }
+  if (metadata.issuer !== issuer) return undefined
+  return createHash('sha256')
+    .update(
+      JSON.stringify([
+        issuer,
+        metadata.identity,
+        metadata.updatedAt,
+        metadata.expiresAt,
+        hostedProjectId,
+      ]),
+    )
+    .digest('hex')
+}
 
 /**
  * Builds the hosted provider from the protected T3/T15 credential path.
@@ -48,22 +82,49 @@ export function createOcboxProvider(options: {
   })
   const metadataStore = new AuthMetadataStore(join(stateDirectory, 'auth.json'))
   const authGate = createSessionGate(stateDirectory)
+  // origin/main hashed the volatile metadata timestamps into the mapping scope.
+  // A CLI upgraded from that version still has its running boxes mapped under
+  // that key, so the provider migrates them into the stable scope. The key is
+  // read synchronously here, at construction, before this process can make any
+  // request: the authenticated transport refreshes the credential before the
+  // scope check runs, and a later `auth status` in another process may rewrite
+  // the timestamps the legacy key needs. The key names this issuer, credential
+  // identity, project and login generation, so it can never reach another
+  // account's or project's bucket. A missing or malformed file simply yields no
+  // legacy key, and the migration is skipped.
+  const legacyScope = readLegacyMappingScope(
+    join(stateDirectory, 'auth.json'),
+    protocol.issuer,
+    hostedProjectId,
+  )
   let pinnedScope: string | undefined
   const readScope = async () => {
     const metadata = await metadataStore.load()
     if (metadata === null || metadata.issuer !== protocol.issuer) throw new AuthBindingError()
-    // Opaque CLI tokens have no subject endpoint in the pinned contract. The
-    // login generation is a conservative account boundary: refresh preserves
-    // it, while every login (including the same account) establishes a new one.
+    // The mapping scope is the account boundary, not the credential generation.
+    // It hashes only the facts that name the account and the hosted project:
+    // the issuer, the credential identity, the verified account subject and the
+    // project. `updatedAt` and `expiresAt` are volatile — every token refresh
+    // (including the one `ocbox auth status` performs on an expired access
+    // token) rewrites them — so hashing them would move a running box's mapping
+    // to a new scope on the next command and strand it.
+    //
+    // The credential identity alone cannot name an account: production always
+    // uses the fixed `hosted-oauth|ocbox|default` slot, so every user of this
+    // machine shares it. The per-user discriminator is the `/v1/me` subject the
+    // login records in `auth.json`; without it two accounts would share one
+    // mapping scope. A login that could not confirm its subject is refused
+    // here, exactly as the account-directory resolver refuses it, rather than
+    // silently sharing another account's boxes.
+    if (metadata.subject === undefined) {
+      throw new AuthBindingError(
+        undefined,
+        'The stored login does not name its account; run `ocbox auth login` again',
+      )
+    }
     const scope = createHash('sha256')
       .update(
-        JSON.stringify([
-          protocol.issuer,
-          metadata.identity,
-          metadata.updatedAt,
-          metadata.expiresAt,
-          hostedProjectId,
-        ]),
+        JSON.stringify([protocol.issuer, metadata.identity, metadata.subject, hostedProjectId]),
       )
       .digest('hex')
     if (pinnedScope !== undefined && scope !== pinnedScope) {
@@ -99,6 +160,7 @@ export function createOcboxProvider(options: {
       await tokens.getValidCredential()
       return authGate(readScope)
     },
+    legacyMappingScope: () => Promise.resolve(legacyScope),
     checkpointDurability: 'durable',
     checkpointStore: new FileOperationCheckpointStore(stateDirectory),
     hostedProjectId,
