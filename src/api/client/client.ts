@@ -153,9 +153,10 @@ export class OcboxApiClient {
   }
 
   /**
-   * Reads the box sizes the caller's plan offers. The pinned generated client
-   * predates this route, so it is requested here through the same
-   * authenticated transport and the same failure mapping as every other call.
+   * Reads the box sizes the caller's plan offers. The generated client also
+   * publishes `listSizes`; this hand-written boundary keeps the CLI's
+   * `ApiResult<unknown>` shape and the same failure mapping as every other
+   * call, so the provider validates the body with its own wire schema.
    */
   async listSizes(signal?: AbortSignal): Promise<ApiResult<unknown>> {
     const base = this.#protocol.issuer.replace(/\/v1\/?$/, '').replace(/\/$/, '')
@@ -180,10 +181,9 @@ export class OcboxApiClient {
   }
 
   /**
-   * Reads who the presented bearer belongs to (`GET /v1/me`). The pinned
-   * generated client still names the retired `/v1/auth/me` route, so the current
-   * route is requested here through the same authenticated transport and the
-   * same failure mapping as `listSizes`.
+   * Reads who the presented bearer belongs to (`GET /v1/me`). The generated
+   * client publishes `getMe` too; this hand-written boundary keeps the CLI's
+   * `ApiResult<unknown>` shape and the same failure mapping as `listSizes`.
    */
   async getMe(signal?: AbortSignal): Promise<ApiResult<unknown>> {
     const response = await this.#transport.fetch(
@@ -210,11 +210,10 @@ export class OcboxApiClient {
   }
 
   /**
-   * Reads the account's billing state (`GET /v1/billing`). The pinned generated
-   * client still names the retired `/v1/billing/wallet` route, so the current
-   * route is requested here through the same authenticated transport and the
-   * same failure mapping as `listSizes`. A deployment with no billing answers
-   * 404; the caller judges that status itself.
+   * Reads the account's billing state (`GET /v1/billing`). The generated client
+   * publishes `getBilling` too; this hand-written boundary keeps the CLI's
+   * `ApiResult<unknown>` shape and the same failure mapping as `listSizes`. A
+   * deployment with no billing answers 404; the caller judges that status.
    */
   async getBilling(signal?: AbortSignal): Promise<ApiResult<unknown>> {
     const base = this.#protocol.issuer.replace(/\/v1\/?$/, '').replace(/\/$/, '')
@@ -239,9 +238,9 @@ export class OcboxApiClient {
   }
 
   /**
-   * Reads whether a GPU box can be created right now. Like `listSizes`, the
-   * pinned generated client predates this route, so it travels through the same
-   * authenticated transport and the same failure mapping as every other call.
+   * Reads whether a GPU box can be created right now. Like `listSizes`, this
+   * hand-written boundary travels through the same authenticated transport and
+   * the same failure mapping as every other call.
    */
   async checkGpuSpec(query: GpuCheckQuery, signal?: AbortSignal): Promise<ApiResult<unknown>> {
     const base = this.#protocol.issuer.replace(/\/v1\/?$/, '').replace(/\/$/, '')
@@ -311,9 +310,9 @@ export class OcboxApiClient {
   /**
    * Captures a snapshot of one Session (`POST /v1/sessions/{sessionId}/snapshots`).
    * The published contract accepts a durable operation and answers 202 with the
-   * Operation; the pinned generated client predates the route, so it travels
-   * through the same authenticated transport and failure mapping as `listSizes`.
-   * The snapshot id is not part of that answer: it is learned from the list.
+   * Operation; this hand-written boundary travels through the same authenticated
+   * transport and failure mapping as `listSizes`. The snapshot id is not part of
+   * that answer: it is learned from the list.
    */
   async createSnapshot(
     sessionId: string,
@@ -344,8 +343,8 @@ export class OcboxApiClient {
   /**
    * Lists the snapshots of one Session (`GET /v1/sessions/{sessionId}/snapshots`).
    * The published contract answers `{ snapshots: [{ id, createdAt, sizeBytes? }] }`
-   * newest first; the pinned generated client predates the route, so it travels
-   * through the same authenticated transport and failure mapping as `listSizes`.
+   * newest first; this hand-written boundary travels through the same
+   * authenticated transport and failure mapping as `listSizes`.
    */
   async listSnapshots(sessionId: string, signal?: AbortSignal): Promise<ApiResult<unknown>> {
     const base = this.#protocol.issuer.replace(/\/v1\/?$/, '').replace(/\/$/, '')

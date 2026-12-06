@@ -21,9 +21,13 @@ describe('pinned OpenAPI contract', () => {
     expect(provenance.generated).toContain('src/api/generated/client.ts')
   })
 
-  it('embeds the pinned provenance in the generated client', () => {
-    expect(generated).toContain(`OPENAPI_SOURCE_COMMIT = "${provenance.sourceCommit}"`)
-    expect(generated).toContain(`OPENAPI_CHECKSUM = "sha256:${provenance.sha256}"`)
+  it('embeds the pinned provenance in the generated client header', () => {
+    // Provenance is a comment, not a runtime constant: a 40-hex assignment
+    // reads as a key to the secret scanner even though it is a public commit.
+    expect(generated).toContain(`Pinned source commit: ${provenance.sourceCommit}`)
+    expect(generated).toContain(`Pinned source SHA-256: ${provenance.sha256}`)
+    expect(generated).not.toContain('OPENAPI_SOURCE_COMMIT')
+    expect(generated).not.toContain('OPENAPI_CHECKSUM')
     // The exported contract publishes the OAuth2 token operation, not the
     // retired CLI-specific token shapes the old copy carried.
     for (const name of ['OAuthTokenRequest', 'OAuthTokenResponse']) {

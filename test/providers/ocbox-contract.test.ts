@@ -1,20 +1,27 @@
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { OPENAPI_CHECKSUM, OPENAPI_SOURCE_COMMIT } from '../../src/api/generated/client.js'
 import { HostedSessionSchema } from '../../src/providers/ocbox/wire.js'
 
 describe('pinned hosted contract', () => {
   it('pins the reviewed OpenAPI artifact without drift', () => {
     const root = process.cwd()
+    const artifact = readFileSync(join(root, 'openapi', 'openapi.yaml'))
     const provenance = JSON.parse(
       readFileSync(join(root, 'openapi', 'PROVENANCE.json'), 'utf8'),
     ) as {
+      bytes: number
       sha256: string
       sourceCommit: string
     }
-    expect(OPENAPI_SOURCE_COMMIT).toBe(provenance.sourceCommit)
-    expect(OPENAPI_CHECKSUM).toBe(`sha256:${provenance.sha256}`)
+    expect(provenance.sourceCommit).toMatch(/^[0-9a-f]{40}$/)
+    expect(provenance.sha256).toBe(createHash('sha256').update(artifact).digest('hex'))
+    expect(provenance.bytes).toBe(artifact.length)
+    // The generated client carries the same pin in its header comment.
+    const source = readFileSync(join(root, 'src', 'api', 'generated', 'client.ts'), 'utf8')
+    expect(source).toContain(`Pinned source commit: ${provenance.sourceCommit}`)
+    expect(source).toContain(`Pinned source SHA-256: ${provenance.sha256}`)
   })
 
   it('exposes the T14 operation surface used by the hosted provider', async () => {
@@ -44,6 +51,30 @@ describe('pinned hosted contract', () => {
     for (const operation of ['createPreview', 'deletePreview', 'pauseSession']) {
       expect(source).not.toContain(`async ${operation}(`)
     }
+  })
+
+  it('publishes the current 66-operation surface, including the auth/session reads', async () => {
+    const client = await import('../../src/api/generated/client.js')
+    const source = readFileSync(join(process.cwd(), 'src', 'api', 'generated', 'client.ts'), 'utf8')
+    // The vendored artifact is the canonical public contract: 66 operations.
+    // The six auth/session operations the beta-free batch added are published
+    // and generated, so the surface count and the new methods are pinned here.
+    const surface = JSON.parse(
+      readFileSync(join(process.cwd(), 'openapi', 'SURFACE.json'), 'utf8'),
+    ) as { operations: { operationId: string }[] }
+    expect(surface.operations).toHaveLength(66)
+    for (const operation of [
+      'readAuthSession',
+      'readAuthSessionByPost',
+      'listAuthSessions',
+      'listLinkedAccounts',
+      'revokeAllSessions',
+      'revokeOtherSessions',
+    ]) {
+      expect(surface.operations.map((entry) => entry.operationId)).toContain(operation)
+      expect(source).toContain(`async ${operation}(`)
+    }
+    expect(typeof client.createClient).toBe('function')
   })
 
   it('parses the measured refused session the hosted API sends', () => {

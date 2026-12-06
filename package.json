@@ -56,8 +56,10 @@
     "topicSeparator": " "
   },
   "scripts": {
-    "api:check": "node scripts/check-api-contract.mjs",
+    "api:check": "node scripts/check-api-contract.mjs && node scripts/check-openapi-drift.mjs",
+    "api:drift": "node scripts/check-openapi-drift.mjs",
     "api:generate": "node scripts/generate-api-client.mjs",
+    "api:surface": "node scripts/check-openapi-drift.mjs --write",
     "bench:sync": "vitest bench bench/sync-manifest.bench.ts",
     "build": "node scripts/build.mjs",
     "cli:smoke": "node dist/index.js --version && node dist/index.js --help && node dist/index.js sync --help && pnpm run helper:smoke",

@@ -193,11 +193,15 @@ complete the deployment's own sign-in and consent pages; a replay over fetch, a 
 supplied token is not evidence.
 
 Logout, as the source behaves at `<commit>` (`src/auth/service.ts`, `src/auth/views.ts`): it
-attempts an OAuth revocation of the refresh token and the access token as two best-effort calls,
-reports `revoked` only when both succeed, always deletes local credential and metadata, and
-otherwise states the reason (`remote_failed`, or a skipped revocation because no local credential
-or metadata existed). Record that line; do not claim server-side revocation unless the CLI
-reported it. A local cleanup failure is a typed error, not a pass.
+attempts an OAuth revocation of the refresh token and then the access token as two best-effort
+calls. The refresh token's revocation is authoritative: revoking it ends the login's family and
+deletes the access tokens linked to it, so the follow-up access-token call may answer
+`invalid_request` for a token that is gone because the logout worked, and that still reports
+`revoked`. Only when no refresh token was stored does the access token's own revocation decide.
+It always deletes local credential and metadata, and otherwise states the reason (`remote_failed`,
+or a skipped revocation because no local credential or metadata existed). Record that line; do not
+claim server-side revocation unless the CLI reported it. A local cleanup failure is a typed error,
+not a pass.
 
 ## Publish evidence binding
 

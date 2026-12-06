@@ -98,6 +98,21 @@ describe('CI OS matrix', () => {
     }
   })
 
+  it('keeps the contract gate secret-free and network-free', () => {
+    // The canonical public contract lives in a private product repository, so
+    // this public repository cannot read it. The contract gate is the
+    // zero-secret, zero-network `api:check` in `validate` on every OS: it
+    // verifies the pinned artifact and the committed surface snapshot. A
+    // cross-repository comparison belongs on the private product side, not
+    // here, so no job in this workflow may depend on a secret or a token.
+    expect(workflow).not.toMatch(/secrets\./)
+    expect(workflow).not.toMatch(/OCB_PRODUCT_REPO/)
+    expect(validate).toContain('pnpm run api:check')
+    expect(packageJson.scripts['api:check']).toBe(
+      'node scripts/check-api-contract.mjs && node scripts/check-openapi-drift.mjs',
+    )
+  })
+
   it('keeps the install-script job runnable with the contributor scripts', () => {
     // The install steps invoke exactly these scripts; a rename in package.json
     // without the workflow update would leave the gate testing nothing.
