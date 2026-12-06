@@ -16,7 +16,7 @@ import nodeAssert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -74,8 +74,53 @@ export function failureEvidence(error) {
         error.unexpectedParameterCount > 0
           ? { unexpectedParameterCount: error.unexpectedParameterCount }
           : {}),
+        ...(error.check === 'scratch_root_removal' &&
+        typeof error.removalErrorCode === 'string' &&
+        /^[A-Z_]{1,32}$/.test(error.removalErrorCode)
+          ? { removalErrorCode: error.removalErrorCode }
+          : {}),
       }
     : { failure: 'operation_failed' }
+}
+
+/** Runs every teardown, then throws only the first failure. */
+export async function firstFailure(teardowns) {
+  let primary
+  for (const teardown of teardowns) {
+    try {
+      await teardown()
+    } catch (error) {
+      primary ??= error
+    }
+  }
+  if (primary) throw primary
+}
+
+/**
+ * The isolated environment points `tmpdir()` inside the scratch root, so a
+ * detached helper the installed CLI starts from there can outlive the journey
+ * and keep those directories open; Windows refuses to delete a process's
+ * working directory. Node's recursive `rm` then retries the whole tree up to
+ * `maxRetries` times with a growing delay, re-walking it on every pass, which
+ * is the ~66 s `cleanup` failure this journey hit. Remove in bounded passes
+ * instead, and report a persistent failure with its platform error code rather
+ * than the generic operation label.
+ */
+export async function removeScratchRoot(root, { attempts = 6, delayMs = 250, remove = rm } = {}) {
+  let lastError
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    try {
+      await remove(root, { recursive: true, force: true, maxRetries: 2, retryDelay: 100 })
+      return
+    } catch (error) {
+      lastError = error
+      if (attempt < attempts) await delay(delayMs * attempt)
+    }
+  }
+  const failure = new CheckFailure('scratch_root_removal')
+  const code = lastError?.code
+  if (typeof code === 'string' && /^[A-Z_]{1,32}$/.test(code)) failure.removalErrorCode = code
+  throw failure
 }
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -164,6 +209,13 @@ export function privateEnvironment(root) {
     TMPDIR: join(root, 'tmp'),
     TEMP: join(root, 'tmp'),
     TMP: join(root, 'tmp'),
+    // `ocbox exec` may start the optional warm-session daemon detached with
+    // `cwd: tmpdir()`. Inside this journey that working directory is the
+    // scratch root, and Windows refuses to delete a process's current
+    // directory; the one-shot journey has no one to shut the daemon down
+    // afterwards, so it must not start here. Other harnesses that exercise the
+    // daemon own its process and stop it explicitly.
+    OCBOX_WARM: '0',
     NO_COLOR: '1',
     NPM_CONFIG_USERCONFIG: join(root, 'npmrc'),
     NPM_CONFIG_GLOBALCONFIG: join(root, 'global-npmrc'),
@@ -872,7 +924,6 @@ function idsOf(view, records, projectId) {
 export async function main(argv, { loginFault } = {}) {
   const options = parseArgs(argv)
   const npm = packageManager('npm')
-  const pnpm = packageManager('pnpm')
   const root = await mkdtemp(join(tmpdir(), 'ocbox-accept-installed-'))
   const env = privateEnvironment(root)
   const project = join(root, `journey-${randomUUID()}`)
@@ -949,15 +1000,37 @@ export async function main(argv, { loginFault } = {}) {
     emit(evidence)
   }
   const commandTrace = (stepName, substep, result) => {
-    if (options.verbose)
-      process.stderr.write(
-        `${JSON.stringify({
-          step: stepName,
-          substep,
-          exitCode: result.code,
-          durationMs: result.durationMs,
-        })}\n`,
-      )
+    if (!options.verbose) return
+    process.stderr.write(
+      `${JSON.stringify({
+        step: stepName,
+        substep,
+        exitCode: result.code,
+        durationMs: result.durationMs,
+      })}\n`,
+    )
+    if (result.code === 0) return
+    // Package-manager failures may be written to stdout. Keep stdout
+    // diagnostics to those tools; remote/CLI stdout is not diagnostic evidence.
+    const streams = ['build', 'pack', 'install'].includes(substep)
+      ? [result.stdout, result.stderr]
+      : [result.stderr]
+    const lines = streams
+      .flatMap((stream) => stream.split(/\r?\n/))
+      .map((line) => line.trim())
+      .filter((line) => line !== '')
+    const issues = lines.filter((line) =>
+      /ERR|Error|error:|Failed|failed|Cannot|ENOENT|EISDIR|EACCES/.test(line),
+    )
+    const diagnostic = [...new Set([...issues, ...lines.slice(-4)])].slice(0, 16).join('\n')
+    if (diagnostic === '') return
+    process.stderr.write(
+      `${JSON.stringify({
+        step: stepName,
+        substep: `${substep}_diagnostic`,
+        diagnostic: redact(diagnostic).slice(0, 1500),
+      })}\n`,
+    )
   }
   const command = async (substep, executable, args, extra) => {
     const result = await run(executable, args, extra)
@@ -1025,9 +1098,13 @@ export async function main(argv, { loginFault } = {}) {
       env.NODE_OPTIONS = `--import=${pathToFileURL(preload).href}`
     }
     await required('pack-install', async (evidence) => {
-      const build = await command('build', pnpm, ['run', 'build'], {
+      // `pnpm exec tsup` inside the build can trigger another install, including
+      // a removal that aborts without a TTY. This harness uses dependencies the
+      // caller already installed from the lockfile: retain the status warning,
+      // but do not let the isolated home replace those dependencies.
+      const build = await command('build', process.execPath, ['scripts/build.mjs'], {
         cwd: repo,
-        env,
+        env: { ...env, PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN: 'warn' },
         timeout: limits.build,
       })
       evidence.buildExitCode = build.code
@@ -1187,7 +1264,10 @@ export async function main(argv, { loginFault } = {}) {
         await delay(50)
       }
       assert(record?.lastExecutionId, 'execution_ready')
-      identity.executionId = safeId(record.lastExecutionId)
+      // `exec` persists the CLI execution ID alongside the hosted one. `cancel`
+      // accepts/reports that CLI ID and maps it back to the hosted ID remotely.
+      assert(record.lastLocalExecutionId, 'execution_mapping')
+      identity.executionId = safeId(record.lastLocalExecutionId)
       evidence.ids = { ...identity }
       evidence.background = true
     })
@@ -1259,16 +1339,12 @@ export async function main(argv, { loginFault } = {}) {
     }
     await step('cleanup', async () => {
       for (const child of children) child.kill('SIGKILL')
-      try {
-        if (mock) mock.assertComplete(steps)
-      } finally {
-        try {
-          if (mock) await mock.stop()
-          if (registry) await registry.stop()
-        } finally {
-          await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
-        }
-      }
+      await firstFailure([
+        () => mock?.assertComplete(steps),
+        () => mock?.stop(),
+        () => registry?.stop(),
+        () => removeScratchRoot(root),
+      ])
     })
     process.removeListener('SIGINT', interrupt)
     process.removeListener('SIGTERM', interrupt)
@@ -1944,6 +2020,7 @@ export async function mockHosted({
                   exitCode: 0,
                   stdout: record.stdout,
                   stderr: '',
+                  encoding: { stdout: 'utf-8', stderr: 'utf-8' },
                   truncated: false,
                   outputBytes: 0,
                   outputLimitBytes: 1024,

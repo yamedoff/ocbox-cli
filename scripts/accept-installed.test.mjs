@@ -14,9 +14,11 @@ import {
   mockHosted,
   safeHttpPath,
   createMailboxAdapter,
+  firstFailure,
   parseArgs,
   privateEnvironment,
   redact,
+  removeScratchRoot,
   validateAuthorization,
   validateCallback,
 } from './accept-installed.mjs'
@@ -725,6 +727,105 @@ test('an empty test mailbox produces a deadline label', async () => {
   } finally {
     await mock.stop()
   }
+})
+
+test('scratch removal retries a transient lock and gives up with a bounded label', async () => {
+  const removed = []
+  let attempts = 0
+  await removeScratchRoot('/scratch/root', {
+    delayMs: 1,
+    remove: async (path, options) => {
+      attempts++
+      removed.push([path, options])
+      // A detached helper holding the directory on Windows fails the first
+      // passes, then releases it. Removal must succeed without masking it.
+      if (attempts < 3) throw Object.assign(new Error('busy'), { code: 'EPERM' })
+    },
+  })
+  assert.equal(attempts, 3)
+  for (const [path, options] of removed) {
+    assert.equal(path, '/scratch/root')
+    assert.equal(options.recursive, true)
+    assert.equal(options.force, true)
+    // Bounded per attempt: the retry budget must not multiply across passes.
+    assert(options.maxRetries <= 2)
+  }
+
+  attempts = 0
+  await assert.rejects(
+    removeScratchRoot('/scratch/root', {
+      attempts: 3,
+      delayMs: 1,
+      remove: async () => {
+        attempts++
+        throw Object.assign(new Error('still busy'), { code: 'EPERM' })
+      },
+    }),
+    (error) => {
+      assert.equal(attempts, 3)
+      // A genuinely persistent failure stays a failure, with a safe code.
+      assert.deepEqual(failureEvidence(error), {
+        failure: 'assertion_failed',
+        check: 'scratch_root_removal',
+        removalErrorCode: 'EPERM',
+      })
+      return true
+    },
+  )
+
+  await assert.rejects(
+    removeScratchRoot('/scratch/root', {
+      attempts: 1,
+      remove: async () => {
+        throw new Error('private path /scratch/root')
+      },
+    }),
+    (error) => {
+      // An unknown error keeps the generic label and never leaks its message.
+      assert.deepEqual(failureEvidence(error), {
+        failure: 'assertion_failed',
+        check: 'scratch_root_removal',
+      })
+      return true
+    },
+  )
+})
+
+test('a mock-contract failure outranks a later teardown failure and every teardown still runs', async () => {
+  const ran = []
+  const contract = new Error('mock_contract')
+  await assert.rejects(
+    firstFailure([
+      () => {
+        ran.push('assert')
+        throw contract
+      },
+      () => {
+        ran.push('mock.stop')
+        throw new Error('stop failed')
+      },
+      () => {
+        ran.push('registry.stop')
+      },
+      async () => {
+        ran.push('remove')
+        throw Object.assign(new Error('busy'), { code: 'EPERM' })
+      },
+    ]),
+    (error) => error === contract,
+  )
+  assert.deepEqual(ran, ['assert', 'mock.stop', 'registry.stop', 'remove'])
+  await firstFailure([() => undefined, async () => undefined])
+})
+
+test('child isolation never starts the detached warm-session daemon', () => {
+  const env = privateEnvironment('/scratch/root')
+  // `ocbox exec` spawns the daemon with `cwd: tmpdir()`, which this
+  // environment points inside the scratch root. On Windows that locks the
+  // root against deletion, so the isolated journey must opt out.
+  assert.equal(env.OCBOX_WARM, '0')
+  assert.equal(env.TMPDIR, join('/scratch/root', 'tmp'))
+  assert.equal(env.TEMP, join('/scratch/root', 'tmp'))
 })
 
 test('cleanup applies only to persisted hosted sessions and CLI sign-in', async () => {
