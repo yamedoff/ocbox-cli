@@ -609,6 +609,11 @@ export class OcboxSandboxProvider implements SandboxProvider {
       throw new TypeError('Hosted mapping requires a lifecycle store')
     const scope = await this.#scope()
     const state = await this.#lifecycleStore.load()
+    // The load is an await after the pinned scope was proved. Re-prove the
+    // live account boundary before returning the records: a login switch
+    // during the load must not let the old account's mapping satisfy the
+    // lookup.
+    await this.#assertScopeUnchanged(scope)
     return new Map(Object.entries(state.hostedMappings[scope] ?? {}))
   }
 
@@ -664,41 +669,69 @@ export class OcboxSandboxProvider implements SandboxProvider {
         // common case for a second account on the same machine, whose legacy
         // key matches but whose token cannot read the first account's boxes.
         if (verified.size === 0) return
-        // The last awaited ownership read is behind us; re-prove the account
-        // boundary before anything is written or returned. A login switch
-        // during the reads must abort rather than migrate the old account's
-        // boxes into the new account's scope.
-        await this.#assertScopeUnchanged(scope)
-        await this.#lifecycleStore.update((latest) => {
-          const bucket = latest.hostedMappings[legacyScope]
-          if (bucket === undefined) return latest
-          const merged = { ...(latest.hostedMappings[scope] ?? {}) }
-          const imported = new Set<SandboxId>()
-          for (const [localId, snapshot] of verified) {
-            const latestRecord = bucket[localId]
-            // The record must still be exactly the one the hosted read proved.
-            // A replacement (newer generation, another writer) is not ours to
-            // import or delete; it stays where it is.
-            if (latestRecord === undefined || !sameRecord(latestRecord, snapshot)) continue
-            if (merged[localId] !== undefined) continue
-            merged[localId] = latestRecord
-            imported.add(localId)
-          }
-          if (imported.size === 0) return latest
-          // Keep every record this login could not claim where it is, so the
-          // account that owns it can still migrate it later.
-          const remaining: Record<SandboxId, SandboxRecord> = {}
-          for (const [localId, record] of Object.entries(bucket) as [SandboxId, SandboxRecord][]) {
-            if (!imported.has(localId)) remaining[localId] = record
-          }
-          const hostedMappings = { ...latest.hostedMappings, [scope]: merged }
-          if (Object.keys(remaining).length === 0) delete hostedMappings[legacyScope]
-          else hostedMappings[legacyScope] = remaining
-          return { ...latest, hostedMappings }
-        })
+        // The commit runs under the lifecycle store's own lock, and the live
+        // account boundary is re-proved there — after the lock is acquired and
+        // after the file is read, in the same section that compares records
+        // and writes. A check made before `update` would leave the lock wait
+        // open: another process could switch the login while this one waits,
+        // and the stale decision would still be applied.
+        const outcome = await this.#lifecycleStore.updateGuarded(
+          async () => {
+            const current = await this.#liveScope()
+            if (current !== scope) return { proceed: false }
+            return { proceed: true, value: undefined }
+          },
+          (latest) => {
+            const bucket = latest.hostedMappings[legacyScope]
+            if (bucket === undefined) return latest
+            const merged = { ...(latest.hostedMappings[scope] ?? {}) }
+            const imported = new Set<SandboxId>()
+            for (const [localId, snapshot] of verified) {
+              const latestRecord = bucket[localId]
+              // The record must still be exactly the one the hosted read
+              // proved. A replacement (newer generation, another writer) is
+              // not ours to import or delete; it stays where it is.
+              if (latestRecord === undefined || !sameRecord(latestRecord, snapshot)) continue
+              if (merged[localId] !== undefined) continue
+              merged[localId] = latestRecord
+              imported.add(localId)
+            }
+            if (imported.size === 0) return latest
+            // Keep every record this login could not claim where it is, so the
+            // account that owns it can still migrate it later.
+            const remaining: Record<SandboxId, SandboxRecord> = {}
+            for (const [localId, record] of Object.entries(bucket) as [
+              SandboxId,
+              SandboxRecord,
+            ][]) {
+              if (!imported.has(localId)) remaining[localId] = record
+            }
+            const hostedMappings = { ...latest.hostedMappings, [scope]: merged }
+            if (Object.keys(remaining).length === 0) delete hostedMappings[legacyScope]
+            else hostedMappings[legacyScope] = remaining
+            return { ...latest, hostedMappings }
+          },
+        )
+        if (!outcome.applied) {
+          throw new OcboxError({
+            code: 'PROVIDER_AUTH',
+            message: 'The hosted login changed during this operation; rerun the command',
+            requestId: toRequestId(null),
+          })
+        }
       })()
     }
     await this.#legacyMigration
+  }
+
+  /**
+   * The live account scope, read from the caller's scope callback. Unlike
+   * `#scope()` it does not pin or migrate: it is the raw current answer, used
+   * to prove the boundary still holds at commit time and on the return path.
+   */
+  async #liveScope(): Promise<string> {
+    if (this.#mappingScope === undefined) throw new TypeError('Hosted mapping scope is missing')
+    return this.#mappingScope()
   }
 
   /**
@@ -709,7 +742,7 @@ export class OcboxSandboxProvider implements SandboxProvider {
    */
   async #assertScopeUnchanged(scope: string): Promise<void> {
     if (this.#mappingScope === undefined) return
-    const current = await this.#mappingScope()
+    const current = await this.#liveScope()
     if (current !== scope) {
       throw new OcboxError({
         code: 'PROVIDER_AUTH',

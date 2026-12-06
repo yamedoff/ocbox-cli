@@ -9,6 +9,7 @@ import { credentialFromTokenPair } from '../../src/auth/token-manager.js'
 import { ProjectIdSchema, SandboxIdSchema } from '../../src/contracts.js'
 import { LifecycleStore } from '../../src/lifecycle/store.js'
 import { createOcboxProvider } from '../../src/providers/ocbox/factory.js'
+import { ExclusiveFileLock } from '../../src/state/exclusive-file-lock.js'
 import { deferred, tokenPair } from '../auth/doubles.js'
 import {
   HOSTED_PROJECT,
@@ -711,5 +712,109 @@ describe('hosted mapping scope', () => {
     expect(state.hostedMappings[aliceStable]).toBeUndefined()
     expect(state.hostedMappings[bobStable]).toBeUndefined()
     expect(state.hostedMappings[aliceLegacy]).toBeDefined()
+  })
+
+  it('aborts when the account switches while the commit waits for the lifecycle lock', async () => {
+    if (directory === undefined) throw new Error('missing test directory')
+    const root = directory
+    const environment = environmentFor(root)
+    await seedLogin(root, { subject: 'user-alice', token: DEFAULT_TOKEN })
+    await seedLegacyMapping(root)
+    const aliceLegacy = await legacyScope(root)
+    const aliceStable = await stableScope(root)
+    const store = new LifecycleStore(root, ProjectIdSchema.parse(LOCAL_IDS.project))
+    // Hold the ownership response so the migration's initial state load has
+    // finished before the test takes the real lifecycle lock; the commit then
+    // blocks inside LifecycleStore.updateGuarded, after the ownership read.
+    const held = deferred<void>()
+    const released = deferred<void>()
+    stubApi({
+      respond: async () => {
+        held.resolve()
+        await released.promise
+        return jsonResponse(hostedSessionFixture())
+      },
+    })
+    const lockPath = join(root, 'lifecycle', `${LOCAL_IDS.project}.json.lock`)
+    const lock = new ExclusiveFileLock({
+      createCancelledError: () => new Error('cancelled'),
+      createTimeoutError: () => new Error('timeout'),
+    })
+    const releaseLock = deferred<void>()
+    const commitEntered = deferred<void>()
+    const originalGuarded = store.updateGuarded.bind(store)
+    vi.spyOn(store, 'updateGuarded').mockImplementation((guard, mutate, signal) => {
+      commitEntered.resolve()
+      return originalGuarded(guard, mutate, signal)
+    })
+    const provider = createOcboxProvider({
+      apiUrl: ISSUER,
+      environment,
+      projectId: HOSTED_PROJECT,
+      stateDirectory: root,
+    })
+    provider.bindLifecycleStore(store)
+    const lookup = provider.hostedSessionIdForLocalSession(LOCAL_IDS.session)
+    // The migration has loaded state and is now awaiting the held response.
+    await held.promise
+    // Take the real lock, then let the ownership read finish so the commit
+    // reaches the lock wait this test owns.
+    const holder = lock.withLock(lockPath, undefined, async () => {
+      await releaseLock.promise
+    })
+    released.resolve()
+    await commitEntered.promise
+    // Switch to Bob while the commit is blocked on the lock, then release it.
+    // The guard runs only after the lock is acquired, so it must see Bob.
+    await seedLogin(root, { subject: 'user-bob', token: 'b'.repeat(48) })
+    const bobStable = await stableScope(root)
+    releaseLock.resolve()
+    await holder
+    await expect(lookup).rejects.toMatchObject({ code: 'AUTH_FORBIDDEN' })
+    const state = await store.load()
+    // The guard ran under the lock and saw Bob: nothing was imported for
+    // either account and Alice's legacy bucket was not deleted.
+    expect(state.hostedMappings[aliceStable]).toBeUndefined()
+    expect(state.hostedMappings[bobStable]).toBeUndefined()
+    expect(state.hostedMappings[aliceLegacy]).toBeDefined()
+  })
+
+  it('refuses to return a migrated mapping after the account switches post-commit', async () => {
+    if (directory === undefined) throw new Error('missing test directory')
+    const root = directory
+    const environment = environmentFor(root)
+    await seedLogin(root, { subject: 'user-alice', token: DEFAULT_TOKEN })
+    await seedLegacyMapping(root)
+    const aliceStable = await stableScope(root)
+    // The migration itself succeeds; the switch happens after the commit is
+    // visible but before the records are returned, so the lookup must not
+    // answer with Alice's mapping under Bob's login.
+    const store = new LifecycleStore(root, ProjectIdSchema.parse(LOCAL_IDS.project))
+    const originalLoad = store.load.bind(store)
+    let switched = false
+    vi.spyOn(store, 'load').mockImplementation(async () => {
+      const state = await originalLoad()
+      // Switch only once the commit is on disk: the load that observes the
+      // migrated stable scope is the one whose await the return path guards.
+      if (!switched && state.hostedMappings[aliceStable] !== undefined) {
+        switched = true
+        await seedLogin(root, { subject: 'user-bob', token: 'b'.repeat(48) })
+      }
+      return state
+    })
+    stubApi()
+    const provider = createOcboxProvider({
+      apiUrl: ISSUER,
+      environment,
+      projectId: HOSTED_PROJECT,
+      stateDirectory: root,
+    })
+    provider.bindLifecycleStore(store)
+    await expect(provider.hostedSessionIdForLocalSession(LOCAL_IDS.session)).rejects.toMatchObject({
+      code: 'AUTH_FORBIDDEN',
+    })
+    const state = await originalLoad()
+    // The commit happened (Alice's box migrated), but the lookup refused.
+    expect(state.hostedMappings[aliceStable]).toBeDefined()
   })
 })
