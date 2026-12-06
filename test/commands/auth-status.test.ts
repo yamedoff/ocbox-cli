@@ -70,10 +70,11 @@ describe('auth status command', () => {
     expect(envelope.kind).toBe('result')
     expect(envelope.name).toBe('auth.status')
     // `nextStep` is help text for humans; the stored facts stay the answer.
-    // (The existing redaction pass replaces any value under a key containing
-    // "token", so `accessTokenExpiresAt` reads as the mask in every mode.)
+    // `accessTokenExpiresAt` is a timestamp, not a token: the field-path
+    // redaction reads the field's own name, so a signed-out `null` stays
+    // `null` instead of being masked by a substring match on "token".
     expect(envelope.data).toEqual({
-      accessTokenExpiresAt: '[REDACTED]',
+      accessTokenExpiresAt: null,
       expired: false,
       expiresAt: null,
       issuer: null,
