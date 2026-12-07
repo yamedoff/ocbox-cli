@@ -1,9 +1,8 @@
 import { createHash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createOcboxApiClient } from '../../api/client/index.js'
 import { AuthBindingError, newRequestId } from '../../auth/errors.js'
-import { AuthMetadataSchema, AuthMetadataStore, type AuthMetadata } from '../../auth/metadata.js'
+import { AuthMetadataStore } from '../../auth/metadata.js'
 import {
   createCredentialStore,
   createHostedTokenManager,
@@ -16,39 +15,6 @@ import { FileOperationCheckpointStore } from './checkpoints.js'
 import { OcboxSandboxProvider } from './provider.js'
 import type { HostedRequestedSpec } from './requested-spec.js'
 import type { HostedSessionCache } from './session-cache.js'
-
-/**
- * The origin/main mapping key for this login generation, read synchronously so
- * no refresh in this process can rewrite the timestamps it hashes. Returns
- * undefined when the metadata is absent, malformed or for another issuer, in
- * which case there is nothing to migrate.
- */
-function readLegacyMappingScope(
-  metadataPath: string,
-  issuer: string,
-  hostedProjectId: string,
-): string | undefined {
-  let metadata: AuthMetadata
-  try {
-    // Parse through the same schema the store uses, so `identity` serializes
-    // in the schema's key order exactly as origin/main hashed it.
-    metadata = AuthMetadataSchema.parse(JSON.parse(readFileSync(metadataPath, 'utf8')))
-  } catch {
-    return undefined
-  }
-  if (metadata.issuer !== issuer) return undefined
-  return createHash('sha256')
-    .update(
-      JSON.stringify([
-        issuer,
-        metadata.identity,
-        metadata.updatedAt,
-        metadata.expiresAt,
-        hostedProjectId,
-      ]),
-    )
-    .digest('hex')
-}
 
 /**
  * Builds the hosted provider from the protected T3/T15 credential path.
@@ -82,21 +48,6 @@ export function createOcboxProvider(options: {
   })
   const metadataStore = new AuthMetadataStore(join(stateDirectory, 'auth.json'))
   const authGate = createSessionGate(stateDirectory)
-  // origin/main hashed the volatile metadata timestamps into the mapping scope.
-  // A CLI upgraded from that version still has its running boxes mapped under
-  // that key, so the provider migrates them into the stable scope. The key is
-  // read synchronously here, at construction, before this process can make any
-  // request: the authenticated transport refreshes the credential before the
-  // scope check runs, and a later `auth status` in another process may rewrite
-  // the timestamps the legacy key needs. The key names this issuer, credential
-  // identity, project and login generation, so it can never reach another
-  // account's or project's bucket. A missing or malformed file simply yields no
-  // legacy key, and the migration is skipped.
-  const legacyScope = readLegacyMappingScope(
-    join(stateDirectory, 'auth.json'),
-    protocol.issuer,
-    hostedProjectId,
-  )
   let pinnedScope: string | undefined
   const readScope = async () => {
     const metadata = await metadataStore.load()
@@ -160,7 +111,6 @@ export function createOcboxProvider(options: {
       await tokens.getValidCredential()
       return authGate(readScope)
     },
-    legacyMappingScope: () => Promise.resolve(legacyScope),
     checkpointDurability: 'durable',
     checkpointStore: new FileOperationCheckpointStore(stateDirectory),
     hostedProjectId,
