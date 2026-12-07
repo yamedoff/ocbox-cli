@@ -1,0 +1,4 @@
+{
+  "schemaVersion": 1,
+  "rationale": "Runtime cycles, package /src/ bypasses, opaque dynamic imports or requires, and unresolved internal imports are unconditionally forbidden. This metadata cannot authorize violations."
+}

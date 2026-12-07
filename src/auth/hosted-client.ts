@@ -15,7 +15,7 @@ import {
   hostedApiUrl,
 } from './config.js'
 import { AuthBindingError, newRequestId } from './errors.js'
-import { identityFromMe } from './identity.js'
+import { identityFromMe } from './identity-contract.js'
 import type { FetchPort } from './ports.js'
 import type { HostedTokenManager } from './token-manager.js'
 

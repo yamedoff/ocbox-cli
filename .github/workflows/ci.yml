@@ -63,6 +63,8 @@ jobs:
         # and that the committed surface snapshot matches it too. Both run from
         # a clean checkout with no network and no build.
         run: pnpm run api:check
+      - name: Check runtime import boundaries
+        run: pnpm run imports:check
       - name: Typecheck
         run: pnpm run typecheck
       - name: Lint
