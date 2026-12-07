@@ -5,9 +5,9 @@
  * invocations, and loading the framework to print two static documents cost
  * more than the rest of the process. Everything here reads the shipped
  * `oclif.manifest.json`, the package manifest and the program the entry point
- * was launched as, mirroring oclif's own root help layout (description,
- * VERSION, USAGE, TOPICS, COMMANDS) at the width oclif uses: 80 columns unless
- * the terminal reports a larger one.
+ * was launched as, using oclif's root help layout plus the product's concise
+ * GETTING STARTED sequence at oclif's width: 80 columns unless the terminal
+ * reports a larger one.
  *
  * The fallback is total: a manifest that is missing or malformed returns
  * `undefined`, and the caller runs the ordinary oclif entry point instead.
@@ -230,9 +230,10 @@ function summaryOf(command: ManifestCommand): string {
 }
 
 /**
- * Renders `ocbox --help` exactly as oclif's root help does, from the committed
- * manifest. Returns `undefined` when the manifest is unavailable so the caller
- * falls back to oclif itself.
+ * Renders `ocbox --help` from the committed manifest. The layout follows
+ * oclif, while topic commands appear only in TOPICS rather than being repeated
+ * in COMMANDS. Returns `undefined` when the manifest is unavailable so the
+ * caller falls back to oclif itself.
  *
  * oclif's root help is its root formatter (summary, VERSION, USAGE), the top
  * level topics — every first segment of a nested command id, named by its
@@ -278,7 +279,9 @@ export function renderRootHelp(options: {
     return child === undefined ? '' : summaryOf(child)
   }
   const commands = visible
-    .filter((command) => !command.id.includes(':'))
+    // A topic's own command is already discoverable in TOPICS; listing it a
+    // second time in COMMANDS only adds duplicate noise on the root screen.
+    .filter((command) => !command.id.includes(':') && !topics.includes(command.id))
     .sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0))
   const parts = [
     summary,
@@ -288,6 +291,17 @@ export function renderRootHelp(options: {
       colour,
     ),
     section('USAGE', `$ ${bin} [COMMAND]`, colour),
+    section(
+      'GETTING STARTED',
+      [
+        `$ ${bin} auth login`,
+        `$ ${bin} init  # or: ${bin} project create`,
+        `$ ${bin} start`,
+        `$ ${bin} sync push`,
+        `$ ${bin} exec -- npm test`,
+      ].join('\n'),
+      colour,
+    ),
     topics.length > 0
       ? section(
           'TOPICS',

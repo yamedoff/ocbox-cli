@@ -10,7 +10,7 @@ never claims remote isolation.
 
 `ocbox exec [OPTIONS] -- ARGV...` runs one structured command in the selected
 Session's primary running Sandbox. `--session` selects an explicit active Session;
-otherwise the lifecycle-selected Session is used. Host flags `--config`,
+otherwise the lifecycle-selected Session is used. Host flags `--api-url`, `--config`,
 `--state-dir`, and `--no-color` are consumed by the adapter and never reach the
 execution grammar. Missing selection, terminal/non-active Sessions, missing
 bindings, and unsupported capabilities are rejected with typed `OcboxError`
@@ -97,7 +97,9 @@ timeout.
 | ------------------------------------------ | ----------------: | ------------------------ |
 | Remote exit or signal                      | Remote 0–255 code | `remote_result`          |
 | Timeout                                    |               124 | `timeout`                |
-| Before-start/provider/transport failure    |               125 | `infrastructure_error`   |
+| User validation or refusal                 |                 1 | `user_error`             |
+| Authentication or authorization failure    |                 1 | `auth_error`             |
+| Provider, transport, or internal failure   |               125 | `infrastructure_error`   |
 | Interrupt without observed terminal result |               130 | `cancelled`              |
 | Interrupt, cancellation refused            |               125 | `infrastructure_error`   |
 

@@ -205,14 +205,15 @@ export async function confirmPushFilesReplacesTree(
   fileCount: number,
   confirm: () => Promise<boolean> = confirmReplaceBoxTree,
 ): Promise<void> {
-  if (flags.yes === true) return
   // The notice is human guidance on stderr, so the structured envelope on
-  // stdout stays the single machine-readable answer.
+  // stdout stays the single machine-readable answer. --yes acknowledges this
+  // replacement; it does not hide what the non-interactive command will do.
   if (flags.json !== true && flags.jsonl !== true) {
     process.stderr.write(
-      `Source push replaces the box tree: it sends ${String(fileCount)} file(s), and any file an earlier push wrote that this list leaves out is removed from the box.\n`,
+      `Warning: Source push replaces the box tree for --files: it sends ${String(fileCount)} file(s), and remote files omitted from this list are removed from the box.\n`,
     )
   }
+  if (flags.yes === true) return
   if (!isInteractiveForFlags(flags)) {
     throw new OcboxError({
       code: 'INVALID_STATE',

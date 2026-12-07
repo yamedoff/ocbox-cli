@@ -309,10 +309,64 @@ describe('execution command runner', () => {
       },
       output,
     )
-    expect(exitCode).toBe(125)
+    expect(exitCode).toBe(1)
     expect(JSON.parse(output.stdout.text())).toMatchObject({
-      outcome: 'infrastructure_error',
+      outcome: 'user_error',
       error: { code: 'INVALID_STATE', message: 'Session is paused; run ocbox start' },
+    })
+  })
+
+  it.each([
+    ['AUTH_FORBIDDEN', 'auth_error', 1],
+    ['AUTH_REQUIRED', 'auth_error', 1],
+    ['USAGE_LIMIT', 'user_error', 1],
+    ['INTERNAL', 'infrastructure_error', 125],
+  ] as const)(
+    'classifies a typed %s failure without blaming infrastructure',
+    async (code, outcome, expectedExit) => {
+      const output = io()
+      const exitCode = await runExecutionCommand(
+        ['--json', '--', 'tool'],
+        () => {
+          throw new OcboxError({ code, message: 'The request was refused', requestId: ids.request })
+        },
+        output,
+      )
+
+      expect(exitCode).toBe(expectedExit)
+      expect(JSON.parse(output.stdout.text())).toEqual({
+        schemaVersion: 1,
+        kind: 'result',
+        outcome,
+        error: { code, message: 'The request was refused' },
+      })
+    },
+  )
+
+  it('classifies an authentication refusal from the provider start as auth_error', async () => {
+    const output = io()
+    const provider = {
+      exec: {
+        execute: async () => {
+          throw new OcboxError({
+            code: 'AUTH_FORBIDDEN',
+            message: 'The hosted service refused the authenticated request',
+            requestId: ids.request,
+          })
+        },
+      },
+    } as unknown as SandboxProvider
+
+    const exitCode = await runExecutionCommand(
+      ['--json', '--', 'tool'],
+      () => ({ ...target(), provider }),
+      output,
+    )
+
+    expect(exitCode).toBe(1)
+    expect(JSON.parse(output.stdout.text())).toMatchObject({
+      outcome: 'auth_error',
+      error: { code: 'AUTH_FORBIDDEN' },
     })
   })
 
@@ -428,9 +482,9 @@ describe('execution command runner', () => {
       () => target(),
       jsonOutput,
     )
-    expect(jsonExit).toBe(125)
+    expect(jsonExit).toBe(1)
     expect(JSON.parse(jsonOutput.stdout.text())).toMatchObject({
-      outcome: 'infrastructure_error',
+      outcome: 'user_error',
       error: { code: 'EXECUTION_ARGUMENT_INVALID', message: expect.any(String) },
     })
 
@@ -440,7 +494,7 @@ describe('execution command runner', () => {
       () => target(),
       humanOutput,
     )
-    expect(humanExit).toBe(125)
+    expect(humanExit).toBe(1)
     expect(humanOutput.stderr.text()).toContain('Unknown exec option')
   })
 
@@ -454,7 +508,7 @@ describe('execution command runner', () => {
 
     expect(exitCode).toBe(1)
     expect(JSON.parse(output.stdout.text())).toMatchObject({
-      outcome: 'infrastructure_error',
+      outcome: 'user_error',
       error: { code: 'INVALID_SPEC', message: INVALID_SESSION_ID_MESSAGE },
     })
   })

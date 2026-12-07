@@ -29,7 +29,13 @@ export function parseClaudeHookInput(raw: string): ClaudeHookInput | null {
 }
 
 /** The terminal outcome kinds the hook may report for a routed invocation. */
-export type ClaudeHookOutcome = 'remote_result' | 'timeout' | 'cancelled' | 'infrastructure_error'
+export type ClaudeHookOutcome =
+  | 'remote_result'
+  | 'timeout'
+  | 'cancelled'
+  | 'user_error'
+  | 'auth_error'
+  | 'infrastructure_error'
 
 /**
  * Structured result of a routed `ocbox exec` invocation. `started: false` is the

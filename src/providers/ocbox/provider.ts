@@ -1880,7 +1880,12 @@ export class OcboxSandboxProvider implements SandboxProvider {
       hostedSessionId,
       deadline,
       async (session) =>
-        session.normalizedState === 'destroyed' && resolvePrimaryBinding(session) === null,
+        resolvePrimaryBinding(session) === null &&
+        (session.normalizedState === 'destroyed' ||
+          // Admission denied the create before any Sandbox was bound. This is
+          // already a terminal record with no running resource to wait for;
+          // polling it for `destroyed` would only consume the whole deadline.
+          (session.normalizedState === 'failed' && session.rawState === 'admission_denied')),
       true,
     )
   }

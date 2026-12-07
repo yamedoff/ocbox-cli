@@ -948,7 +948,21 @@ export async function runSyncApply(
     return withSyncLock(context, options, async () => {
       try {
         if (context.casTransport === undefined) throw hostedUnsupported('push')
-        const view = await runCasPush(context, options)
+        const view = await runCasPush(context, options, async () => {
+          // A box deletion can leave a server-side tombstone that its edit check
+          // still names. Read back only on that conflict path: a plain local
+          // addition against an absent baseline and box entry is safe to push;
+          // an actual box addition remains a both-changed conflict.
+          const plan = await runHostedDiff(context, {
+            cliRules: options.cliRules,
+            ...(options.pause === undefined ? {} : { pause: options.pause }),
+          })
+          return new Set(
+            plan.additions
+              .filter((change) => change.side === 'local' && change.kind === 'addition')
+              .map((change) => change.path),
+          )
+        })
         const summary = await hostedPushSummary(context, options, view)
         return summary === undefined ? view : { ...view, summary }
       } catch (error) {

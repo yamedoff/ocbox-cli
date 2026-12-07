@@ -182,9 +182,7 @@ function resultEnvelope(outcome: ExecutionOutcome): Record<string, unknown> {
     schemaVersion: 1,
     kind: 'result',
     outcome: outcome.kind,
-    ...(outcome.kind === 'infrastructure_error' && outcome.detail !== undefined
-      ? { error: outcome.detail }
-      : {}),
+    ...('detail' in outcome ? { error: outcome.detail } : {}),
   }
 }
 
@@ -209,7 +207,11 @@ export async function writeExecutionCompletion(
   if (mode === 'human') {
     if (completion.outcome.kind === 'timeout') await write(stderr, 'Execution timed out\n')
     if (completion.outcome.kind === 'cancelled') await write(stderr, 'Execution cancelled\n')
-    if (completion.outcome.kind === 'infrastructure_error') {
+    if (
+      completion.outcome.kind === 'infrastructure_error' ||
+      completion.outcome.kind === 'user_error' ||
+      completion.outcome.kind === 'auth_error'
+    ) {
       const detail = completion.outcome.detail
       const message = detail?.message ?? 'Execution infrastructure failed'
       await write(stderr, `${message}\n`)

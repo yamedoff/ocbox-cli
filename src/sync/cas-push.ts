@@ -400,6 +400,7 @@ function unchangedView(context: SyncContext, firstSync: boolean): SyncApplyView 
 export async function runCasPush(
   context: SyncContext,
   options: SyncApplyOptions,
+  readPlainLocalAdditions?: () => Promise<ReadonlySet<string>>,
 ): Promise<SyncApplyView> {
   const transport = context.casTransport
   if (!transport) throw casError('CAPABILITY_UNSUPPORTED', 'Source sync v2 is unavailable')
@@ -509,6 +510,17 @@ export async function runCasPush(
         `cas-check-${fingerprint}`,
       )
       editedPaths = new Set(answer.editedPaths)
+      const additionsToVerify = new Set<string>(
+        changedPaths.filter((path) => !old.has(path) && editedPaths.has(path)),
+      )
+      if (additionsToVerify.size > 0 && readPlainLocalAdditions !== undefined) {
+        const plainAdditions = await readPlainLocalAdditions()
+        editedPaths = new Set(
+          [...editedPaths].filter(
+            (path) => !additionsToVerify.has(path) || !plainAdditions.has(path),
+          ),
+        )
+      }
       if (answer.state === 'unchanged') {
         await saveHostedBaseline(context, snapshotEntries(source), options.now)
         await rm(resendPath, { force: true })

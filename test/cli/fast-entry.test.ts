@@ -161,11 +161,32 @@ describe('fast help', () => {
       width: 80,
     })
     expect(help).toContain('TOPICS\n  alpha  First topic\n')
-    // oclif prints a topic's own command in COMMANDS beside the root commands.
-    expect(help).toContain('COMMANDS\n  alpha   First topic\n  direct  A direct command\n\n')
+    // The topic row already makes its own command discoverable, so COMMANDS
+    // does not repeat it beside the direct commands.
+    expect(help).toContain('COMMANDS\n  direct  A direct command\n\n')
+    expect(help).not.toContain('COMMANDS\n  alpha')
     // A topic whose only children are hidden does not appear.
     expect(help).not.toContain('hidden')
     expect(help).toContain('$ ocbox [COMMAND]')
+  })
+
+  it('shows the five-step getting started sequence', () => {
+    const help = renderRootHelp({
+      colour: false,
+      oclifManifest: { commands: { start: { description: 'Start a box' } } },
+      packageManifest: { name: 'opencloudbox', oclif: { bin: 'ocbox' }, version: '0.1.0' },
+      width: 80,
+    })
+    expect(help).toContain(
+      [
+        'GETTING STARTED',
+        '  $ ocbox auth login',
+        '  $ ocbox init  # or: ocbox project create',
+        '  $ ocbox start',
+        '  $ ocbox sync push',
+        '  $ ocbox exec -- npm test',
+      ].join('\n'),
+    )
   })
 
   it('wraps long words into the remaining column', () => {
