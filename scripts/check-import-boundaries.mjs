@@ -1,5 +1,5 @@
-import { readdirSync, readFileSync } from 'node:fs'
-import { dirname, join, relative, resolve, sep } from 'node:path'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 
@@ -7,11 +7,37 @@ const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const portable = (path) => path.split(sep).join('/')
 const sourceName = (root, path) => portable(relative(root, path))
 
-function resolveSource(files, from, specifier) {
-  if (!specifier.startsWith('.')) return undefined
-  const base = resolve(dirname(from), specifier)
-  const candidates = [base.replace(/\.js$/, '.ts'), `${base}.ts`, join(base, 'index.ts')]
-  return candidates.find((candidate) => files.has(candidate))
+function projectCompilerOptions(root) {
+  const configPath = join(root, 'tsconfig.json')
+  if (!existsSync(configPath)) {
+    return { module: ts.ModuleKind.NodeNext, moduleResolution: ts.ModuleResolutionKind.NodeNext }
+  }
+  const config = ts.readConfigFile(configPath, ts.sys.readFile)
+  if (config.error !== undefined) throw new Error('Unable to read tsconfig.json')
+  const parsed = ts.parseJsonConfigFileContent(config.config, ts.sys, root, undefined, configPath)
+  if (parsed.errors.length > 0) {
+    throw new Error(ts.flattenDiagnosticMessageText(parsed.errors[0].messageText, ' '))
+  }
+  return parsed.options
+}
+
+function matchesPathAlias(specifier, paths) {
+  return Object.keys(paths).some((pattern) => {
+    const star = pattern.indexOf('*')
+    if (star === -1) return specifier === pattern
+    return (
+      specifier.startsWith(pattern.slice(0, star)) && specifier.endsWith(pattern.slice(star + 1))
+    )
+  })
+}
+
+function potentiallyInternal(specifier, options) {
+  return (
+    specifier.startsWith('.') ||
+    specifier.startsWith('#') ||
+    isAbsolute(specifier) ||
+    matchesPathAlias(specifier, options.paths ?? {})
+  )
 }
 
 function isRuntimeImport(declaration) {
@@ -86,15 +112,17 @@ function cyclicComponents(graph) {
 
 /** Parses every production TypeScript module without adding graph tooling. */
 export function inspectImports(root = repositoryRoot) {
+  const options = projectCompilerOptions(root)
   const sourceRoot = join(root, 'src')
   const paths = readdirSync(sourceRoot, { recursive: true })
     .filter((path) => path.endsWith('.ts'))
     .map((path) => join(sourceRoot, path))
     .sort()
-  const files = new Set(paths)
+  const files = new Map(paths.map((path) => [resolve(path), path]))
   const graph = new Map(paths.map((path) => [sourceName(root, path), new Set()]))
   const packageBoundaryBypasses = []
   const opaqueDynamicImports = []
+  const unresolvedAliases = []
 
   for (const path of paths) {
     const file = sourceName(root, path)
@@ -115,8 +143,13 @@ export function inspectImports(root = repositoryRoot) {
         packageBoundaryBypasses.push({ file, line, specifier })
       }
       if (!runtime) return
-      const targetPath = resolveSource(files, path, specifier)
+      const resolution = ts.resolveModuleName(specifier, path, options, ts.sys).resolvedModule
+      const targetPath =
+        resolution === undefined ? undefined : files.get(resolve(resolution.resolvedFileName))
       if (targetPath !== undefined) graph.get(file).add(sourceName(root, targetPath))
+      else if (resolution === undefined && potentiallyInternal(specifier, options)) {
+        unresolvedAliases.push({ file, line, specifier })
+      }
     }
 
     function visit(node) {
@@ -150,32 +183,32 @@ export function inspectImports(root = repositoryRoot) {
 
   packageBoundaryBypasses.sort((a, b) => `${a.file}:${a.line}`.localeCompare(`${b.file}:${b.line}`))
   opaqueDynamicImports.sort((a, b) => `${a.file}:${a.line}`.localeCompare(`${b.file}:${b.line}`))
+  unresolvedAliases.sort((a, b) => `${a.file}:${a.line}`.localeCompare(`${b.file}:${b.line}`))
   return {
     fileCount: paths.length,
     runtimeEdgeCount: [...graph.values()].reduce((count, targets) => count + targets.size, 0),
     cyclicComponents: cyclicComponents(graph),
     packageBoundaryBypasses,
     opaqueDynamicImports,
+    unresolvedAliases,
   }
 }
 
 export function baselineFailures(report, baseline) {
-  if (baseline.schemaVersion !== 1 || baseline.maxima === undefined) {
-    throw new Error('Invalid import-boundary baseline')
+  if (baseline.schemaVersion !== 1) throw new Error('Invalid import-boundary baseline')
+  if (baseline.maxima !== undefined) {
+    throw new Error('Baseline maxima cannot authorize violations; every count must be zero')
   }
   const counts = {
     cyclicComponents: report.cyclicComponents.length,
     cyclicFiles: new Set(report.cyclicComponents.flatMap((component) => component.files)).size,
     packageBoundaryBypasses: report.packageBoundaryBypasses.length,
     opaqueDynamicImports: report.opaqueDynamicImports.length,
+    unresolvedAliases: report.unresolvedAliases.length,
   }
-  return Object.entries(counts).flatMap(([name, count]) => {
-    const maximum = baseline.maxima[name]
-    if (!Number.isSafeInteger(maximum) || maximum < 0 || count > maximum) {
-      return [`${name}=${count} exceeds baseline ${String(maximum)}`]
-    }
-    return []
-  })
+  return Object.entries(counts).flatMap(([name, count]) =>
+    count === 0 ? [] : [`${name}=${count} must be zero`],
+  )
 }
 
 function printFailures(report, failures) {
@@ -190,21 +223,37 @@ function printFailures(report, failures) {
   for (const dynamic of report.opaqueDynamicImports) {
     console.error(`${dynamic.file}:${dynamic.line}: dynamic import needs a static string`)
   }
+  for (const unresolved of report.unresolvedAliases) {
+    console.error(
+      `${unresolved.file}:${unresolved.line}: unresolved internal import ${unresolved.specifier}`,
+    )
+  }
+}
+
+export function checkRepository(root = repositoryRoot) {
+  const report = inspectImports(root)
+  const baselinePath = join(root, 'scripts/import-boundary-baseline.json')
+  const baseline = existsSync(baselinePath)
+    ? JSON.parse(readFileSync(baselinePath, 'utf8'))
+    : { schemaVersion: 1 }
+  return { report, failures: baselineFailures(report, baseline) }
 }
 
 if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    const report = inspectImports()
-    const baseline = JSON.parse(
-      readFileSync(join(repositoryRoot, 'scripts/import-boundary-baseline.json'), 'utf8'),
-    )
-    const failures = baselineFailures(report, baseline)
+    const args = process.argv.slice(2)
+    if (args.length > 0 && (args.length !== 2 || args[0] !== '--root')) {
+      throw new Error('Usage: node scripts/check-import-boundaries.mjs [--root DIRECTORY]')
+    }
+    const root = args.length === 2 ? resolve(args[1]) : repositoryRoot
+    const { report, failures } = checkRepository(root)
     const cyclicFiles = new Set(report.cyclicComponents.flatMap((component) => component.files))
       .size
     console.log(
       `Import graph: ${report.fileCount} files, ${report.runtimeEdgeCount} runtime edges, ` +
         `${report.cyclicComponents.length} cyclic components (${cyclicFiles} files), ` +
-        `${report.packageBoundaryBypasses.length} package /src/ bypasses`,
+        `${report.packageBoundaryBypasses.length} package /src/ bypasses, ` +
+        `${report.unresolvedAliases.length} unresolved internal imports`,
     )
     if (failures.length > 0) {
       printFailures(report, failures)
