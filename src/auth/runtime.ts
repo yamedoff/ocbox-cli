@@ -1,6 +1,5 @@
 import { isAbsolute, join, resolve } from 'node:path'
-import type { RuntimeFlags } from '../cli/runtime.js'
-import { resolveStateDirectory } from '../cli/runtime.js'
+import { resolveStateDirectory, type RuntimeFlags } from '../cli/state.js'
 import {
   type CredentialStore,
   type HostedOAuthCredential,

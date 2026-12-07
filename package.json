@@ -74,6 +74,7 @@
     "format": "biome format . --write",
     "format:check": "biome format .",
     "helper:smoke": "node scripts/verify-execution-helper.mjs",
+    "imports:check": "node scripts/check-import-boundaries.mjs && node --test scripts/check-import-boundaries.test.mjs",
     "licenses:check": "node scripts/check-licenses.mjs",
     "lint": "biome lint .",
     "measure:cli-latency": "node scripts/measure-cli-latency.mjs",

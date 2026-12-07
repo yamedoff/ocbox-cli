@@ -7,11 +7,7 @@ import { LoginRequiredError, newRequestId, SAVED_LOGIN_REFUSED_MESSAGE } from '.
 import { readHostedIdentity } from '../auth/identity.js'
 import { AuthMetadataStore } from '../auth/metadata.js'
 import { createCredentialStore } from '../auth/runtime.js'
-import {
-  type ProjectConfig,
-  parseProjectConfig,
-  resolveConfigurationValue,
-} from '../config/index.js'
+import { type ProjectConfig, parseProjectConfig } from '../config/index.js'
 import { OcboxError } from '../errors/index.js'
 import { NOT_LOGGED_IN_MESSAGE } from '../errors/messages.js'
 import {
@@ -27,7 +23,6 @@ import {
   runMetadataAction,
 } from '../metadata/client.js'
 import { type OutputMode, OutputWriter } from '../output/index.js'
-import { resolveCurrentPlatformPaths } from '../platform/index.js'
 import { FakeSandboxProvider } from '../providers/fake/index.js'
 import { ProviderRegistry } from '../providers/index.js'
 import { DEFAULT_API_URL } from '../providers/ocbox/defaults.js'
@@ -38,7 +33,10 @@ import {
 } from '../providers/ocbox/requested-spec.js'
 import { createWarmSessionCache, warmSessionsEnabled } from '../warm/client.js'
 import { toConfigError } from './config-error.js'
+import { resolveStateDirectory, type RuntimeFlags } from './state.js'
 import { trace } from './trace.js'
+
+export { resolveStateDirectory, type RuntimeFlags } from './state.js'
 
 export const DEFAULT_PROJECT_CONFIG = `schemaVersion = 1
 
@@ -85,24 +83,6 @@ kind = "none"
 [env]
 `
 
-export interface RuntimeFlags {
-  readonly 'api-url'?: string | undefined
-  readonly project?: string | undefined
-  readonly provider?: string | undefined
-  readonly cpu?: number | undefined
-  readonly memory?: number | undefined
-  readonly image?: string | undefined
-  readonly region?: string | undefined
-  readonly runtime?: string | undefined
-  readonly size?: string | undefined
-  readonly lifetime?: number | undefined
-  readonly config?: string | undefined
-  readonly json?: boolean | undefined
-  readonly jsonl?: boolean | undefined
-  readonly 'no-color'?: boolean | undefined
-  readonly 'state-dir'?: string | undefined
-}
-
 export const hostedRuntimeFlags = {
   'api-url': Flags.string({ description: 'Hosted API base URL (overrides OCBOX_API_URL)' }),
   project: Flags.string({
@@ -145,25 +125,6 @@ export function createOutputWriter(flags: RuntimeFlags, io: CliIo): OutputWriter
 
 export function resolveConfigPath(flags: RuntimeFlags, cwd = process.cwd()): string {
   return resolve(cwd, flags.config ?? 'opencloudbox.toml')
-}
-
-export function resolveStateDirectory(
-  flags: RuntimeFlags,
-  environment: NodeJS.ProcessEnv = process.env,
-): string {
-  // CLI flag > environment > platform default, resolved through the single
-  // documented precedence helper so runtime and config resolution cannot drift.
-  // The project file has no state-directory field, so that layer is absent.
-  const resolved = resolveConfigurationValue({
-    flag: flags['state-dir'],
-    // Environment is an index signature; bracket access is required by TypeScript.
-    // biome-ignore lint/complexity/useLiteralKeys: see explanation above
-    environment: environment['OCBOX_STATE_DIR'],
-    defaultValue: resolveCurrentPlatformPaths(environment).stateDirectory,
-    parseEnvironment: (value) => value,
-    environmentName: 'OCBOX_STATE_DIR',
-  })
-  return resolve(resolved.value)
 }
 
 /**

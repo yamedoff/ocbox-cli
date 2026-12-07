@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "maxima": {
+    "cyclicComponents": 0,
+    "cyclicFiles": 0,
+    "packageBoundaryBypasses": 0,
+    "opaqueDynamicImports": 0
+  },
+  "rationale": "The 3C-CLI change removes the ten-file auth/provider runtime component. No existing runtime cycle, package /src/ bypass, or unresolved dynamic import is grandfathered; these limits may only decrease or stay flat."
+}
