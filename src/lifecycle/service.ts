@@ -537,6 +537,14 @@ export class LifecycleService {
   }
 
   async list(includeDestroyed = false): Promise<readonly SessionView[]> {
+    const before = await this.#store.load()
+    // `error` records an ambiguous command outcome, not an immutable provider
+    // state. Re-read bound resources so a later successful remote transition is
+    // reflected here just as it is in `session list`. An unavailable read keeps
+    // the local error row; it must not make an otherwise useful list disappear.
+    for (const session of Object.values(before.sessions)) {
+      if (session.state === 'error') await this.#reconcileError(session)
+    }
     const state = await this.#store.load()
     return Promise.all(
       Object.values(state.sessions)
@@ -544,6 +552,62 @@ export class LifecycleService {
         .sort((left, right) => left.createdAt.localeCompare(right.createdAt))
         .map((session) => this.#viewFromState(state, session.id)),
     )
+  }
+
+  /** Provider-observed recovery from an error row whose mutation has settled. */
+  async #reconcileError(session: Session): Promise<void> {
+    if (session.currentOperationId !== null) return
+    const state = await this.#store.load()
+    const binding = session.bindings.find((candidate) => candidate.releasedAt === null)
+    const sandbox = binding === undefined ? undefined : state.sandboxes[binding.sandboxId]
+    if (sandbox === undefined) return
+    const requestId = RequestIdSchema.parse(this.#createId())
+    let observed: Sandbox | null
+    try {
+      observed = await this.#provider(requestId).get(
+        { requestId, issuedAt: this.#timestamp() },
+        { sandboxId: sandbox.id },
+      )
+    } catch {
+      return
+    }
+    if (observed === null || observed.id !== sandbox.id) return
+    const target =
+      observed.lifecycle.normalizedState === 'running'
+        ? 'active'
+        : observed.lifecycle.normalizedState === 'paused'
+          ? 'paused'
+          : observed.lifecycle.normalizedState === 'stopped'
+            ? 'stopped'
+            : null
+    if (target === null || observed.lifecycle.observedAt < session.updatedAt) return
+    await this.#update((current) => {
+      const next = copyState(current)
+      const latest = next.sessions[session.id]
+      if (latest === undefined || latest.state !== 'error' || latest.currentOperationId !== null) {
+        return next
+      }
+      const currentBinding = latest.bindings.find((candidate) => candidate.releasedAt === null)
+      if (
+        currentBinding?.sandboxId !== sandbox.id ||
+        observed === null ||
+        observed.lifecycle.observedAt < latest.updatedAt
+      ) {
+        return next
+      }
+      assertSessionTransition(latest.state, target, {
+        transitionStartedAt: latest.updatedAt,
+        providerObservation: observed.lifecycle,
+      })
+      next.sandboxes[sandbox.id] = observed
+      next.sessions[session.id] = SessionSchema.parse({
+        ...latest,
+        state: target,
+        providerVerifiedAt: observed.lifecycle.observedAt,
+        updatedAt: observed.lifecycle.observedAt,
+      })
+      return next
+    })
   }
 
   async #createSession(forceNew: boolean): Promise<SessionView> {

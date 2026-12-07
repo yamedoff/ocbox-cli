@@ -193,6 +193,36 @@ describe('hosted error mapping', () => {
     })
   })
 
+  it('preserves a non-auth flat refusal reason, message and next step', () => {
+    const envelope = envelopeOf({
+      code: 'SYNC_INTEGRITY',
+      message: 'The source delta could not be applied',
+      reasonCode: 'source_delta_mismatch',
+      nextStep: 'Run source_sync_plan to apply the full tree.',
+      requestId: REQUEST_ID,
+    })
+    expect(envelope).toEqual({
+      code: 'SYNC_INTEGRITY',
+      message: 'The source delta could not be applied',
+      reasonCode: 'source_delta_mismatch',
+      nextStep: 'Run source_sync_plan to apply the full tree.',
+      requestId: REQUEST_ID,
+    })
+    const mapped = mapApiFailureToOcboxError({
+      requestId: envelope.requestId,
+      serverCode: envelope.code,
+      serverMessage: envelope.message,
+      reasonCode: envelope.reasonCode,
+      nextStep: envelope.nextStep,
+      status: 503,
+    })
+    expect(mapped.code).toBe('SYNC_INTEGRITY')
+    expect(mapped.details).toEqual({
+      reasonCode: 'source_delta_mismatch',
+      nextStep: 'Run `ocbox sync push` to apply the full tree.',
+    })
+  })
+
   it('maps a flat sign-in refusal to fixed CLI text with the server reference', () => {
     const mapped = mapApiFailureToOcboxError({
       flatAuthRefusal: true,

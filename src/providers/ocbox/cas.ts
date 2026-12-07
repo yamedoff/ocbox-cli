@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import type { OcboxApiClient } from '../../api/client/client.js'
+import { envelopeOf, mapApiFailureToOcboxError } from '../../api/client/errors.js'
 import { OcboxError } from '../../errors/index.js'
 import {
   CAS_LIMITS,
@@ -67,6 +68,41 @@ export function casRefusal(
   return casError('SYNC_FAILED', 'Source sync was refused or could not complete; retry the push')
 }
 
+/** Keeps a flat integrity refusal intact so the fast lane can recover through full CAS. */
+function responseRefusal(
+  response: {
+    readonly status: number
+    readonly body: unknown
+    readonly requestId?: string | null
+  },
+  operation?: 'pull' | 'snapshot' | 'snapshot-page',
+): OcboxError {
+  const legacy = z
+    .object({ error: z.object({ reason: z.string().max(128).optional() }) })
+    .safeParse(response.body)
+  const envelope = envelopeOf(response.body)
+  if (envelope.code !== 'SYNC_INTEGRITY') {
+    return casRefusal(
+      response.status,
+      envelope.reason ?? (legacy.success ? legacy.data.error.reason : undefined),
+      operation,
+    )
+  }
+  return mapApiFailureToOcboxError({
+    requestId: response.requestId ?? envelope.requestId ?? null,
+    responseRequestId: envelope.requestId ?? response.requestId ?? null,
+    retryAfterSeconds: envelope.retryAfterSeconds ?? null,
+    serverCode: envelope.code,
+    serverMessage: envelope.message,
+    reason: envelope.reason,
+    reasonCode: envelope.reasonCode,
+    nextStep: envelope.nextStep,
+    limitName: envelope.limitName,
+    limitValue: envelope.limitValue,
+    status: response.status,
+  })
+}
+
 /** Control calls use the normal origin-bound credential/refresh boundary. */
 export function createCasTransport(
   api: OcboxApiClient,
@@ -82,14 +118,7 @@ export function createCasTransport(
       try {
         const response = await invoke()
         if (response.status !== 200 && response.status !== 202) {
-          const error = z
-            .object({ error: z.object({ reason: z.string().max(128).optional() }) })
-            .safeParse(response.body)
-          throw casRefusal(
-            response.status,
-            error.success ? error.data.error.reason : undefined,
-            operation,
-          )
+          throw responseRefusal(response, operation)
         }
         const parsed = schema.safeParse(response.body)
         if (!parsed.success)
@@ -116,13 +145,7 @@ export function createCasTransport(
       try {
         const response = await invoke()
         if (response.status !== 200) {
-          const error = z
-            .object({ error: z.object({ reason: z.string().max(128).optional() }) })
-            .safeParse(response.body)
-          const refused = casRefusal(
-            response.status,
-            error.success ? error.data.error.reason : undefined,
-          )
+          const refused = responseRefusal(response)
           if ([409, 410, 422].includes(response.status)) throw new CasPlanRefused(refused)
           throw refused
         }
@@ -248,13 +271,7 @@ export function createCasTransport(
                   body: { version: 2, planId: request.planId },
                 })
           if (response.status !== 200 && response.status !== 202) {
-            const error = z
-              .object({ error: z.object({ reason: z.string().max(128).optional() }) })
-              .safeParse(response.body)
-            const refused = casRefusal(
-              response.status,
-              error.success ? error.data.error.reason : undefined,
-            )
+            const refused = responseRefusal(response)
             if ([409, 410, 422].includes(response.status)) throw new CasPlanRefused(refused)
             throw refused
           }

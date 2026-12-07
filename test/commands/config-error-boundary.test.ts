@@ -230,6 +230,16 @@ describe('ocbox exec surfaces the same configuration failure', () => {
     expect(printed).not.toBe('Execution infrastructure failed\n')
   })
 
+  it('missing configuration prints its recovery next step', async () => {
+    await Exec.run(runArguments('--', 'true'), { root: process.cwd() })
+
+    expect(process.exitCode).toBe(125)
+    expect(output(stderrSpy)).toBe(
+      'Workspace configuration was not found; run ocbox init\n' +
+        'Next: Restore the workspace configuration with ocbox init, then rerun the command.\n',
+    )
+  })
+
   it('--json carries the typed detail in the infrastructure envelope', async () => {
     await writeFile(config, UNKNOWN_FIELD_CONFIG)
 

@@ -53,7 +53,14 @@
     "bin": "ocbox",
     "dirname": "opencloudbox",
     "commands": "./dist/commands",
-    "topicSeparator": " "
+    "topicSeparator": " ",
+    "additionalHelpFlags": [
+      "help"
+    ],
+    "additionalVersionFlags": [
+      "version",
+      "-v"
+    ]
   },
   "scripts": {
     "api:check": "node scripts/check-api-contract.mjs && node scripts/check-openapi-drift.mjs",

@@ -210,10 +210,12 @@ export async function writeExecutionCompletion(
     if (completion.outcome.kind === 'timeout') await write(stderr, 'Execution timed out\n')
     if (completion.outcome.kind === 'cancelled') await write(stderr, 'Execution cancelled\n')
     if (completion.outcome.kind === 'infrastructure_error') {
-      await write(
-        stderr,
-        `${completion.outcome.detail?.message ?? 'Execution infrastructure failed'}\n`,
-      )
+      const detail = completion.outcome.detail
+      const message = detail?.message ?? 'Execution infrastructure failed'
+      await write(stderr, `${message}\n`)
+      if (detail?.nextStep !== undefined && !message.includes(detail.nextStep)) {
+        await write(stderr, `Next: ${detail.nextStep}\n`)
+      }
     }
     if (completion.output?.result.truncated === true) {
       // Human mode already streamed the bytes; this is the only place a user
