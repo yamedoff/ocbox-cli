@@ -1,4 +1,4 @@
 {
   "schemaVersion": 1,
-  "rationale": "The 3C-CLI change removes the ten-file auth/provider runtime component. Runtime cycles, package /src/ bypasses, opaque dynamic imports, and unresolved internal imports are unconditionally forbidden. This metadata cannot authorize violations."
+  "rationale": "Runtime cycles, package /src/ bypasses, opaque dynamic imports or requires, and unresolved internal imports are unconditionally forbidden. This metadata cannot authorize violations."
 }

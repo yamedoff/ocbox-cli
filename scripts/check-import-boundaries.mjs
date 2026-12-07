@@ -122,6 +122,7 @@ export function inspectImports(root = repositoryRoot) {
   const graph = new Map(paths.map((path) => [sourceName(root, path), new Set()]))
   const packageBoundaryBypasses = []
   const opaqueDynamicImports = []
+  const opaqueRequires = []
   const unresolvedAliases = []
 
   for (const path of paths) {
@@ -137,8 +138,12 @@ export function inspectImports(root = repositoryRoot) {
       throw new Error(`${file}: TypeScript parse failed`)
     }
 
+    function lineOf(node) {
+      return source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1
+    }
+
     function addEdge(specifier, node, runtime) {
-      const line = source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1
+      const line = lineOf(node)
       if (!specifier.startsWith('.') && /(?:^|\/)src(?:\/|$)/.test(specifier)) {
         packageBoundaryBypasses.push({ file, line, specifier })
       }
@@ -152,6 +157,18 @@ export function inspectImports(root = repositoryRoot) {
       }
     }
 
+    function addRequireEdge(specifiers, node, runtime) {
+      const specifier = specifiers.length === 1 ? specifiers[0] : undefined
+      if (
+        specifier !== undefined &&
+        (ts.isStringLiteral(specifier) || ts.isNoSubstitutionTemplateLiteral(specifier))
+      ) {
+        addEdge(specifier.text, node, runtime)
+      } else {
+        opaqueRequires.push({ file, line: lineOf(node) })
+      }
+    }
+
     function visit(node) {
       if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
         addEdge(node.moduleSpecifier.text, node, isRuntimeImport(node))
@@ -161,6 +178,11 @@ export function inspectImports(root = repositoryRoot) {
         ts.isStringLiteral(node.moduleSpecifier)
       ) {
         addEdge(node.moduleSpecifier.text, node, isRuntimeExport(node))
+      } else if (
+        ts.isImportEqualsDeclaration(node) &&
+        ts.isExternalModuleReference(node.moduleReference)
+      ) {
+        addRequireEdge([node.moduleReference.expression], node, !node.isTypeOnly)
       } else if (
         ts.isCallExpression(node) &&
         node.expression.kind === ts.SyntaxKind.ImportKeyword
@@ -172,9 +194,14 @@ export function inspectImports(root = repositoryRoot) {
         ) {
           addEdge(argument.text, node, true)
         } else {
-          const line = source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1
-          opaqueDynamicImports.push({ file, line })
+          opaqueDynamicImports.push({ file, line: lineOf(node) })
         }
+      } else if (
+        ts.isCallExpression(node) &&
+        ts.isIdentifier(node.expression) &&
+        node.expression.text === 'require'
+      ) {
+        addRequireEdge(node.arguments, node, true)
       }
       ts.forEachChild(node, visit)
     }
@@ -183,6 +210,7 @@ export function inspectImports(root = repositoryRoot) {
 
   packageBoundaryBypasses.sort((a, b) => `${a.file}:${a.line}`.localeCompare(`${b.file}:${b.line}`))
   opaqueDynamicImports.sort((a, b) => `${a.file}:${a.line}`.localeCompare(`${b.file}:${b.line}`))
+  opaqueRequires.sort((a, b) => `${a.file}:${a.line}`.localeCompare(`${b.file}:${b.line}`))
   unresolvedAliases.sort((a, b) => `${a.file}:${a.line}`.localeCompare(`${b.file}:${b.line}`))
   return {
     fileCount: paths.length,
@@ -190,6 +218,7 @@ export function inspectImports(root = repositoryRoot) {
     cyclicComponents: cyclicComponents(graph),
     packageBoundaryBypasses,
     opaqueDynamicImports,
+    opaqueRequires,
     unresolvedAliases,
   }
 }
@@ -204,6 +233,7 @@ export function baselineFailures(report, baseline) {
     cyclicFiles: new Set(report.cyclicComponents.flatMap((component) => component.files)).size,
     packageBoundaryBypasses: report.packageBoundaryBypasses.length,
     opaqueDynamicImports: report.opaqueDynamicImports.length,
+    opaqueRequires: report.opaqueRequires.length,
     unresolvedAliases: report.unresolvedAliases.length,
   }
   return Object.entries(counts).flatMap(([name, count]) =>
@@ -222,6 +252,9 @@ function printFailures(report, failures) {
   }
   for (const dynamic of report.opaqueDynamicImports) {
     console.error(`${dynamic.file}:${dynamic.line}: dynamic import needs a static string`)
+  }
+  for (const opaque of report.opaqueRequires) {
+    console.error(`${opaque.file}:${opaque.line}: require needs one static string`)
   }
   for (const unresolved of report.unresolvedAliases) {
     console.error(
@@ -253,6 +286,8 @@ if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(
       `Import graph: ${report.fileCount} files, ${report.runtimeEdgeCount} runtime edges, ` +
         `${report.cyclicComponents.length} cyclic components (${cyclicFiles} files), ` +
         `${report.packageBoundaryBypasses.length} package /src/ bypasses, ` +
+        `${report.opaqueDynamicImports.length} opaque dynamic imports, ` +
+        `${report.opaqueRequires.length} opaque requires, ` +
         `${report.unresolvedAliases.length} unresolved internal imports`,
     )
     if (failures.length > 0) {

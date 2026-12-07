@@ -153,3 +153,129 @@ test('malformed source exits nonzero with a clear file diagnostic', () => {
   assert.equal(result.status, 1)
   assert.match(result.stderr, /src\/a\.ts: TypeScript parse failed/)
 })
+
+test('CommonJS require cannot hide a relative or directory cycle', () => {
+  const root = fixture({
+    'a.ts': "const { b } = require('./b.js')\nexport const a = b\n",
+    'b.ts': "const { a } = require('./a.js')\nexport const b = a\n",
+    'c.ts': "const { value } = require('./nested')\nexport { value }\n",
+    'nested/index.ts': "const { value } = require('../c.js')\nexport const value = 1\n",
+  })
+  const report = inspectImports(root)
+  assert.equal(report.runtimeEdgeCount, 4)
+  assert.deepEqual(
+    report.cyclicComponents.map((component) => component.files),
+    [
+      ['src/a.ts', 'src/b.ts'],
+      ['src/c.ts', 'src/nested/index.ts'],
+    ],
+  )
+  assert.equal(baselineFailures(report, zeroBaseline).length, 2)
+})
+
+test('mixed ESM, require, and import-equals cycles resolve configured aliases', () => {
+  const root = fixture({
+    'a.ts': "import { b } from '#alias/b.js'\nexport const a = b\n",
+    'b.ts': "const { c } = require('#package/c')\nexport const b = c\n",
+    'c/index.ts': "import a = require('../a.js')\nexport const c = a\n",
+  })
+  writeFileSync(
+    join(root, 'tsconfig.json'),
+    JSON.stringify({
+      compilerOptions: {
+        module: 'NodeNext',
+        moduleResolution: 'NodeNext',
+        paths: { '#alias/*': ['./src/*'] },
+      },
+    }),
+  )
+  writeFileSync(
+    join(root, 'package.json'),
+    JSON.stringify({
+      type: 'module',
+      imports: { '#package/c': './src/c/index.js' },
+    }),
+  )
+  const report = inspectImports(root)
+  assert.equal(report.runtimeEdgeCount, 3)
+  assert.deepEqual(report.unresolvedAliases, [])
+  assert.deepEqual(
+    report.cyclicComponents.map((component) => component.files),
+    [['src/a.ts', 'src/b.ts', 'src/c/index.ts']],
+  )
+})
+
+test('runtime import-equals declarations create edges and type-only ones do not', () => {
+  const root = fixture({
+    'a.ts': "import b = require('./b.js')\nexport const a = b\n",
+    'b.ts': "import a = require('./a.js')\nexport const b = a\n",
+    'c.ts': "import type a = require('./a.js')\nexport type C = typeof a\n",
+    'd.ts': "import type missing = require('./missing.js')\nexport type D = typeof missing\n",
+  })
+  const report = inspectImports(root)
+  assert.equal(report.runtimeEdgeCount, 2)
+  assert.deepEqual(
+    report.cyclicComponents.map((component) => component.files),
+    [['src/a.ts', 'src/b.ts']],
+  )
+  assert.deepEqual(report.unresolvedAliases, [])
+  assert.equal(baselineFailures(report, zeroBaseline).length, 2)
+})
+
+test('package /src/ require and import-equals bypasses fail even when type-only', () => {
+  const root = fixture({
+    'a.ts': "const identity = require('opencloudbox/src/auth/identity.js')\nexport { identity }\n",
+    'b.ts': "import identity = require('@scope/package/src/internal.js')\nexport { identity }\n",
+    'c.ts':
+      "import type identity = require('opencloudbox/src/auth/identity.js')\nexport type C = typeof identity\n",
+    'd.ts':
+      "const fs = require('node:fs')\nconst core = require('@oclif/core')\nexport { fs, core }\n",
+  })
+  const report = inspectImports(root)
+  assert.deepEqual(report.packageBoundaryBypasses, [
+    { file: 'src/a.ts', line: 1, specifier: 'opencloudbox/src/auth/identity.js' },
+    { file: 'src/b.ts', line: 1, specifier: '@scope/package/src/internal.js' },
+    { file: 'src/c.ts', line: 1, specifier: 'opencloudbox/src/auth/identity.js' },
+  ])
+  assert.equal(report.runtimeEdgeCount, 0)
+  assert.deepEqual(report.unresolvedAliases, [])
+  assert.deepEqual(baselineFailures(report, zeroBaseline), [
+    'packageBoundaryBypasses=3 must be zero',
+  ])
+})
+
+test('unresolved internal require and import-equals paths fail closed', () => {
+  const root = fixture({
+    'a.ts': "const missing = require('./missing.js')\nexport { missing }\n",
+    'b.ts': "import missing = require('./also-missing.js')\nexport { missing }\n",
+  })
+  const report = inspectImports(root)
+  assert.deepEqual(report.unresolvedAliases, [
+    { file: 'src/a.ts', line: 1, specifier: './missing.js' },
+    { file: 'src/b.ts', line: 1, specifier: './also-missing.js' },
+  ])
+  assert.deepEqual(baselineFailures(report, zeroBaseline), ['unresolvedAliases=2 must be zero'])
+})
+
+test('opaque and malformed require calls exit nonzero with clear diagnostics', () => {
+  const root = fixture({
+    'a.ts': "const name: string = './b.js'\nconst b = require(name)\n",
+    'b.ts': 'export const b = require()\n',
+    'c.ts': "const first = require('./a.js', './b.js')\n",
+    'd.ts': 'import name = require(process.env.MODULE)\nexport { name }\n',
+  })
+  const report = inspectImports(root)
+  assert.deepEqual(report.opaqueRequires, [
+    { file: 'src/a.ts', line: 2 },
+    { file: 'src/b.ts', line: 1 },
+    { file: 'src/c.ts', line: 1 },
+    { file: 'src/d.ts', line: 1 },
+  ])
+  assert.deepEqual(baselineFailures(report, zeroBaseline), ['opaqueRequires=4 must be zero'])
+  const result = spawnSync(process.execPath, [checkerPath, '--root', root], {
+    encoding: 'utf8',
+  })
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /src\/a\.ts:2: require needs one static string/)
+  assert.match(result.stderr, /opaqueRequires=4 must be zero/)
+})
