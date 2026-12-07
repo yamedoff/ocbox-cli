@@ -3,14 +3,8 @@ import { deepEqual } from './document.js'
 import type { CodexJsonValue, MutableDocument } from './document.js'
 import { buildFragmentDrift } from './drift.js'
 import { CodexAdapterError } from './errors.js'
-import { legacyFragmentsForLayer } from './legacy.js'
-import { fragmentKey, ownedFragmentsInDocument } from './ownership.js'
-import {
-  toRepairEntry,
-  removeMatchingGroups,
-  uniqueFragments,
-  verifiedLegacyPresent,
-} from './owned-plan.js'
+import { ownedFragmentsInDocument } from './ownership.js'
+import { toRepairEntry, removeMatchingGroups, uniqueFragments } from './owned-plan.js'
 import { contentSha256 } from './plan-contract.js'
 import type { CodexAdapterManifest } from './manifest.js'
 import type {
@@ -31,13 +25,6 @@ export function planCodexRemove(input: RemovePlanInput): RemovePlan {
   const warnings: string[] = []
   const repairSteps: string[] = []
   const actions: RemoveFileAction[] = []
-  const legacyFragments =
-    input.legacyManifest === null || input.legacyManifest === undefined
-      ? []
-      : input.layer === undefined
-        ? input.legacyManifest.fragments
-        : legacyFragmentsForLayer(input.legacyManifest, input.layer)
-  const legacyKeys = new Set(legacyFragments.map((fragment) => fragmentKey(fragment)))
   const manifest = input.manifest
   const configFile = input.configFile ?? manifest?.configPath ?? null
   const hooksFile = input.hooksFile ?? manifest?.hooksPath ?? null
@@ -99,15 +86,13 @@ export function planCodexRemove(input: RemovePlanInput): RemovePlan {
 
   const configOwned = ownedFragmentsInDocument(config)
   const hooksOwned = ownedFragmentsInDocument(hooks)
-  const configLegacy = verifiedLegacyPresent(readHooksTable(config), legacyFragments)
-  const hooksLegacy = verifiedLegacyPresent(readHooksTable(hooks), legacyFragments)
 
   // Crash recovery: even with no manifest, any fragment that provably belongs to
-  // the adapter (or is named by a verified legacy manifest) is discovered by
-  // strict ownership and stripped without touching user entries.
+  // the adapter is discovered by strict ownership and stripped without touching
+  // user entries.
   if (manifest === null) {
-    const configRemove = uniqueFragments([...configOwned, ...configLegacy])
-    const hooksRemove = uniqueFragments([...hooksOwned, ...hooksLegacy])
+    const configRemove = uniqueFragments(configOwned)
+    const hooksRemove = uniqueFragments(hooksOwned)
     if (configRemove.length === 0 && hooksRemove.length === 0) {
       return {
         ok: true,
@@ -127,12 +112,7 @@ export function planCodexRemove(input: RemovePlanInput): RemovePlan {
       actions.push(stripHooksAction(hooksFile, input.currentHooksText, hooksRemove))
     }
     const repairs = uniqueFragments([...configRemove, ...hooksRemove]).map((fragment) =>
-      toRepairEntry(
-        fragment,
-        legacyKeys.has(fragmentKey(fragment))
-          ? 'legacy-orphaned-fragment'
-          : 'orphaned-owned-fragment',
-      ),
+      toRepairEntry(fragment, 'orphaned-owned-fragment'),
     )
     warnings.push(
       'No per-layer manifest; planned removal of adapter-owned orphan fragments discovered by strict ownership.',
@@ -199,8 +179,8 @@ export function planCodexRemove(input: RemovePlanInput): RemovePlan {
     input.currentHooksText !== null &&
     contentSha256(input.currentHooksText) === manifest.hooksSha256
 
-  const configRemove = uniqueFragments([...configOwned, ...configLegacy, ...manifest.fragments])
-  const hooksRemove = uniqueFragments([...hooksOwned, ...hooksLegacy, ...manifest.fragments])
+  const configRemove = uniqueFragments([...configOwned, ...manifest.fragments])
+  const hooksRemove = uniqueFragments([...hooksOwned, ...manifest.fragments])
   const configRemovePresent = fragmentsPresentIn(readHooksTable(config), configRemove)
   const hooksRemovePresent = fragmentsPresentIn(readHooksTable(hooks), hooksRemove)
   const configPath = manifest.configPath

@@ -119,22 +119,25 @@ async function readGitMatcher(path: string, ignorecase: boolean): Promise<Gitign
 
 /**
  * The loaded source-side rules. `.gitignore` files are read lazily per folder,
- * so a directory that the scan never enters (built-in or user-ignored) is never
- * inspected, matching git's traversal.
+ * so a directory that the scan never enters (other than the explicit
+ * build-output traversal below) is never inspected, matching git's traversal.
  */
 export interface LoadedIgnoreRules {
   readonly root: string
   readonly ignorecase: boolean
   readonly infoExclude: GitignoreMatcher | null
   readonly userRuleGroups: readonly (readonly IgnoreRule[])[]
+  /** CLI includes permit traversal of build-output directories to find matching files. */
+  readonly buildOutputIncludes: boolean
   readonly gitignoreByFolder: Map<string, Promise<GitignoreMatcher | null>>
 }
 
 /**
- * Builds the deterministic precedence chain: built-in exclusions run first and
- * cannot be re-included, then `.git/info/exclude`, then each `.gitignore` from
- * the root down to the path's folder, then `.opencloudboxignore`, then CLI
- * rules. Later groups override earlier user-authored decisions.
+ * Builds the deterministic precedence chain: built-in exclusions run first
+ * (only selected build outputs may be re-included by CLI rules), then
+ * `.git/info/exclude`, each `.gitignore` from the root down to the path's
+ * folder, then `.opencloudboxignore`, then CLI rules. Later groups override
+ * earlier user-authored decisions.
  */
 export async function loadIgnoreRuleGroups(
   root: string,
@@ -153,6 +156,7 @@ export async function loadIgnoreRuleGroups(
     ignorecase,
     infoExclude,
     userRuleGroups: [opencloudboxignore, cliRules],
+    buildOutputIncludes: cliRules.some((rule) => rule.include),
     gitignoreByFolder: new Map(),
   }
 }
@@ -198,7 +202,7 @@ export async function sourceExclusionForPath(
   path: ManifestPath,
   isDirectory: boolean,
 ): Promise<ExclusionReason | null> {
-  const builtIn = builtInExclusion(path)
+  const builtIn = builtInExclusion(path, rules?.userRuleGroups)
   if (builtIn !== null || rules === undefined) return builtIn
   const normalizedFolder = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : ''
   const rawSegments = folder === '' ? [] : folder.split('/')

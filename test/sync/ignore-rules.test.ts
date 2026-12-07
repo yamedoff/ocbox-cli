@@ -252,6 +252,36 @@ describe('sync ignore rules', () => {
     expect(await scanned(directory, cliRules([], ['/**/.env', '/.env.local']))).toEqual([])
   })
 
+  it('selects only explicitly included build outputs and still protects nested secrets', async () => {
+    const directory = await root()
+    await mkdir(join(directory, 'out', 'nested'), { recursive: true })
+    await mkdir(join(directory, 'dist'))
+    await mkdir(join(directory, 'node_modules', 'tool'), { recursive: true })
+    await writeFile(join(directory, 'out', 'summary.json'), 'summary')
+    await writeFile(join(directory, 'out', 'nested', 'regional.csv'), 'regional')
+    await writeFile(join(directory, 'out', 'nested', 'ignored.csv'), 'ignored')
+    await writeFile(join(directory, 'out', '.env'), 'secret')
+    await writeFile(join(directory, 'dist', 'bundle.js'), 'bundle')
+    await writeFile(join(directory, 'node_modules', 'tool', 'index.js'), 'dependency')
+    await writeFile(join(directory, '.opencloudboxignore'), '!dist/bundle.js\n')
+
+    const includes = [
+      '/out/summary.json',
+      '/out/nested/regional.csv',
+      '/out/.env',
+      '/node_modules/tool/index.js',
+    ]
+    expect(await scanned(directory, cliRules([], includes)).then((paths) => paths.sort())).toEqual([
+      '.opencloudboxignore',
+      'out/nested/regional.csv',
+      'out/summary.json',
+    ])
+    expect(await scanned(directory)).toEqual(['.opencloudboxignore'])
+    expect(await scanned(directory, cliRules([], ['/out/missing.json']))).toEqual([
+      '.opencloudboxignore',
+    ])
+  })
+
   it('rejects traversal patterns instead of tolerating them', () => {
     expect(() => cliRules(['../escape'])).toThrow(InvalidIgnoreRuleError)
   })

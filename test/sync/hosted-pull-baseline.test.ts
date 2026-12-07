@@ -12,6 +12,7 @@ import { ProjectIdSchema, SessionIdSchema } from '../../src/domain/ids.js'
 import { UtcTimestampSchema } from '../../src/domain/timestamps.js'
 import { createCasTransport } from '../../src/providers/ocbox/cas.js'
 import { createVerifiedBaseline } from '../../src/sync/baseline.js'
+import { cliRules } from '../../src/sync/ignore-rules.js'
 import { SyncBaselineStore } from '../../src/sync/baseline-store.js'
 import { type CasPage, casHash } from '../../src/sync/cas-contract.js'
 import { readCasState } from '../../src/sync/cas-snapshot.js'
@@ -323,6 +324,76 @@ describe('hosted pull three-way baseline', () => {
     expect(view.baselineUpdated).toBe(true)
     expect(await readFile(join(localRoot, 'a.txt'), 'utf8')).toBe('box')
     expect(pullRequests(requests).map((request) => request.body['paths'])).toEqual([['a.txt']])
+  })
+
+  it('pulls only explicitly included build outputs and preserves protected exclusions', async () => {
+    const { context, localRoot, requests } = await setup({
+      baseline: {},
+      local: {},
+      remote: {
+        'out/summary.json': 'summary',
+        'out/nested/regional.csv': 'regional',
+        'out/nested/ignored.csv': 'ignored',
+        'out/.env': 'OUTPUT_STATE=1',
+        'dist/bundle.js': 'bundle',
+        'node_modules/tool/index.js': 'dependency',
+        '.env': 'LOCAL_STATE=1',
+      },
+    })
+
+    const view = await runSyncApply(context, 'pull', {
+      ...options,
+      cliRules: cliRules(
+        [],
+        [
+          '/out/summary.json',
+          '/out/nested/regional.csv',
+          '/out/.env',
+          '/.env',
+          '/node_modules/tool/index.js',
+        ],
+      ),
+    })
+
+    expect(view.applied).toBe(true)
+    expect(view.pulledFiles).toEqual(['out/nested/regional.csv', 'out/summary.json'])
+    expect(view.pulledBytes).toBe('summary'.length + 'regional'.length)
+    expect(await readFile(join(localRoot, 'out', 'summary.json'), 'utf8')).toBe('summary')
+    expect(await readFile(join(localRoot, 'out', 'nested', 'regional.csv'), 'utf8')).toBe(
+      'regional',
+    )
+    expect(pullRequests(requests).map((request) => request.body['paths'])).toEqual([
+      ['out/nested/regional.csv', 'out/summary.json'],
+    ])
+    for (const path of [
+      'out/nested/ignored.csv',
+      'out/.env',
+      '.env',
+      'dist/bundle.js',
+      'node_modules/tool/index.js',
+    ]) {
+      await expect(readFile(join(localRoot, ...path.split('/')))).rejects.toMatchObject({
+        code: 'ENOENT',
+      })
+    }
+  })
+
+  it('leaves build outputs untouched when no explicit include selects them', async () => {
+    const { context, localRoot, requests } = await setup({
+      baseline: {},
+      local: {},
+      remote: { 'out/summary.json': 'summary', 'build/cache.bin': 'cache' },
+    })
+
+    const view = await runSyncApply(context, 'pull', options)
+
+    expect(view.applied).toBe(false)
+    expect(view.pulledFiles).toEqual([])
+    expect(pullRequests(requests)).toEqual([])
+    await expect(readFile(join(localRoot, 'out', 'summary.json'))).rejects.toMatchObject({
+      code: 'ENOENT',
+    })
+    expect(await readdir(localRoot)).toEqual([])
   })
 
   it('treats a pull into a second, unrelated folder as a first pull and refuses it', async () => {

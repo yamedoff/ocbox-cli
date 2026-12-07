@@ -15,17 +15,10 @@ import {
   toOwnedFragment,
 } from './hooks.js'
 import type { CodexDesiredFragment, CodexHookFragment, CodexHookRepresentation } from './hooks.js'
-import { legacyFragmentsForLayer } from './legacy.js'
 import { serializeCodexAdapterManifest } from './manifest.js'
 import type { CodexAdapterManifest, CodexManifest } from './manifest.js'
 import { fragmentKey, ownedFragmentsInDocument } from './ownership.js'
-import {
-  classifyRepair,
-  removeMatchingGroups,
-  toRepairEntry,
-  uniqueFragments,
-  verifiedLegacyPresent,
-} from './owned-plan.js'
+import { removeMatchingGroups, toRepairEntry, uniqueFragments } from './owned-plan.js'
 import type {
   CodexDriftReport,
   CodexRepairEntry,
@@ -216,33 +209,26 @@ export function planCodexSetup(input: SetupPlanInput, manifest?: CodexManifest |
   )
   const desiredOwned = [toOwnedFragment(desiredSessionFragment(sessionId, input.ocboxBin))]
   const desiredKeys = new Set(desiredOwned.map((fragment) => fragmentKey(fragment)))
-  const legacyForLayer = legacyFragmentsForLayer(input.legacyManifest, input.layer)
-  const legacyKeys = new Set(legacyForLayer.map((fragment) => fragmentKey(fragment)))
   const configIsTarget = representation === 'config-toml'
 
   const configOwned = ownedFragmentsInDocument(config)
   const hooksOwned = ownedFragmentsInDocument(hooks)
-  const configLegacy = verifiedLegacyPresent(readHooksTable(config), legacyForLayer)
-  const hooksLegacy = verifiedLegacyPresent(readHooksTable(hooks), legacyForLayer)
 
   const repairs: CodexRepairEntry[] = []
   const claimRemoval = (fragment: CodexHookFragment, nonTarget: boolean): void => {
     repairs.push(
       toRepairEntry(
         fragment,
-        classifyRepair(fragment, legacyKeys, nonTarget && desiredKeys.has(fragmentKey(fragment))),
+        nonTarget && desiredKeys.has(fragmentKey(fragment))
+          ? 'duplicated-representation'
+          : 'orphaned-owned-fragment',
       ),
     )
   }
 
-  const configRemove = [
-    ...(configIsTarget
-      ? configOwned.filter((fragment) => !desiredKeys.has(fragmentKey(fragment)))
-      : configOwned),
-    ...configLegacy.filter(
-      (fragment) => !(configIsTarget && desiredKeys.has(fragmentKey(fragment))),
-    ),
-  ]
+  const configRemove = configIsTarget
+    ? configOwned.filter((fragment) => !desiredKeys.has(fragmentKey(fragment)))
+    : configOwned
   const configAdd = configIsTarget
     ? desiredOwned.filter(
         (desired) => !configOwned.some((owned) => fragmentKey(owned) === fragmentKey(desired)),
@@ -265,14 +251,9 @@ export function planCodexSetup(input: SetupPlanInput, manifest?: CodexManifest |
   if (workingHooks !== null) {
     const table = hooksIsTarget ? ensureHooksTable(workingHooks) : readHooksTable(workingHooks)
     if (table !== null) {
-      const hooksRemove = [
-        ...(hooksIsTarget
-          ? hooksOwned.filter((fragment) => !desiredKeys.has(fragmentKey(fragment)))
-          : hooksOwned),
-        ...hooksLegacy.filter(
-          (fragment) => !(hooksIsTarget && desiredKeys.has(fragmentKey(fragment))),
-        ),
-      ]
+      const hooksRemove = hooksIsTarget
+        ? hooksOwned.filter((fragment) => !desiredKeys.has(fragmentKey(fragment)))
+        : hooksOwned
       const removed = removeMatchingGroups(table, hooksRemove)
       for (const fragment of removed) claimRemoval(fragment, !hooksIsTarget)
       if (hooksIsTarget) {
@@ -316,10 +297,7 @@ export function planCodexSetup(input: SetupPlanInput, manifest?: CodexManifest |
   const fragments = [...union.values()].sort((left, right) => left.id.localeCompare(right.id))
 
   const duplicateRepairs = repairs.filter((repair) => repair.reason === 'duplicated-representation')
-  const orphanRepairs = repairs.filter(
-    (repair) =>
-      repair.reason === 'orphaned-owned-fragment' || repair.reason === 'legacy-orphaned-fragment',
-  )
+  const orphanRepairs = repairs.filter((repair) => repair.reason === 'orphaned-owned-fragment')
   if (duplicateRepairs.length > 0) {
     warnings.push(
       'A duplicate owned hook existed in both representations; the non-target copy was pruned while unrelated hooks were preserved.',

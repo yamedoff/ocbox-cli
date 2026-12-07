@@ -12,9 +12,7 @@ import type { DoctorResult } from '../../agents/claude-code/planner-contract.js'
 import {
   codexDoctor,
   layerTargetFiles,
-  manifestFile,
   manifestPathForLayer,
-  parseLegacyCodexManifest,
   readInstalledCodexVersion,
   readManifestSafe,
   readTextOrNull,
@@ -58,17 +56,9 @@ async function runCodexDoctor(
   const tomlText = await readTextOrNull(targets.configFile)
   const hooksText = await readTextOrNull(targets.hooksFile)
   const projectDirectory = paths.projectDirectory ?? process.cwd()
-  const { manifest, warning } = await readManifestSafe(manifestPathForLayer(stateDirectory, layer))
-  let manifestWarning = warning
-  let legacyManifest: ReturnType<typeof parseLegacyCodexManifest> = null
-  const legacyText = await readTextOrNull(manifestFile(stateDirectory))
-  if (legacyText !== null) {
-    legacyManifest = parseLegacyCodexManifest(legacyText)
-    if (legacyManifest !== null && manifest === null && manifestWarning === null) {
-      manifestWarning =
-        'A legacy single-layer manifest exists; run setup or remove to repair its owned fragments by strict ownership.'
-    }
-  }
+  const { manifest, warning: manifestWarning } = await readManifestSafe(
+    manifestPathForLayer(stateDirectory, layer),
+  )
   // Same account-scoped directory as setup and the lifecycle commands: the
   // claim moves `lifecycle/` there, so the shared root may no longer hold the
   // selected Session's record.
@@ -96,7 +86,6 @@ async function runCodexDoctor(
     tomlText,
     hooksText,
     manifest,
-    legacyManifest,
     trustLevel,
     sessionId: selection.sessionId,
     sessionRecorded: selection.recorded,

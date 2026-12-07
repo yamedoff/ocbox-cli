@@ -25,7 +25,6 @@ const narrationPattern =
   /\b(?:cli#\d+|mega\s+fix|finding\s*#\d+|wave\s+[a-z0-9][a-z0-9-]*|integrated-review|final-review)\b/i
 
 function scopedSource(file) {
-  if (file === 'src/agents/codex/legacy.ts') return false
   return (
     file.startsWith('src/agents/') ||
     file === 'src/security/redaction.ts' ||

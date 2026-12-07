@@ -127,13 +127,7 @@ export function codexDoctor(input: DoctorInput): {
   const recordedKeys = new Set(
     (input.manifest?.fragments ?? []).map((fragment) => fragmentKey(fragment)),
   )
-  const legacyKeys = new Set(
-    (input.legacyManifest?.fragments ?? []).map((fragment) => fragmentKey(fragment)),
-  )
-  const orphans = discoveredOwned.filter(
-    (fragment) =>
-      !recordedKeys.has(fragmentKey(fragment)) && !legacyKeys.has(fragmentKey(fragment)),
-  )
+  const orphans = discoveredOwned.filter((fragment) => !recordedKeys.has(fragmentKey(fragment)))
   if (orphans.length > 0) {
     checks.push({
       id: 'orphaned-hooks',

@@ -51,15 +51,18 @@ const OS_OR_BROWSER =
 const PROVIDER_STORE =
   /(?:^|\/)(?:\.aws|\.azure|\.config\/gcloud|\.docker|\.gsutil|\.kube|\.netlify|\.oci|\.vercel)(?:\/|$)/i
 
-/** Returns an unoverrideable exclusion before user-authored rules run. */
-export function builtInExclusion(path: ManifestPath): ExclusionReason | null {
+/**
+ * Returns the built-in exclusion, allowing only a matching CLI include to
+ * override build-output caching. Security exclusions are classified first so
+ * an include cannot expose a secret nested below a build-output directory.
+ */
+export function builtInExclusion(
+  path: ManifestPath,
+  ruleGroups: readonly (readonly IgnoreRule[])[] = [],
+): ExclusionReason | null {
   const segments = path.split('/')
   const lowerSegments = segments.map((segment) => segment.toLowerCase())
   if (lowerSegments.includes('.git')) return 'git-metadata'
-  if (lowerSegments.some((segment) => DEPENDENCY_OR_CACHE_SEGMENTS.has(segment))) {
-    return 'dependency-cache'
-  }
-  if (lowerSegments.some((segment) => BUILD_SEGMENTS.has(segment))) return 'build-cache'
   const name = segments.at(-1) ?? ''
   const lowerName = name.toLowerCase()
   // AC4 `.env*` in glob semantics also covers `.envrc` (direnv) and similar names — but an
@@ -73,6 +76,18 @@ export function builtInExclusion(path: ManifestPath): ExclusionReason | null {
   if (PROVIDER_STORE.test(path)) return 'provider-credential-store'
   if (OS_OR_BROWSER.test(path) || lowerName === '.ds_store' || lowerName === 'thumbs.db') {
     return 'os-or-browser-store'
+  }
+  if (lowerSegments.some((segment) => DEPENDENCY_OR_CACHE_SEGMENTS.has(segment))) {
+    return 'dependency-cache'
+  }
+  if (lowerSegments.some((segment) => BUILD_SEGMENTS.has(segment))) {
+    let included = false
+    for (const rules of ruleGroups) {
+      for (const rule of rules) {
+        if (rule.source === 'cli' && matchesGlob(path, rule.pattern)) included = rule.include
+      }
+    }
+    return included ? null : 'build-cache'
   }
   return null
 }
@@ -138,13 +153,13 @@ export function parseIgnoreRules(
 
 /**
  * Applies gitignore, then .opencloudboxignore, then CLI rules. Built-ins are
- * evaluated first and cannot be re-included by a negated rule.
+ * evaluated first; only a CLI include can re-include selected build outputs.
  */
 export function exclusionForPath(
   path: ManifestPath,
   ruleGroups: readonly (readonly IgnoreRule[])[],
 ): ExclusionReason | null {
-  const builtIn = builtInExclusion(path)
+  const builtIn = builtInExclusion(path, ruleGroups)
   if (builtIn !== null) return builtIn
   let excluded = false
   for (const rules of ruleGroups) {
