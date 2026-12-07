@@ -13,12 +13,9 @@ import {
   applyCodexChangePlan,
   assertAdapterOwnedPathWithinRoot,
   type CodexLayer,
-  type LegacyCodexManifest,
   layerTargetFiles,
-  manifestFile,
   manifestPathForLayer,
   nodeCodexFileSystem,
-  parseLegacyCodexManifest,
   planCodexSetup,
   readInstalledCodexVersion,
   readManifestSafe,
@@ -91,17 +88,7 @@ async function runCodexSetup(
     flags['session'] as string | undefined,
   )
   const layeredManifestPath = manifestPathForLayer(stateDirectory, layer)
-  const { manifest, warning: layeredWarning } = await readManifestSafe(layeredManifestPath)
-  let warning = layeredWarning
-  let legacyManifest: LegacyCodexManifest | null = null
-  const legacyText = await readTextOrNull(manifestFile(stateDirectory))
-  if (legacyText !== null) {
-    legacyManifest = parseLegacyCodexManifest(legacyText)
-    if (legacyManifest !== null && manifest === null && warning === null) {
-      warning =
-        'A legacy single-layer manifest exists; its recovered fragments are repaired by strict ownership and a per-layer manifest is recorded.'
-    }
-  }
+  const { manifest, warning } = await readManifestSafe(layeredManifestPath)
   const plan = planCodexSetup(
     {
       versionText,
@@ -113,7 +100,6 @@ async function runCodexSetup(
       paths,
       baseTomlText,
       baseHooksText,
-      legacyManifest,
       ...(flags['ocbox-bin'] === undefined ? {} : { ocboxBin: flags['ocbox-bin'] as string }),
     },
     manifest,

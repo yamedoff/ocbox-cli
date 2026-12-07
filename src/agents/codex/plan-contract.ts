@@ -1,7 +1,6 @@
 import type { CodexJsonValue } from './document.js'
 import { deepEqual, sha256 } from './document.js'
-import type { CodexHookEvent, CodexHookFragment, CodexHookRepresentation } from './hooks.js'
-import type { LegacyCodexManifest } from './legacy.js'
+import type { CodexHookEvent, CodexHookRepresentation } from './hooks.js'
 import type { CodexManifest } from './manifest.js'
 import type { CodexLayer, CodexPaths } from './paths.js'
 
@@ -27,7 +26,6 @@ export interface SetupPlanInput {
   readonly timestamp?: string | undefined
   readonly preferredRepresentation?: CodexHookRepresentation | undefined
   readonly manifest?: CodexManifest | null | undefined
-  readonly legacyManifest?: LegacyCodexManifest | null | undefined
 }
 
 export interface PlannedFileChange {
@@ -89,7 +87,6 @@ export type CodexRepairReason =
   | 'user-modified-owned-fragment'
   | 'duplicated-representation'
   | 'orphaned-owned-fragment'
-  | 'legacy-orphaned-fragment'
 
 export interface CodexRepairEntry {
   readonly reason: CodexRepairReason
@@ -104,7 +101,6 @@ export interface CodexRepairEntry {
 
 export interface RemovePlanInput {
   readonly manifest: CodexManifest | null
-  readonly legacyManifest?: LegacyCodexManifest | null | undefined
   readonly layer?: CodexLayer | undefined
   readonly configFile?: string | null | undefined
   readonly hooksFile?: string | null | undefined
@@ -146,7 +142,6 @@ export interface DoctorInput {
   readonly tomlText: string | null
   readonly hooksText: string | null
   readonly manifest: CodexManifest | null
-  readonly legacyManifest?: LegacyCodexManifest | null | undefined
   readonly trustLevel: string | null
   readonly sessionId: string | null | undefined
   readonly sessionRecorded: boolean

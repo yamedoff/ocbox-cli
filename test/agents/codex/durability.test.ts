@@ -20,7 +20,6 @@ import { buildHookCommand } from '../../../src/agents/codex/hook-helper.js'
 import { CODEX_HOOK_MATCHER_TOOL } from '../../../src/agents/codex/hook-contract.js'
 import { CODEX_HOOK_TIMEOUT_SECONDS } from '../../../src/agents/codex/timeouts.js'
 import { type CodexHookFragment, toOwnedFragment } from '../../../src/agents/codex/hooks.js'
-import { parseLegacyCodexManifest } from '../../../src/agents/codex/legacy.js'
 import {
   isAdapterOwnedCommand,
   ownedFragmentsInDocument,
@@ -401,92 +400,7 @@ describe('strict ownership protects user lookalikes (D2)', () => {
   })
 })
 
-describe('mixed user content and legacy manifests (F7)', () => {
-  it('repairs legacy orphans recorded in a pre-kernel manifest without touching user entries', () => {
-    const legacyFragment = owned('sess-legacy')
-    const currentHooks = hooksJson({
-      PreToolUse: [legacyFragment.group],
-      SessionStart: [userGroup],
-    })
-    const legacy = parseLegacyCodexManifest(
-      JSON.stringify({ adapter: 'codex', ownedHooksText: currentHooks }),
-    )
-    expect(legacy?.fragments).toHaveLength(1)
-    const plan = planCodexSetup(
-      setupInput({ sessionId: 'sess-new', baseHooksText: currentHooks, legacyManifest: legacy }),
-    )
-    expect(plan.ok).toBe(true)
-    const after = nextHookChange(plan) ?? ''
-    expect(after).not.toContain('sess-legacy')
-    expect(after).toContain('sess-new')
-    expect(after).toContain('existing-user-hook')
-    expect(plan.repairs.map((repair) => repair.reason)).toContain('legacy-orphaned-fragment')
-  })
-
-  it('strips legacy recorded fragments during remove while preserving unrelated user hooks', () => {
-    const legacyFragment = owned('sess-legacy')
-    const legacy = parseLegacyCodexManifest(
-      JSON.stringify({ adapter: 'codex', layer: 'user', fragments: [legacyFragment] }),
-    )
-    const currentHooks = hooksJson({
-      PreToolUse: [legacyFragment.group],
-      SessionStart: [userGroup],
-    })
-    const remove = planCodexRemove({
-      manifest: null,
-      legacyManifest: legacy,
-      layer: 'user',
-      configFile: '/home/ada/.codex/config.toml',
-      hooksFile: '/home/ada/.codex/hooks.json',
-      currentTomlText: 'model = "gpt-5.6-luna"\n# untouched\n',
-      currentHooksText: currentHooks,
-      originalTomlText: null,
-      originalHooksText: null,
-    })
-    expect(remove.status).toBe('removed')
-    expect(remove.repairs.map((repair) => repair.reason)).toContain('legacy-orphaned-fragment')
-    const hooksAction = remove.actions.find((entry) => entry.file.endsWith('hooks.json'))
-    expect(hooksAction?.after).toBeTruthy()
-    expect(hooksAction?.after).not.toContain('sess-legacy')
-    expect(hooksAction?.after).toContain('existing-user-hook')
-  })
-
-  it('never removes unrelated user entries a legacy manifest does not match', () => {
-    const legacyFragment = owned('sess-legacy')
-    const legacy = parseLegacyCodexManifest(
-      JSON.stringify({ adapter: 'codex', ownedHooksText: JSON.stringify({ hooks: {} }) }),
-    )
-    const currentHooks = hooksJson({ SessionStart: [userGroup] })
-    const plan = planCodexSetup(
-      setupInput({
-        sessionId: 'sess-new',
-        baseHooksText: currentHooks,
-        legacyManifest: legacy,
-      }),
-    )
-    expect(plan.ok).toBe(true)
-    const after = nextHookChange(plan) ?? ''
-    expect(after).toContain('existing-user-hook')
-    if (legacy === null) throw new Error('legacy fixture should parse')
-    expect(legacy.fragments).toHaveLength(0)
-    expect(legacyFragment.id).toMatch(/^ocbox-codex-[0-9a-f]{32}$/)
-  })
-
-  it('keeps the desired hook when a legacy manifest names the same fragment', () => {
-    const desired = owned('sess-new')
-    const currentHooks = hooksJson({ PreToolUse: [desired.group] })
-    const legacy = parseLegacyCodexManifest(
-      JSON.stringify({ adapter: 'codex', ownedHooksText: currentHooks }),
-    )
-    const plan = planCodexSetup(
-      setupInput({ sessionId: 'sess-new', baseHooksText: currentHooks, legacyManifest: legacy }),
-    )
-    expect(plan.ok).toBe(true)
-    const effective = nextHookChange(plan) ?? currentHooks
-    const groups = JSON.parse(effective).hooks?.PreToolUse ?? []
-    expect(groups).toHaveLength(1)
-  })
-
+describe('canonical manifest diagnostics', () => {
   it('flags unrecorded owned fragments in doctor output', () => {
     const report = codexDoctor({
       versionText: VERSION_TEXT,

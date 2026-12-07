@@ -59,11 +59,21 @@ describe('sync exclusions', () => {
     }
   })
 
-  it('never lets an include rule weaken built-in secret exclusions', () => {
-    const include = parseIgnoreRules('!.env*\n!.aws/**\n!.GIT/**', 'cli')
+  it('allows CLI includes to select build outputs without weakening other built-ins', () => {
+    const include = parseIgnoreRules(
+      '!out/summary.json\n!out/nested/regional.csv\n!.env*\n!out/.env\n!out/id_rsa\n!node_modules/**\n!.aws/**\n!.GIT/**',
+      'cli',
+    )
+    expect(exclusionForPath(path('out/summary.json'), [include])).toBeNull()
+    expect(exclusionForPath(path('out/nested/regional.csv'), [include])).toBeNull()
+    expect(exclusionForPath(path('out/nested/other.csv'), [include])).toBe('build-cache')
+    expect(exclusionForPath(path('dist/app.js'), [include])).toBe('build-cache')
+    expect(exclusionForPath(path('node_modules/tool/index.js'), [include])).toBe('dependency-cache')
     expect(exclusionForPath(path('.env.local'), [include])).toBe('secret-environment')
     expect(exclusionForPath(path('.aws/credentials'), [include])).toBe('provider-credential-store')
     expect(exclusionForPath(path('.GIT/config'), [include])).toBe('git-metadata')
+    expect(exclusionForPath(path('out/.env'), [include])).toBe('secret-environment')
+    expect(exclusionForPath(path('out/id_rsa'), [include])).toBe('key-material')
   })
 
   it.each([

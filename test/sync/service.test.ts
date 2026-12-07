@@ -555,6 +555,55 @@ describe('sync service', () => {
     expect(error.code).toBe('SYNC_INTEGRITY')
   })
 
+  it('pulls explicitly included build outputs without exposing protected or unselected files', async () => {
+    const { context: sync, local, remote } = await pair()
+    await mkdir(join(remote, 'out', 'nested'), { recursive: true })
+    await mkdir(join(remote, 'dist'))
+    await mkdir(join(remote, 'node_modules', 'tool'), { recursive: true })
+    await writeFile(join(remote, 'out', 'summary.json'), 'summary')
+    await writeFile(join(remote, 'out', 'nested', 'regional.csv'), 'regional')
+    await writeFile(join(remote, 'out', 'nested', 'ignored.csv'), 'ignored')
+    await writeFile(join(remote, 'out', '.env'), 'OUTPUT_STATE=1')
+    await writeFile(join(remote, 'dist', 'bundle.js'), 'bundle')
+    await writeFile(join(remote, 'node_modules', 'tool', 'index.js'), 'dependency')
+    await writeFile(join(remote, '.env'), 'LOCAL_STATE=1')
+
+    const result = await runSyncApply(
+      sync,
+      'pull',
+      applyOptions({
+        cliRules: cliRules(
+          [],
+          [
+            '/out/summary.json',
+            '/out/nested/regional.csv',
+            '/out/.env',
+            '/.env',
+            '/node_modules/tool/index.js',
+          ],
+        ),
+      }),
+    )
+
+    expect(result.applied).toBe(true)
+    expect(
+      result.operations.filter((operation) => operation.kind === 'put-file').map((op) => op.path),
+    ).toEqual(['out/nested/regional.csv', 'out/summary.json'])
+    expect(await readFile(join(local, 'out', 'summary.json'), 'utf8')).toBe('summary')
+    expect(await readFile(join(local, 'out', 'nested', 'regional.csv'), 'utf8')).toBe('regional')
+    for (const path of [
+      'out/nested/ignored.csv',
+      'out/.env',
+      '.env',
+      'dist/bundle.js',
+      'node_modules/tool/index.js',
+    ]) {
+      await expect(readFile(join(local, ...path.split('/')))).rejects.toMatchObject({
+        code: 'ENOENT',
+      })
+    }
+  })
+
   it('applies CLI include rules without weakening built-ins', async () => {
     const { context: sync, local, remote } = await pair()
     await writeFile(join(local, 'debug.log'), 'log')

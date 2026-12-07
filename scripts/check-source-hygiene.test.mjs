@@ -88,9 +88,8 @@ for (const [rule, file, source] of mutations) {
   })
 }
 
-test('does not scan excluded adapters or match narration in string literals', () => {
+test('does not scan non-adapter sources or match narration in string literals', () => {
   const root = fixture({
-    'src/agents/codex/legacy.ts': 'const value = input as unknown as string',
     'src/providers/ocbox/example.ts': 'const value = input as Record<string, unknown>',
     'src/agents/example.ts': `const title = ${JSON.stringify(`${mega} 1C-2, ${finding}`)}`,
   })

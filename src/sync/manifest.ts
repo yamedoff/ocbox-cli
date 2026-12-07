@@ -476,7 +476,13 @@ export async function scanSourceManifest(
         entries.push(
           ManifestEntrySchema.parse({ ...common, type: 'directory', size: 0, sha256: null }),
         )
-        if (exclusionReason === null) await visit(fullPath, rawChildSegments)
+        if (
+          exclusionReason === null ||
+          (exclusionReason === 'build-cache' &&
+            options.ignoreRuleGroups?.buildOutputIncludes === true)
+        ) {
+          await visit(fullPath, rawChildSegments)
+        }
         continue
       }
       if (!metadata.isFile()) {

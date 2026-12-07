@@ -220,6 +220,8 @@ describe('top-level agent exports stay unambiguous', () => {
     expect(agents.claudeCode.ADAPTER_ID).toBe('claude-code')
     expect(agents.codexAdapter.ADAPTER_ID).toBe('codex')
     expect(agents.claudeCode.ADAPTER_ID).not.toBe(agents.ADAPTER_ID)
+    expect(Object.keys(agents)).not.toContain('parseLegacyCodexManifest')
+    expect(Object.keys(agents.codexAdapter)).not.toContain('parseLegacyCodexManifest')
   })
 })
 

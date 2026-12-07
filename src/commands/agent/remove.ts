@@ -13,10 +13,8 @@ import {
   applyCodexRemovePlan,
   assertAdapterOwnedPathWithinRoot,
   layerTargetFiles,
-  manifestFile,
   manifestPathForLayer,
   nodeCodexFileSystem,
-  parseLegacyCodexManifest,
   planCodexRemove,
   readManifestSafe,
   readTextOrNull,
@@ -24,7 +22,6 @@ import {
   type CodexLayer,
   type CodexManifest,
   type CodexRepairEntry,
-  type LegacyCodexManifest,
   type RemoveFileAction,
 } from '../../agents/codex/index.js'
 import { OcboxCommand, runtimeFlags } from '../../cli/base-command.js'
@@ -69,9 +66,6 @@ async function removeCodexLayer(options: RemoveLayerOptions): Promise<{
   const targets = layerTargetFiles(paths, layer)
   const manifestPath = manifestPathForLayer(stateDirectory, layer)
   const { manifest, warning } = await readManifestSafe(manifestPath)
-  const legacyText = await readTextOrNull(manifestFile(stateDirectory))
-  const legacyManifest: LegacyCodexManifest | null =
-    legacyText === null ? null : parseLegacyCodexManifest(legacyText)
   const configFile = manifest?.configPath ?? targets.configFile
   const hooksFile = manifest?.hooksPath ?? targets.hooksFile
   const currentTomlText = await readTextOrNull(configFile)
@@ -82,7 +76,6 @@ async function removeCodexLayer(options: RemoveLayerOptions): Promise<{
     manifest?.backupHooksPath == null ? null : await readTextOrNull(manifest.backupHooksPath)
   const plan = planCodexRemove({
     manifest,
-    legacyManifest,
     layer,
     configFile,
     hooksFile,

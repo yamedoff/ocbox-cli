@@ -1,19 +1,8 @@
-import { deepEqual } from './document.js'
 import { fragmentKey } from './ownership.js'
-import { eventGroups, removeGroup } from './hooks.js'
+import { removeGroup } from './hooks.js'
 import type { CodexHookFragment } from './hooks.js'
 import type { CodexRepairEntry, CodexRepairReason } from './plan-contract.js'
 import type { MutableDocument } from './document.js'
-
-export function verifiedLegacyPresent(
-  table: MutableDocument | null,
-  legacy: readonly CodexHookFragment[],
-): CodexHookFragment[] {
-  if (table === null || legacy.length === 0) return []
-  return legacy.filter((fragment) =>
-    eventGroups(table, fragment.event).some((group) => deepEqual(group, fragment.group)),
-  )
-}
 
 export function removeMatchingGroups(
   table: MutableDocument,
@@ -24,16 +13,6 @@ export function removeMatchingGroups(
     if (removeGroup(table, fragment)) removed.push(fragment)
   }
   return removed
-}
-
-export function classifyRepair(
-  fragment: CodexHookFragment,
-  legacyKeys: ReadonlySet<string>,
-  duplicated: boolean,
-): CodexRepairReason {
-  if (legacyKeys.has(fragmentKey(fragment))) return 'legacy-orphaned-fragment'
-  if (duplicated) return 'duplicated-representation'
-  return 'orphaned-owned-fragment'
 }
 
 export function toRepairEntry(

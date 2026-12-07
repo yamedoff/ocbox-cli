@@ -77,9 +77,6 @@ content hashes, created-file flags, and backup paths. Recovery rules:
 - A corrupted per-layer manifest warns (`Adapter manifest is corrupted;
   treating setup as not applied`) and is treated as absent; it is never
   trusted for restoration.
-- A legacy single-layer manifest (`<state>/agents/codex/manifest.json`) is
-  still honored: setup and remove recover its fragments by strict ownership
-  and record a per-layer manifest, warning that the legacy file exists.
 - Without any manifest, `remove` falls back to ownership matching instead of
   byte restoration: only strictly owned fragments are pruned, so co-located
   user hooks survive, but original formatting cannot be recovered.
@@ -138,8 +135,8 @@ pinned-version gate reports as an unsupported install.
 ## Byte-preserving behavior
 
 `config.toml` is edited by byte-splicing the owned hook groups: comments,
-ordering, and unrelated tables survive untouched, and only strictly owned or
-verified-legacy fragments are ever removed. `hooks.json` is normalized to
+ordering, and unrelated tables survive untouched, and only strictly owned
+fragments are ever removed. `hooks.json` is normalized to
 two-space JSON on write, so it is semantically (not byte-) preserving:
 unrelated hooks and keys are kept, but formatting is not. Every applied change
 records a backup path (`.ocbox-backup`), and applying is crash-safe: before

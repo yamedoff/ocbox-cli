@@ -33,7 +33,12 @@ describe('package identity', () => {
       'pnpm run build && pnpm run typecheck && pnpm run test:unit',
     )
     expect(metadata.publishConfig).toEqual({ access: 'public', provenance: true })
-    expect(metadata.files).toEqual(['dist/**/*.js', 'dist/**/*.d.ts', 'oclif.manifest.json'])
+    expect(metadata.files).toEqual([
+      'dist/**/*.js',
+      'dist/**/*.d.ts',
+      'docs/sync.md',
+      'oclif.manifest.json',
+    ])
   })
 
   it('maps both approved binary names to one entrypoint', async () => {
@@ -42,5 +47,15 @@ describe('package identity', () => {
     expect(metadata.bin.ocbox).toBe('./dist/index.js')
     expect(metadata.bin.opencloudbox).toBe(metadata.bin.ocbox)
     expect(metadata.bin['ocbox-execution-helper']).toBe('./dist/execution-helper.js')
+  })
+
+  it('ships the public sync document targeted by the README relative link', async () => {
+    const metadata = await readPackageMetadata()
+    const readme = await readFile(new URL('../README.md', import.meta.url), 'utf8')
+    const syncDocument = await readFile(new URL('../docs/sync.md', import.meta.url), 'utf8')
+
+    expect(readme).toContain('[docs/sync.md](docs/sync.md)')
+    expect(metadata.files.filter((path) => path.startsWith('docs/'))).toEqual(['docs/sync.md'])
+    expect(syncDocument).toContain('# Sync engine')
   })
 })

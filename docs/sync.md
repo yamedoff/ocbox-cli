@@ -38,10 +38,15 @@ dot/space, case-colliding, and Unicode-normalization-colliding paths fail
 closed. Symlinks are rejected and reported, never dereferenced.
 
 Built-in exclusions (`.git`, dependency/build caches, `.env*`, key material,
-cloud/credential stores, browser/OS stores) are evaluated before user rules and
-cannot be weakened by `--include`. Excluded names are reported by `diff` but are
-never transferred. Caps are 2 GiB total, 100k files, 100k directories, and
-1 GiB per file, the same figures the hosted CAS v2 service enforces.
+cloud/credential stores, browser/OS stores) are evaluated before user rules. A
+CLI `--include` can explicitly re-include matching entries below build-output
+directories (`build`, `coverage`, `dist`, `out`, and `target`), without selecting
+other files there. It cannot weaken dependency-cache, secret, credential, VCS,
+or other built-in exclusions; this protection also covers files nested below an
+included output directory, such as `out/.env`. Excluded names are reported by
+`diff` but are never transferred. Caps are 2 GiB total, 100k files, 100k
+directories, and 1 GiB per file, the same figures the hosted CAS v2 service
+enforces.
 
 Gitignore matching follows git: every `.gitignore` applies to its own folder and
 below, with patterns relative to that folder; `.git/info/exclude` is read when
@@ -49,8 +54,9 @@ present; anchored (`/dist`) and escaped (`\#`, `\!`, trailing `\ `) patterns use
 the gitignore spec. A `.gitignore` in a folder the scan does not enter is never
 read. `.opencloudboxignore` and `--exclude`/`--include` keep their existing
 syntax and also accept a leading `/` as anchored at the project root. The
-precedence is built-in exclusions (never re-includable), `.git/info/exclude`,
-each `.gitignore` from the root down, `.opencloudboxignore`, then CLI rules.
+precedence is built-in exclusions (with only the CLI build-output exception
+above), `.git/info/exclude`, each `.gitignore` from the root down,
+`.opencloudboxignore`, then CLI rules.
 
 Excluded material already present on the target side is not planner-visible, so
 it is also excluded from deletion gates. The transfer therefore carries it into
@@ -170,7 +176,8 @@ select the protocol. Every hosted Session uses this transport; the retired
 archive/manifest/chunk upload route is not available.
 
 The same scanner, `.gitignore`, `.opencloudboxignore`, `--exclude`/`--include`
-precedence and built-in exclusions apply. `.git`, `node_modules`, caches,
+precedence and built-in exclusions apply. Explicit CLI includes can select
+build-output files as described above; `.git`, `node_modules`, other caches,
 secret files, the local state subtree and sync bookkeeping never transfer.
 Links and unsafe/colliding paths are refused. Limits are 100,000 entries,
 1 GiB per file and 2 GiB total content. Files retain executable/nonexecutable
