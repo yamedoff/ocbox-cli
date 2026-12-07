@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events'
 import { describe, expect, it, vi } from 'vitest'
+import { mapApiFailureToOcboxError } from '../../src/api/client/errors.js'
 import type {
   ExecHandle,
   Operation,
@@ -339,6 +340,45 @@ describe('execution command runner', () => {
         kind: 'result',
         outcome,
         error: { code, message: 'The request was refused' },
+      })
+    },
+  )
+
+  it.each([
+    [
+      'a recognized hosted auth refusal',
+      { status: 403, serverCode: 'FORBIDDEN' },
+      'AUTH_FORBIDDEN',
+      'auth_error',
+      1,
+    ],
+    ['a status-only intermediary 403', { status: 403 }, 'INTERNAL', 'infrastructure_error', 125],
+    [
+      'a recognized hosted user denial',
+      { status: 409, serverCode: 'USAGE_LIMIT' },
+      'USAGE_LIMIT',
+      'user_error',
+      1,
+    ],
+  ] as const)(
+    'classifies %s from the API error mapper',
+    async (_name, failure, code, outcome, expectedExit) => {
+      const output = io()
+      const exitCode = await runExecutionCommand(
+        ['--json', '--', 'tool'],
+        () => {
+          throw mapApiFailureToOcboxError({
+            requestId: ids.request,
+            ...failure,
+          })
+        },
+        output,
+      )
+
+      expect(exitCode).toBe(expectedExit)
+      expect(JSON.parse(output.stdout.text())).toMatchObject({
+        outcome,
+        error: { code },
       })
     },
   )

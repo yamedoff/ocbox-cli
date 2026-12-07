@@ -48,9 +48,31 @@ describe('hosted error mapping', () => {
       mapApiFailureToOcboxError({ requestId: REQUEST_ID, serverCode: 'INVALID_GRANT', status: 400 })
         .code,
     ).toBe('AUTH_REQUIRED')
-    expect(mapApiFailureToOcboxError({ requestId: REQUEST_ID, status: 403 }).code).toBe(
-      'AUTH_FORBIDDEN',
-    )
+    expect(
+      mapApiFailureToOcboxError({ requestId: REQUEST_ID, serverCode: 'FORBIDDEN', status: 403 })
+        .code,
+    ).toBe('AUTH_FORBIDDEN')
+  })
+
+  it.each([
+    ['HTML', '<html><body>CDN forbidden</body></html>'],
+    ['empty', null],
+    ['proxy text', 'Forbidden by proxy'],
+  ] as const)('keeps an unrecognized %s 403 as INTERNAL', async (_name, body) => {
+    const { api } = await seededApi(async () => new Response(body, { status: 403 }))
+    const result = await api.listSizes()
+    // Non-JSON and empty responses have no hosted envelope to authenticate the
+    // refusal as an API decision.
+    expect(result.body).toBeNull()
+
+    let mapped: OcboxError | undefined
+    try {
+      api.assertSuccess('listSizes', result, [200])
+    } catch (error) {
+      mapped = error as OcboxError
+    }
+    expect(mapped).toBeInstanceOf(OcboxError)
+    expect(mapped?.code).toBe('INTERNAL')
   })
 
   it('maps rate, quota, payment, and provider failures distinctly', () => {

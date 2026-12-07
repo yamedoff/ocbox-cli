@@ -957,9 +957,23 @@ export async function runSyncApply(
             cliRules: options.cliRules,
             ...(options.pause === undefined ? {} : { pause: options.pause }),
           })
+          if (plan.conflicts.length > 0) return new Set<string>()
+          const remotePresent = new Set(
+            [...plan.additions, ...plan.modifications]
+              .filter((change) => change.side === 'remote')
+              .map((change) => change.path),
+          )
+          for (const rename of plan.renames) {
+            if (rename.side === 'remote') remotePresent.add(rename.toPath)
+          }
           return new Set(
             plan.additions
-              .filter((change) => change.side === 'local' && change.kind === 'addition')
+              .filter(
+                (change) =>
+                  change.side === 'local' &&
+                  change.kind === 'addition' &&
+                  !remotePresent.has(change.path),
+              )
               .map((change) => change.path),
           )
         })
