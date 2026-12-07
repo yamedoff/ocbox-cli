@@ -362,6 +362,7 @@
     "Operation",
     "OperationPage",
     "PayloadTooLarge",
+    "ProductUnsupportedMediaType",
     "Project",
     "ProjectPage",
     "RateLimited",
