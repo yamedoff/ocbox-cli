@@ -1,8 +1,8 @@
 /**
  * Generated from openapi/openapi.yaml. DO NOT EDIT BY HAND.
  *
- * Pinned source commit: e82267cc4a54eed48ffb09ebd6624c2577fe6142
- * Pinned source SHA-256: 386830ff75cdb4b1e9397cfa0a649d714c3550054f3b66c263667e7708cf2a16
+ * Pinned source commit: 86b440dcb99fc7913397ee2b30e34e3330906ef2
+ * Pinned source SHA-256: 418f6c3214cc7565ae7ca721e170855f7f4ba1ed698e2161d28255d8cb8fce17
  * Regenerate with: pnpm run api:generate
  *
  * This file depends only on the standard Web Fetch surface provided by the
@@ -573,6 +573,17 @@ export interface ApiMeta {
   readonly minCliVersion: string
 }
 
+export interface OAuthClientRegistrationRateLimitedError {
+  readonly error: "temporarily_unavailable"
+  readonly error_description: string
+  readonly code: "RATE_LIMITED"
+  readonly reasonCode: "auth_oauth_rate_limited"
+  readonly message: string
+  readonly nextStep: string
+  readonly retryable: boolean
+  readonly requestId: string
+}
+
 export interface AuthRefusal {
   readonly code: "AUTH_REFUSED" | "RATE_LIMITED"
   readonly reasonCode: string
@@ -811,7 +822,7 @@ export interface OpenCloudBoxClient {
   authorizeOAuthForm(args: { readonly body: AuthorizeRequest; readonly signal?: AbortSignal }): Promise<ApiResult<AuthorizeHop | ErrorEnvelope | AuthRefusal>>
   exchangeOAuthToken(args: { readonly body: OAuthTokenRequest; readonly signal?: AbortSignal }): Promise<ApiResult<OAuthTokenResponse | ErrorEnvelope | OAuthTokenError | AuthRefusal>>
   revokeOAuthToken(args: { readonly body: OAuthRevokeRequest; readonly signal?: AbortSignal }): Promise<ApiResult<null | ErrorEnvelope | OAuthTokenError | AuthRefusal>>
-  registerOAuthClient(args: { readonly body: OAuthClientRegistrationRequest; readonly signal?: AbortSignal }): Promise<ApiResult<OAuthClientRegistration | ErrorEnvelope | OAuthTokenError | AuthRefusal | OAuthClientRegistrationFailure>>
+  registerOAuthClient(args: { readonly body: OAuthClientRegistrationRequest; readonly signal?: AbortSignal }): Promise<ApiResult<OAuthClientRegistration | ErrorEnvelope | OAuthTokenError | AuthRefusal | OAuthClientRegistrationRateLimitedError | OAuthClientRegistrationFailure>>
   signOut(args?: { readonly signal?: AbortSignal }): Promise<ApiResult<SignOutResult | ErrorEnvelope | AuthRefusal>>
 }
 
@@ -2138,7 +2149,7 @@ export function createClient(baseUrl: string, options: ClientOptions = {}): Open
         status: response.status,
       }
     },
-    async registerOAuthClient(args: { readonly body: OAuthClientRegistrationRequest; readonly signal?: AbortSignal }): Promise<ApiResult<OAuthClientRegistration | ErrorEnvelope | OAuthTokenError | AuthRefusal | OAuthClientRegistrationFailure>> {
+    async registerOAuthClient(args: { readonly body: OAuthClientRegistrationRequest; readonly signal?: AbortSignal }): Promise<ApiResult<OAuthClientRegistration | ErrorEnvelope | OAuthTokenError | AuthRefusal | OAuthClientRegistrationRateLimitedError | OAuthClientRegistrationFailure>> {
       const url = new URL(`${normalizedBase}/v1/auth/oauth2/register`)
       const headers: Record<string, string> = { ...defaultHeaders }
       if (args?.body !== undefined) headers['content-type'] = 'application/json'
@@ -2151,7 +2162,7 @@ export function createClient(baseUrl: string, options: ClientOptions = {}): Open
       const text = await response.text()
       const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
       return {
-        body: parsed as OAuthClientRegistration | ErrorEnvelope | OAuthTokenError | AuthRefusal | OAuthClientRegistrationFailure,
+        body: parsed as OAuthClientRegistration | ErrorEnvelope | OAuthTokenError | AuthRefusal | OAuthClientRegistrationRateLimitedError | OAuthClientRegistrationFailure,
         requestId: response.headers.get('x-request-id'),
         replay: response.headers.get('idempotency-replayed') === 'true',
         retryAfter: response.headers.get('retry-after'),

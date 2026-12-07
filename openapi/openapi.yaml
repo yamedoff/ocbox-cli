@@ -1798,7 +1798,7 @@ paths:
       tags:
         - CLIAuth
       summary: Register an OAuth client (RFC 7591 dynamic client registration).
-      description: "Open registration for third-party MCP apps, which cannot be pre-registered. The body is RFC 7591 §2 client metadata as JSON; `redirect_uris` is required when `grant_types` includes `authorization_code` (the default), and every redirect must be an absolute URI: https, or http on a loopback host (`localhost`, `[::1]`, or the IPv4 loopback block), or a custom scheme for a native `application_type`. `token_endpoint_auth_method` is `none` for a public client (no secret is issued) or `client_secret_post` / `client_secret_basic` for a confidential one (a secret is issued once, in the 201 answer, and never returned again); `private_key_jwt` needs a `jwks` or `jwks_uri` (the client then proves itself with a signed assertion). The provider assigns `client_id`, and, for a confidential client, `client_secret`. Registered `scope` is capped to the MCP scopes (`mcp:read`, `mcp:write`, `mcp:execute`, `offline_access`); an unknown scope is refused with `invalid_scope`, and any `resources` entry is refused with `invalid_target`. A self-registered client is never granted a product, source, secrets or billing scope. Rate limited to 10 registrations per hour per client address: a 429 carries `X-Retry-After` seconds and `code: RATE_LIMITED`."
+      description: "Open registration for third-party MCP apps, which cannot be pre-registered. The body is RFC 7591 §2 client metadata as JSON; `redirect_uris` is required when `grant_types` includes `authorization_code` (the default), and every redirect must be an absolute URI: https, or http on a loopback host (`localhost`, `[::1]`, or the IPv4 loopback block), or a custom scheme for a native `application_type`. `token_endpoint_auth_method` is `none` for a public client (no secret is issued) or `client_secret_post` / `client_secret_basic` for a confidential one (a secret is issued once, in the 201 answer, and never returned again); `private_key_jwt` needs a `jwks` or `jwks_uri` (the client then proves itself with a signed assertion). The provider assigns `client_id`, and, for a confidential client, `client_secret`. Registered `scope` is capped to the MCP scopes (`mcp:read`, `mcp:write`, `mcp:execute`, `offline_access`); an unknown scope is refused with `invalid_scope`, and any `resources` entry is refused with `invalid_target`. A self-registered client is never granted a product, source, secrets or billing scope. Rate limited to 10 registrations per hour per client address: a 429 carries `Retry-After` seconds and `code: RATE_LIMITED`."
       security: []
       requestBody:
         required: true
@@ -1814,7 +1814,7 @@ paths:
         "415":
           $ref: "#/components/responses/UnsupportedMediaType"
         "429":
-          $ref: "#/components/responses/OAuthTokenRateLimited"
+          $ref: "#/components/responses/OAuthClientRegistrationRateLimited"
         "500":
           $ref: "#/components/responses/OAuthClientRegistrationFailed"
   /auth/sign-out:
@@ -2387,10 +2387,25 @@ components:
         application/json:
           schema:
             $ref: "#/components/schemas/OAuthTokenError"
-    OAuthTokenRateLimited:
-      description: "The auth surface's own limiter (Better Auth, stored in Postgres): 429 with `X-Retry-After` seconds, translated to `RATE_LIMITED`."
+    OAuthClientRegistrationRateLimited:
+      description: "Dynamic client registration limiter: 429 with standard `Retry-After`, RFC 6749 `error: temporarily_unavailable`, and the Worker refusal fields."
       headers:
-        X-Retry-After:
+        Retry-After:
+          description: Seconds to wait before asking again.
+          schema:
+            type: string
+        Cache-Control:
+          description: "`no-store`."
+          schema:
+            type: string
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/OAuthClientRegistrationRateLimitedError"
+    OAuthTokenRateLimited:
+      description: "The auth surface's own limiter (Better Auth, stored in Postgres): 429 with `Retry-After` seconds, translated to `RATE_LIMITED`."
+      headers:
+        Retry-After:
           description: Seconds to wait before asking again.
           schema:
             type: string
@@ -4683,6 +4698,50 @@ components:
           description: The oldest ocbox CLI this API accepts, as a semantic version.
           minLength: 5
           maxLength: 64
+    OAuthClientRegistrationRateLimitedError:
+      description: "A dynamic-client-registration limit: RFC 6749 `error: temporarily_unavailable`, its static description, and the Worker refusal fields."
+      type: object
+      additionalProperties: false
+      required:
+        - error
+        - error_description
+        - code
+        - reasonCode
+        - message
+        - nextStep
+        - retryable
+        - requestId
+      properties:
+        error:
+          type: string
+          enum:
+            - temporarily_unavailable
+        error_description:
+          type: string
+          minLength: 1
+          maxLength: 1024
+        code:
+          type: string
+          enum:
+            - RATE_LIMITED
+        reasonCode:
+          type: string
+          enum:
+            - auth_oauth_rate_limited
+        message:
+          type: string
+          minLength: 1
+          maxLength: 1024
+        nextStep:
+          type: string
+          minLength: 1
+          maxLength: 1024
+        retryable:
+          type: boolean
+        requestId:
+          type: string
+          minLength: 1
+          maxLength: 128
     AuthRefusal:
       type: object
       additionalProperties: false
