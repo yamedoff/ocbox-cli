@@ -1,3 +1,4 @@
+import type { MutableDocument } from './document.js'
 import { z } from 'zod'
 import {
   type CodexJsonValue,
@@ -67,7 +68,7 @@ export function toOwnedFragment(fragment: CodexDesiredFragment): CodexHookFragme
   }
 }
 
-export function readHooksTable(document: unknown): Record<string, unknown> | null {
+export function readHooksTable(document: unknown): MutableDocument | null {
   if (!isRecord(document)) return null
   const table = document[CODEX_HOOKS_TABLE_KEY]
   if (table === undefined) return null
@@ -75,23 +76,23 @@ export function readHooksTable(document: unknown): Record<string, unknown> | nul
   return table
 }
 
-export function eventGroups(table: Record<string, unknown>, event: CodexHookEvent): unknown[] {
+export function eventGroups(table: MutableDocument, event: CodexHookEvent): unknown[] {
   const value = table[event]
   return Array.isArray(value) ? value : []
 }
 
-export function hasAnyEventKey(table: Record<string, unknown>): boolean {
+export function hasAnyEventKey(table: MutableDocument): boolean {
   return CODEX_HOOK_EVENTS.some((event) => Object.hasOwn(table, event))
 }
 
-export function ensureGroup(table: Record<string, unknown>, fragment: CodexHookFragment): boolean {
+export function ensureGroup(table: MutableDocument, fragment: CodexHookFragment): boolean {
   const groups = eventGroups(table, fragment.event)
   if (groups.some((group) => deepEqual(group, fragment.group))) return false
   table[fragment.event] = [...groups, fragment.group]
   return true
 }
 
-export function removeGroup(table: Record<string, unknown>, fragment: CodexHookFragment): boolean {
+export function removeGroup(table: MutableDocument, fragment: CodexHookFragment): boolean {
   const groups = eventGroups(table, fragment.event)
   const index = groups.findIndex((group) => deepEqual(group, fragment.group))
   if (index === -1) return false
@@ -101,7 +102,7 @@ export function removeGroup(table: Record<string, unknown>, fragment: CodexHookF
   return true
 }
 
-export function pruneEmptyHooksTable(document: Record<string, unknown>): void {
+export function pruneEmptyHooksTable(document: MutableDocument): void {
   const table = readHooksTable(document)
   if (table === null) return
   const remaining = Object.keys(table)

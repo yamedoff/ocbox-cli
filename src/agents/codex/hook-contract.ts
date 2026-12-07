@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { preToolUseDenyDecision } from '../hook-contract.js'
 import { CODEX_HOOK_EVENTS, type CodexHookEvent } from './hooks.js'
 
 /**
@@ -67,7 +68,8 @@ export function parseCodexHookPayload(raw: string): CodexHookPayloadParse {
   let parsed: unknown
   try {
     parsed = JSON.parse(raw)
-  } catch {
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error
     return { ok: false, reason: 'hook payload is not valid JSON' }
   }
   const envelope = CodexHookPayloadEnvelopeSchema.safeParse(parsed)
@@ -108,11 +110,5 @@ export function codexShellCommandToArgv(command: string): readonly string[] {
 
 /** The documented Codex PreToolUse deny decision that blocks local execution. */
 export function codexPreToolUseDenyDecision(reason: string): string {
-  return JSON.stringify({
-    hookSpecificOutput: {
-      hookEventName: 'PreToolUse',
-      permissionDecision: 'deny',
-      permissionDecisionReason: reason,
-    },
-  })
+  return JSON.stringify(preToolUseDenyDecision(reason))
 }

@@ -1,3 +1,4 @@
+import { attemptHookWrite } from '../hook-contract.js'
 import { parseExecArguments } from '../../execution/cli-arguments.js'
 import {
   CODEX_HOOK_MATCHER_TOOL,
@@ -44,16 +45,8 @@ const PROOF_COMMAND = 'printf ocbox-hook-contract' as const
  */
 function emitCodexFailClosed(options: CodexRoutingHookOptions, reason: string): number {
   const message = `ocbox codex router: ${reason}`
-  try {
-    options.writeError(message)
-  } catch {
-    // The process is failing closed regardless of whether stderr is writable.
-  }
-  try {
-    options.writeDecision(codexPreToolUseDenyDecision(message))
-  } catch {
-    // Do not retry a decision write; exit 2 still blocks local execution.
-  }
+  attemptHookWrite(() => options.writeError(message))
+  attemptHookWrite(() => options.writeDecision(codexPreToolUseDenyDecision(message)))
   return HOOK_FAIL_CLOSED_EXIT_CODE
 }
 

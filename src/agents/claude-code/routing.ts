@@ -1,3 +1,4 @@
+import type { HookEnvironment, HookRouteDecision } from '../hook-contract.js'
 import {
   isOwnedHookCommand,
   OWNED_HOOK_COMMAND_FRAGMENT,
@@ -13,17 +14,13 @@ export const RECURSION_GUARD_ENV = 'OCBOX_AGENT_ROUTED' as const
 export const ADAPTER_ID_ENV = 'OCBOX_AGENT_ADAPTER' as const
 export const ADAPTER_ID = 'claude-code' as const
 
-export interface RoutingDecision {
-  readonly action: 'route' | 'allow-local' | 'block'
-  readonly reason: string
-  readonly execArgv: readonly string[] | null
-}
+export type RoutingDecision = HookRouteDecision
 
 export interface RoutingInput {
   readonly toolName: string
   readonly command: string
   readonly sessionId: string | null
-  readonly environment: Readonly<Record<string, string | undefined>>
+  readonly environment: HookEnvironment
 }
 
 /**
@@ -104,7 +101,7 @@ export function decideRouting(input: RoutingInput): RoutingDecision {
     reason: `covered Bash call routed to selected Session through ocbox exec; source moves only via explicit ocbox sync`,
     // The remote run is bounded strictly below the installed hook `timeout` so
     // the runner returns a timeout outcome and the hook emits its blocking
-    // denial before Claude Code cancels the hook (F7).
+    // denial before Claude Code cancels the hook.
     execArgv: [
       'exec',
       '--session',

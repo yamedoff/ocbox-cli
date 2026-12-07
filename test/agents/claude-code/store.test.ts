@@ -44,6 +44,7 @@ describe('claude-code store durability and manifest parsing', () => {
       appliedHash: 'b',
     })
     expect(parseManifestContent(missing)).toBeNull()
+    expect(parseManifestContent('null')).toBeNull()
     const present = JSON.stringify({
       adapter: 'claude-code',
       pinnedVersion: '2.0.51',

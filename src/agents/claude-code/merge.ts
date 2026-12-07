@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { getAtPointer, hashJson, stableStringify } from './json.js'
+import { getAtPointer, hashJson, parseJsonPointer, stableStringify } from './json.js'
 import { buildHookCommand, parseOwnedHookCommand } from './routing.js'
 import { CLAUDE_CODE_HOOK_TIMEOUT_SECONDS } from './timeouts.js'
 import {
@@ -34,9 +34,9 @@ export interface MergePlan {
   readonly installedSessionId: string | null
   readonly sessionChanged: boolean
   /**
-   * True when an already-owned hook was missing the explicit F7 hook `timeout`
-   * (or carried a different one) and was reconciled to the current contract.
-   * Treated as a change so re-running setup heals an install made before F7.
+   * True when an already-owned hook was missing the explicit `timeout` (or
+   * carried a different one) and was reconciled to the current contract.
+   * Treated as a change so re-running setup updates an older install.
    */
   readonly reconciledHookTimeout: boolean
 }
@@ -130,9 +130,7 @@ export function planMerge(
   const ownedStatus = ownedEntriesStatus(document)
   const installedSessionId = installedOwnedSessionId(document)
 
-  const permissionsBefore = asMutableSettings<MutableClaudePermissions>(
-    (document as Record<string, unknown>)['permissions'],
-  )
+  const permissionsBefore = asMutableSettings<MutableClaudePermissions>(document.permissions)
   const preservedDeny = stringRules(permissionsBefore?.deny)
   const preservedAsk = stringRules(permissionsBefore?.ask)
 
@@ -170,7 +168,7 @@ export function planMerge(
               ;(hook as { command?: unknown }).command = buildHookCommand(sessionId)
               sessionChanged = true
             }
-            // Reconcile the explicit F7 hook timeout on pre-existing owned
+            // Reconcile the explicit hook timeout on pre-existing owned
             // hooks so an install made before the timeout contract heals on the
             // next setup instead of staying fail-open at the implicit default.
             if ((hook as { timeout?: unknown }).timeout !== CLAUDE_CODE_HOOK_TIMEOUT_SECONDS) {
@@ -283,36 +281,35 @@ function pruneEmptyCreatedPointers(
   document: ClaudeSettingsDocument,
   createdPointers: readonly string[],
 ): { readonly document: ClaudeSettingsDocument; readonly removed: readonly string[] } {
-  const next = cloneDocument(document) as unknown as Record<string, unknown>
+  const next = cloneDocument(document)
   const removed: string[] = []
   const ordered = [...createdPointers].sort((left, right) => right.length - left.length)
   for (const pointer of ordered) {
-    const value = getAtPointer(next as never, pointer)
+    const value = getAtPointer(next, pointer)
     if (value === undefined) continue
     const empty =
       (Array.isArray(value) && value.length === 0) ||
       (value !== null && typeof value === 'object' && Object.keys(value).length === 0)
     if (!empty) continue
-    const segments = pointer
-      .slice(1)
-      .split('/')
-      .map((segment) => segment.replaceAll('~1', '/').replaceAll('~0', '~'))
+    const segments = parseJsonPointer(pointer)
     let cursor: unknown = next
     let ok = true
-    for (let index = 0; index < segments.length - 1; index += 1) {
-      if (cursor === null || typeof cursor !== 'object' || Array.isArray(cursor)) {
+    for (const segment of segments.slice(0, -1)) {
+      const container = asMutableSettings<MutableClaudeSettings>(cursor)
+      if (container === null) {
         ok = false
         break
       }
-      cursor = (cursor as Record<string, unknown>)[segments[index] as string]
+      cursor = container[segment]
     }
-    const leaf = segments[segments.length - 1] as string
-    if (ok && cursor !== null && typeof cursor === 'object' && !Array.isArray(cursor)) {
-      delete (cursor as Record<string, unknown>)[leaf]
+    const leaf = segments[segments.length - 1]
+    const parent = asMutableSettings<MutableClaudeSettings>(cursor)
+    if (ok && leaf !== undefined && parent !== null) {
+      delete parent[leaf]
       removed.push(pointer)
     }
   }
-  return { document: next as unknown as ClaudeSettingsDocument, removed }
+  return { document: next, removed }
 }
 
 export function planRemove(
@@ -357,7 +354,7 @@ export function planRemove(
         }
         hooksChanged = true
         if (keptHooks.length > 0) {
-          keptEntries.push({ ...(entry as Record<string, unknown>), hooks: keptHooks })
+          keptEntries.push({ ...(entry as ClaudeHookRecord), hooks: keptHooks })
         }
       }
       if (hooksChanged) {

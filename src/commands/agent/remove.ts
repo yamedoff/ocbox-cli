@@ -1,12 +1,14 @@
 import { Args, Flags } from '@oclif/core'
 import { readInstalledClaudeVersion } from '../../agents/claude-code/claude-executable.js'
-import { liveFileAccess, planRemove as planClaudeRemove } from '../../agents/claude-code/planner.js'
+import { liveFileAccess } from '../../agents/claude-code/planner-io.js'
+import { planRemove as planClaudeRemove } from '../../agents/claude-code/planner.js'
 import { resolveClaudeSettingsLayout as resolveClaudeLayout } from '../../agents/claude-code/settings-sources.js'
 import {
   assertClaudeVersionOverrideAllowed,
   PINNED_CLAUDE_CODE_VERSION,
   TEST_HARNESS_ENV,
 } from '../../agents/claude-code/version.js'
+import type { RemoveResult } from '../../agents/claude-code/planner-contract.js'
 import {
   applyCodexRemovePlan,
   assertAdapterOwnedPathWithinRoot,
@@ -21,7 +23,9 @@ import {
   resolveAgentCodexPaths,
   type CodexLayer,
   type CodexManifest,
+  type CodexRepairEntry,
   type LegacyCodexManifest,
+  type RemoveFileAction,
 } from '../../agents/codex/index.js'
 import { OcboxCommand, runtimeFlags } from '../../cli/base-command.js'
 import { resolveStateDirectory } from '../../cli/runtime.js'
@@ -30,6 +34,7 @@ import {
   irrelevantFlagWarnings,
   warnIrrelevantFlags,
   type FlagMetadata,
+  type AgentCommandFlags,
 } from './adapter-flags.js'
 
 const CODEX_LAYERS: readonly CodexLayer[] = ['user', 'project']
@@ -42,9 +47,18 @@ interface RemoveLayerOptions {
   readonly projectDir?: string | undefined
 }
 
+interface CodexLayerResult {
+  readonly ok: true
+  readonly applied: boolean
+  readonly actions: readonly Pick<RemoveFileAction, 'file' | 'action' | 'detail'>[]
+  readonly repairSteps: readonly string[]
+  readonly warnings: readonly string[]
+  readonly repairs?: readonly Pick<CodexRepairEntry, 'reason' | 'id' | 'event'>[]
+}
+
 async function removeCodexLayer(options: RemoveLayerOptions): Promise<{
   readonly manifest: CodexManifest | null
-  readonly result: Record<string, unknown>
+  readonly result: CodexLayerResult
 }> {
   const { stateDirectory, layer, apply } = options
   const paths = resolveAgentCodexPaths({
@@ -129,7 +143,7 @@ async function removeCodexLayer(options: RemoveLayerOptions): Promise<{
 }
 
 async function runCodexRemove(
-  flags: Record<string, unknown>,
+  flags: AgentCommandFlags,
   extraWarnings: readonly string[] = [],
 ): Promise<unknown> {
   const rawLayer = flags['layer'] as string | undefined
@@ -156,20 +170,18 @@ async function runCodexRemove(
       ...(flags['codex-home'] === undefined ? {} : { codexHome: flags['codex-home'] as string }),
       ...(flags['project-dir'] === undefined ? {} : { projectDir: flags['project-dir'] as string }),
     })
-    actions.push(...((result['actions'] as unknown[]) ?? []))
-    repairSteps.push(...((result['repairSteps'] as string[]) ?? []))
-    warnings.push(...((result['warnings'] as string[]) ?? []))
-    if ((result['applied'] as boolean) === true) applied = true
-    if ((result['repairs'] as unknown) !== undefined) {
-      repairs.push(...((result['repairs'] as unknown[]) ?? []))
-    }
+    actions.push(...result.actions)
+    repairSteps.push(...result.repairSteps)
+    warnings.push(...result.warnings)
+    if (result.applied) applied = true
+    if (result.repairs !== undefined) repairs.push(...result.repairs)
   }
   return repairs.length > 0
     ? { ok: true, applied: false, actions, repairSteps, warnings, repairs }
     : { ok: true, applied, actions, repairSteps, warnings }
 }
 
-async function runClaudeRemove(flags: Record<string, unknown>): Promise<unknown> {
+async function runClaudeRemove(flags: AgentCommandFlags): Promise<RemoveResult> {
   const scope = flags['scope'] as 'user' | 'project' | 'local'
   const override = flags['claude-version'] as string | undefined
   assertClaudeVersionOverrideAllowed(override)
@@ -217,7 +229,7 @@ export default class AgentRemove extends OcboxCommand {
   async run(): Promise<void> {
     const { args, flags, metadata } = await this.parse(AgentRemove)
     const adapter = String(args.adapter ?? '')
-    const flagRecord = flags as unknown as Record<string, unknown>
+    const flagRecord: AgentCommandFlags = flags
     const isProvided = flagProvidedChecker(flagRecord, metadata as FlagMetadata | undefined)
     if (adapter === 'codex') {
       const flagWarnings = irrelevantFlagWarnings('codex', 'remove', isProvided)
@@ -236,11 +248,7 @@ export default class AgentRemove extends OcboxCommand {
         'agent.remove',
         (result: { status: string; targetPath: string }) =>
           `${result.status}: ${result.targetPath}`,
-        async () =>
-          runClaudeRemove(flags as unknown as Record<string, unknown>) as Promise<{
-            status: string
-            targetPath: string
-          }>,
+        async () => runClaudeRemove(flags),
       )
       return
     }

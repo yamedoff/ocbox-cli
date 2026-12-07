@@ -834,7 +834,8 @@ describe('agent doctor symlink refusal paths', () => {
     const { mkdir, mkdtemp, realpath, rm, symlink, writeFile } = await import('node:fs/promises')
     const { tmpdir } = await import('node:os')
     const { join } = await import('node:path')
-    const { liveFileAccess, planDoctor } = await import('../../src/agents/claude-code/planner.js')
+    const { planDoctor } = await import('../../src/agents/claude-code/doctor.js')
+    const { liveFileAccess } = await import('../../src/agents/claude-code/planner-io.js')
     const { resolveClaudeSettingsLayout } = await import(
       '../../src/agents/claude-code/settings-sources.js'
     )

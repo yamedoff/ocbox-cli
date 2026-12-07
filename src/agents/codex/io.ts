@@ -2,6 +2,8 @@ import { readFile } from 'node:fs/promises'
 import { homedir, platform } from 'node:os'
 import { resolve } from 'node:path'
 import { projectIdForPath } from '../../lifecycle/index.js'
+import { errorCode } from '../errors.js'
+import { isRecord, type MutableDocument } from './document.js'
 import { CodexAdapterManifestSchema, type CodexAdapterManifest } from './manifest.js'
 import { resolveCodexPaths, type CodexHostPlatform, type CodexPaths } from './paths.js'
 
@@ -40,11 +42,20 @@ export async function readTextOrNull(path: string): Promise<string | null> {
   try {
     return await readFile(path, 'utf8')
   } catch (error) {
-    if (error !== null && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') {
-      return null
-    }
+    if (errorCode(error) === 'ENOENT') return null
     throw error
   }
+}
+
+function parseObject(text: string): MutableDocument | null {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch (error) {
+    if (error instanceof SyntaxError) return null
+    throw error
+  }
+  return isRecord(parsed) ? parsed : null
 }
 
 export async function readManifestSafe(
@@ -52,15 +63,7 @@ export async function readManifestSafe(
 ): Promise<{ readonly manifest: CodexAdapterManifest | null; readonly warning: string | null }> {
   const text = await readTextOrNull(path)
   if (text === null) return { manifest: null, warning: null }
-  const result = CodexAdapterManifestSchema.safeParse(
-    (() => {
-      try {
-        return JSON.parse(text) as unknown
-      } catch {
-        return undefined
-      }
-    })(),
-  )
+  const result = CodexAdapterManifestSchema.safeParse(parseObject(text))
   if (!result.success) {
     return {
       manifest: null,
@@ -79,26 +82,17 @@ export async function resolveSessionSelection(
     const recorded = await isSessionRecorded(stateDirectory, projectDirectory, explicitSessionId)
     return { sessionId: explicitSessionId, recorded }
   }
-  const stateFile = lifecycleStateFile(stateDirectory, projectDirectory)
-  const text = await readTextOrNull(stateFile)
+  const text = await readTextOrNull(lifecycleStateFile(stateDirectory, projectDirectory))
   if (text === null) return { sessionId: null, recorded: false }
-  try {
-    const parsed: unknown = JSON.parse(text)
-    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return { sessionId: null, recorded: false }
-    }
-    const record = parsed as Record<string, unknown>
-    const active = record['activeSessionId']
-    if (typeof active !== 'string' || active.length === 0)
-      return { sessionId: null, recorded: false }
-    const sessions = record['sessions']
-    const recorded =
-      sessions !== null && typeof sessions === 'object' && !Array.isArray(sessions)
-        ? Object.hasOwn(sessions as Record<string, unknown>, active)
-        : false
-    return { sessionId: active, recorded }
-  } catch {
+  const record = parseObject(text)
+  const active = record?.['activeSessionId']
+  if (typeof active !== 'string' || active.length === 0) {
     return { sessionId: null, recorded: false }
+  }
+  const sessions = record?.['sessions']
+  return {
+    sessionId: active,
+    recorded: isRecord(sessions) && Object.hasOwn(sessions, active),
   }
 }
 
@@ -109,19 +103,8 @@ async function isSessionRecorded(
 ): Promise<boolean> {
   const text = await readTextOrNull(lifecycleStateFile(stateDirectory, projectDirectory))
   if (text === null) return false
-  try {
-    const parsed: unknown = JSON.parse(text)
-    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return false
-    const sessions = (parsed as Record<string, unknown>)['sessions']
-    return (
-      sessions !== null &&
-      typeof sessions === 'object' &&
-      !Array.isArray(sessions) &&
-      Object.hasOwn(sessions as Record<string, unknown>, sessionId)
-    )
-  } catch {
-    return false
-  }
+  const sessions = parseObject(text)?.['sessions']
+  return isRecord(sessions) && Object.hasOwn(sessions, sessionId)
 }
 
 function lifecycleStateFile(stateDirectory: string, projectDirectory: string): string {
@@ -131,24 +114,22 @@ function lifecycleStateFile(stateDirectory: string, projectDirectory: string): s
 export function projectTrustLevel(
   tomlText: string | null,
   candidates: readonly string[],
-  parse: (text: string) => Record<string, unknown>,
+  parse: (text: string) => MutableDocument,
 ): string | null {
   if (tomlText === null) return null
-  let document: Record<string, unknown>
+  let document: MutableDocument
   try {
     document = parse(tomlText)
   } catch {
     return null
   }
   const projects = document['projects']
-  if (projects === null || typeof projects !== 'object' || Array.isArray(projects)) return null
-  const table = projects as Record<string, unknown>
+  if (!isRecord(projects)) return null
   for (const candidate of candidates) {
-    const entry = table[candidate]
-    if (entry !== null && typeof entry === 'object' && !Array.isArray(entry)) {
-      const level = (entry as Record<string, unknown>)['trust_level']
-      if (typeof level === 'string') return level
-    }
+    const entry = projects[candidate]
+    if (!isRecord(entry)) continue
+    const level = entry['trust_level']
+    if (typeof level === 'string') return level
   }
   return null
 }

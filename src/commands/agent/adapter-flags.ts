@@ -18,6 +18,8 @@ export type AgentAdapterName = 'codex' | 'claude-code'
 
 export type AgentCommandName = 'setup' | 'doctor' | 'remove' | 'hook'
 
+export type AgentCommandFlags = { readonly [key: string]: unknown }
+
 const IRRELEVANT_FLAGS: Record<AgentCommandName, Record<AgentAdapterName, readonly string[]>> = {
   setup: {
     codex: ['scope', 'claude-version'],
@@ -66,7 +68,7 @@ export interface FlagMetadata {
 }
 
 export function flagProvidedChecker(
-  flags: Record<string, unknown>,
+  flags: AgentCommandFlags,
   metadata: FlagMetadata | undefined,
 ): (flagName: string) => boolean {
   return (flagName: string) => {

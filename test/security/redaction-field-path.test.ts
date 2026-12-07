@@ -6,7 +6,7 @@ import {
 } from '../../src/security/redaction.js'
 
 /**
- * Field-path-aware redaction (Mega Fix 1C-2, finding #24).
+ * Field-path-aware redaction.
  *
  * The rule reads a field's own canonical name, not a substring anywhere in it.
  * These controls pin both directions: a public field whose name merely mentions
@@ -289,6 +289,12 @@ describe('secret-named query parameters and bare JWTs are scrubbed by name', () 
     )
   })
 
+  it('keeps a malformed escape literal while redacting a later sensitive parameter', () => {
+    expect(redactForOutput('https://example.test/cb?next=%E0%A4%A&Key=opaque')).toBe(
+      `https://example.test/cb?next=%E0%A4%A&Key=${REDACTED_VALUE}`,
+    )
+  })
+
   it('reads a mixed-case parameter name as its field name', () => {
     // `Key` is a secret name the value-level rule does not match, so this
     // pins the query rule's own case folding: the URL stays readable and only
@@ -447,6 +453,48 @@ describe('secret-named query parameters and bare JWTs are scrubbed by name', () 
     const decoded = decode(redacted)
     expect(redacted.stdout.retainedBytes).toBe(Buffer.byteLength(decoded, 'utf8'))
     expect(redacted.stdout.totalBytes).toBe(Buffer.byteLength(decoded, 'utf8'))
+  })
+
+  it('applies ordinary field rules to metadata beside a decoded stream', () => {
+    const redacted = redactForOutput({
+      stdout: {
+        encoding: 'base64',
+        data: Buffer.from('plain output').toString('base64'),
+        metadata: { accessToken: SYNTHETIC.accessToken },
+        encodingLabel: 'utf-8',
+      },
+    }) as { stdout: { metadata: { accessToken: string }; encodingLabel: string } }
+    expect(redacted.stdout.metadata.accessToken).toBe(REDACTED_VALUE)
+    expect(redacted.stdout.encodingLabel).toBe('utf-8')
+  })
+
+  it('reads encoded streams without invoking a proxy has trap', () => {
+    const value = new Proxy(
+      { encoding: 'base64', data: Buffer.from('safe stream').toString('base64') },
+      {
+        has: () => {
+          throw new Error('unexpected has trap')
+        },
+      },
+    )
+    const redacted = redactForOutput({ stdout: value }) as { stdout: { data: string } }
+    expect(Buffer.from(redacted.stdout.data, 'base64').toString('utf8')).toBe('safe stream')
+  })
+
+  it('stringifies encoded data when a getter changes after validation', () => {
+    let reads = 0
+    const value = {
+      get encoding() {
+        return 'base64'
+      },
+      get data() {
+        reads += 1
+        return reads === 1 ? Buffer.from('safe stream').toString('base64') : '123'
+      },
+    }
+    const redacted = redactForOutput({ stdout: value }) as { stdout: { data: string } }
+    expect(redacted.stdout.data).toBe('123')
+    expect(reads).toBeGreaterThan(1)
   })
 
   it('leaves a non-UTF-8 stream payload byte-for-byte intact', () => {

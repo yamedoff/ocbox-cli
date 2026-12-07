@@ -10,7 +10,7 @@ import {
 } from '../executable-resolution.js'
 
 /**
- * Centralized installed Codex discovery (D4).
+ * Centralized installed Codex discovery.
  *
  * `setup` and `doctor` need the installed `codex --version` string for the
  * pinned-version gate. The previous local `detectCodexExecutable` probed only

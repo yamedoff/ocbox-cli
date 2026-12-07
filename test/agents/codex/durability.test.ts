@@ -9,7 +9,7 @@ import {
   planCodexRemove,
   planCodexSetup,
   type SetupPlanInput,
-} from '../../../src/agents/codex/planner.js'
+} from '../../../src/agents/codex/index.js'
 import {
   parseTomlDocument,
   serializeHooksJsonDocument,

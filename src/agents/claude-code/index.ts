@@ -65,8 +65,10 @@ export type {
   PlannerOptions,
   RemoveResult,
   SetupResult,
-} from './planner.js'
-export { planDoctor, planRemove as planRemoveFiles, planSetup } from './planner.js'
+} from './planner-contract.js'
+export { planDoctor } from './doctor.js'
+export { planSetup } from './setup.js'
+export { planRemove as planRemoveFiles } from './planner.js'
 export type { RoutingDecision, RoutingInput } from './routing.js'
 export {
   ADAPTER_ID,

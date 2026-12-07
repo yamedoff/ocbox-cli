@@ -1,12 +1,14 @@
 import { Args, Flags } from '@oclif/core'
 import { readInstalledClaudeVersion } from '../../agents/claude-code/claude-executable.js'
-import { liveFileAccess, planSetup as planClaudeSetup } from '../../agents/claude-code/planner.js'
+import { planSetup as planClaudeSetup } from '../../agents/claude-code/setup.js'
+import { liveFileAccess } from '../../agents/claude-code/planner-io.js'
 import { resolveClaudeSettingsLayout as resolveClaudeLayout } from '../../agents/claude-code/settings-sources.js'
 import {
   assertClaudeVersionOverrideAllowed,
   PINNED_CLAUDE_CODE_VERSION,
   TEST_HARNESS_ENV,
 } from '../../agents/claude-code/version.js'
+import type { SetupResult } from '../../agents/claude-code/planner-contract.js'
 import {
   applyCodexChangePlan,
   assertAdapterOwnedPathWithinRoot,
@@ -37,6 +39,7 @@ import {
   flagProvidedChecker,
   irrelevantFlagWarnings,
   warnIrrelevantFlags,
+  type AgentCommandFlags,
 } from './adapter-flags.js'
 
 /** Fail-closed exit for a Codex setup plan the adapter refuses to apply. */
@@ -49,7 +52,7 @@ function parseCodexLayer(raw: string | undefined): CodexLayer {
 }
 
 async function runCodexSetup(
-  flags: Record<string, unknown>,
+  flags: AgentCommandFlags,
   extraWarnings: readonly string[] = [],
 ): Promise<unknown> {
   const layer = parseCodexLayer(flags['layer'] as string | undefined)
@@ -192,7 +195,7 @@ async function runCodexSetup(
   }
 }
 
-async function runClaudeSetup(flags: Record<string, unknown>): Promise<unknown> {
+async function runClaudeSetup(flags: AgentCommandFlags): Promise<SetupResult> {
   const scope = flags['scope'] as 'user' | 'project' | 'local'
   const override = flags['claude-version'] as string | undefined
   assertClaudeVersionOverrideAllowed(override)
@@ -245,7 +248,7 @@ export default class AgentSetup extends OcboxCommand {
   async run(): Promise<void> {
     const { args, flags, metadata } = await this.parse(AgentSetup)
     const adapter = String(args.adapter ?? '')
-    const flagRecord = flags as unknown as Record<string, unknown>
+    const flagRecord: AgentCommandFlags = flags
     const isProvided = flagProvidedChecker(flagRecord, metadata as FlagMetadata | undefined)
     if (adapter === 'codex') {
       const flagWarnings = irrelevantFlagWarnings('codex', 'setup', isProvided)
@@ -264,11 +267,7 @@ export default class AgentSetup extends OcboxCommand {
         'agent.setup',
         (result: { status: string; targetPath: string }) =>
           `${result.status}: ${result.targetPath}`,
-        async () =>
-          runClaudeSetup(flags as unknown as Record<string, unknown>) as Promise<{
-            status: string
-            targetPath: string
-          }>,
+        async () => runClaudeSetup(flags),
       )
       return
     }

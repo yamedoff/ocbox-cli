@@ -76,7 +76,7 @@
     "helper:smoke": "node scripts/verify-execution-helper.mjs",
     "imports:check": "node scripts/check-import-boundaries.mjs && node --test scripts/check-import-boundaries.test.mjs",
     "licenses:check": "node scripts/check-licenses.mjs",
-    "lint": "biome lint .",
+    "lint": "biome lint . && node scripts/check-source-hygiene.mjs && node --test scripts/check-source-hygiene.test.mjs",
     "measure:cli-latency": "node scripts/measure-cli-latency.mjs",
     "pack:release": "pnpm run build && node scripts/pack-release.mjs",
     "test": "pnpm run api:check && pnpm run test:unit && pnpm run test:image-verifier && pnpm run build && pnpm run test:cli",

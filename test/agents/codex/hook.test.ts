@@ -270,6 +270,19 @@ describe('codex hook entrypoint', () => {
     expect(JSON.stringify(decision)).not.toContain('sk-supersecretvalue123')
   })
 
+  it('attempts both denial writes when a reporting stream fails', async () => {
+    const decisions: string[] = []
+    const guarded = await runHook({
+      sessionId: null,
+      writeError: () => {
+        throw new Error('stderr closed')
+      },
+      writeDecision: (json) => decisions.push(json),
+    })
+    expect(guarded.exitCode).toBe(HOOK_FAIL_CLOSED_EXIT_CODE)
+    expect(decisions).toHaveLength(1)
+  })
+
   it('leaves uncovered tools local and never routes them', async () => {
     const edit = await runHook({ rawInput: codexPayload('npm test', 'Edit') })
     expect(edit.exitCode).toBe(0)

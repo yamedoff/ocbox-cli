@@ -4,7 +4,7 @@ export type JsonPrimitive = string | number | boolean | null
 export type JsonValue = JsonPrimitive | JsonValue[] | { [key: string]: JsonValue }
 export type JsonObject = { [key: string]: JsonValue }
 
-export function isJsonObject(value: JsonValue | undefined): value is JsonObject {
+export function isJsonObject(value: unknown): value is JsonObject {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
@@ -65,16 +65,18 @@ export function parseJsonPointer(pointer: string): string[] {
     .map((segment) => decodeSegment(segment))
 }
 
-export function getAtPointer(root: JsonValue, pointer: string): JsonValue | undefined {
-  let current: JsonValue | undefined = root
+export function getAtPointer(root: unknown, pointer: string): unknown {
+  let current: unknown = root
   for (const segment of parseJsonPointer(pointer)) {
-    if (current === undefined || current === null || typeof current !== 'object') return undefined
+    if (current === null || typeof current !== 'object') return undefined
     if (Array.isArray(current)) {
       const index = Number(segment)
       if (!Number.isSafeInteger(index) || index < 0 || index >= current.length) return undefined
       current = current[index]
-    } else {
+    } else if (isJsonObject(current)) {
       current = current[segment]
+    } else {
+      return undefined
     }
   }
   return current

@@ -5,12 +5,10 @@ import {
   HOOK_DENY_SOURCE_ROUTE,
   runClaudeRoutingHook,
 } from '../../../src/agents/claude-code/hook.js'
-import {
-  type PlannerFileAccess,
-  planDoctor,
-  planRemove,
-  planSetup,
-} from '../../../src/agents/claude-code/planner.js'
+import type { PlannerFileAccess } from '../../../src/agents/claude-code/planner-contract.js'
+import { planDoctor } from '../../../src/agents/claude-code/doctor.js'
+import { planRemove } from '../../../src/agents/claude-code/planner.js'
+import { planSetup } from '../../../src/agents/claude-code/setup.js'
 import {
   resolveClaudeSettingsLayout,
   targetPathForScope,

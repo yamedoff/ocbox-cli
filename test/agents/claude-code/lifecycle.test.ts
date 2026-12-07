@@ -2,13 +2,11 @@
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import {
-  type PlannerFileAccess,
-  liveFileAccess,
-  planDoctor,
-  planRemove,
-  planSetup,
-} from '../../../src/agents/claude-code/planner.js'
+import type { PlannerFileAccess } from '../../../src/agents/claude-code/planner-contract.js'
+import { liveFileAccess } from '../../../src/agents/claude-code/planner-io.js'
+import { planDoctor } from '../../../src/agents/claude-code/doctor.js'
+import { planRemove } from '../../../src/agents/claude-code/planner.js'
+import { planSetup } from '../../../src/agents/claude-code/setup.js'
 import {
   resolveClaudeSettingsLayout,
   targetPathForScope,
@@ -443,6 +441,65 @@ describe('claude-code setup/doctor/remove lifecycle', () => {
     })
     expect(removed.status).toBe('removed')
     expect(files.store.get(target)).toBe(originalRaw)
+  })
+
+  it('surfaces a rollback failure after the manifest write fails', async () => {
+    const layout = projectLayout('fake-root')
+    const target = targetPathForScope(layout, 'project')
+    const base = memoryFiles({ [target]: '{}\n' })
+    let targetWrites = 0
+    const files: PlannerFileAccess = {
+      ...base,
+      writeText: async (path, content) => {
+        if (path.endsWith(MANIFEST_FILENAME)) throw new Error('manifest write failed')
+        if (path === target) {
+          targetWrites += 1
+          if (targetWrites > 1) throw new Error('rollback write failed')
+        }
+        await base.writeText(path, content)
+      },
+    }
+    await expect(
+      planSetup({
+        layout,
+        scope: 'project',
+        sessionId: SESSION_A,
+        claudeVersionRaw: PINNED,
+        files,
+      }),
+    ).rejects.toMatchObject({ code: 'ROLLBACK_FAILED' })
+    expect(base.store.has(target)).toBe(true)
+  })
+
+  it('restores the target and reports a stale-manifest deletion failure', async () => {
+    const base = memoryFiles()
+    const layout = projectLayout('fake-root')
+    const target = targetPathForScope(layout, 'project')
+    await planSetup({
+      layout,
+      scope: 'project',
+      sessionId: SESSION_A,
+      claudeVersionRaw: PINNED,
+      files: base,
+    })
+    const manifestPath = manifestPathForTarget(target)
+    const files: PlannerFileAccess = {
+      ...base,
+      removePath: async (path) => {
+        if (path === manifestPath) throw new Error('manifest removal failed')
+        await base.removePath?.(path)
+      },
+    }
+    await expect(
+      planRemove({
+        layout,
+        scope: 'project',
+        sessionId: null,
+        claudeVersionRaw: PINNED,
+        files,
+      }),
+    ).rejects.toThrow('manifest removal failed')
+    expect(base.store.has(target)).toBe(true)
   })
 
   it('removes the orphan target file on fresh-install rollback with live access (H7)', async () => {

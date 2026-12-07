@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { isInsideDirectory } from '../../src/release/install.js'
 
 /**
- * Install path containment (Mega Fix 1C-2, finding #25).
+ * Install path containment uses path-segment semantics.
  *
  * The running package root must be a true ancestor of the running module, by
  * path-segment semantics rather than a string prefix. A sibling whose name

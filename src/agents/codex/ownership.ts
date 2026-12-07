@@ -163,7 +163,7 @@ export function fragmentFromGroup(event: CodexHookEvent, group: unknown): CodexH
  * results are deterministic.
  */
 export function ownedFragmentsInDocument(
-  document: Record<string, unknown> | null,
+  document: MutableDocument | null,
 ): readonly CodexHookFragment[] {
   const table = readHooksTable(document)
   if (table === null) return []
@@ -178,7 +178,7 @@ export function ownedFragmentsInDocument(
 }
 
 export function ownedFragmentsInDocuments(
-  documents: readonly (Record<string, unknown> | null)[],
+  documents: readonly (MutableDocument | null)[],
 ): readonly CodexHookFragment[] {
   const unique = new Map<string, CodexHookFragment>()
   for (const document of documents) {

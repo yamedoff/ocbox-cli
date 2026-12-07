@@ -1,4 +1,5 @@
 import { Args, Flags } from '@oclif/core'
+import { attemptHookWrite } from '../../agents/hook-contract.js'
 import {
   buildClaudeDenyDecision,
   type ClaudeHookDenyDecision,
@@ -135,29 +136,13 @@ function safeCodexGuardReason(message: string): string {
  * still returns exit 2, which keeps the covered local Bash copy blocked.
  */
 function emitGuardDeny(deps: AgentHookSafetyDeps, reason: string): void {
-  try {
-    deps.writeError(reason)
-  } catch {
-    // The process is failing closed regardless of whether stderr is writable.
-  }
-  try {
-    deps.writeDecision(buildClaudeDenyDecision(reason))
-  } catch {
-    // Do not retry a decision write; there is no second execution to report.
-  }
+  attemptHookWrite(() => deps.writeError(reason))
+  attemptHookWrite(() => deps.writeDecision(buildClaudeDenyDecision(reason)))
 }
 
 function emitCodexGuardDeny(deps: CodexHookSafetyDeps, reason: string): void {
-  try {
-    deps.writeError(reason)
-  } catch {
-    // The process is failing closed regardless of whether stderr is writable.
-  }
-  try {
-    deps.writeDecision(codexPreToolUseDenyDecision(reason))
-  } catch {
-    // Do not retry a decision write; there is no second execution to report.
-  }
+  attemptHookWrite(() => deps.writeError(reason))
+  attemptHookWrite(() => deps.writeDecision(codexPreToolUseDenyDecision(reason)))
 }
 
 /**
@@ -173,11 +158,9 @@ function emitCodexGuardDeny(deps: CodexHookSafetyDeps, reason: string): void {
  */
 export async function runAgentHookSafely(deps: AgentHookSafetyDeps): Promise<number> {
   if (deps.adapter !== 'claude-code') {
-    try {
-      deps.writeError(`unknown adapter "${deps.adapter}"; only "claude-code" is supported`)
-    } catch {
-      // Preserve the fail-closed exit code even when stderr is unavailable.
-    }
+    attemptHookWrite(() =>
+      deps.writeError(`unknown adapter "${deps.adapter}"; only "claude-code" is supported`),
+    )
     return 2
   }
   try {
@@ -210,11 +193,9 @@ export async function runAgentHookSafely(deps: AgentHookSafetyDeps): Promise<num
  */
 export async function runCodexAgentHookSafely(deps: CodexHookSafetyDeps): Promise<number> {
   if (deps.adapter !== 'codex') {
-    try {
-      deps.writeError(`unknown adapter "${deps.adapter}"; only "codex" is supported`)
-    } catch {
-      // Preserve the fail-closed exit code even when stderr is unavailable.
-    }
+    attemptHookWrite(() =>
+      deps.writeError(`unknown adapter "${deps.adapter}"; only "codex" is supported`),
+    )
     return 2
   }
   let rawInput: string

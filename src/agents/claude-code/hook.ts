@@ -1,3 +1,5 @@
+import { HOOK_FAIL_CLOSED_EXIT_CODE, preToolUseDenyDecision } from '../hook-contract.js'
+import type { HookEnvironment, PreToolUseDenyDecision } from '../hook-contract.js'
 import { decideRouting, recursionGuardArgs } from './routing.js'
 
 export interface ClaudeHookInput {
@@ -14,8 +16,9 @@ export function parseClaudeHookInput(raw: string): ClaudeHookInput | null {
   let parsed: unknown
   try {
     parsed = JSON.parse(raw)
-  } catch {
-    return null
+  } catch (error) {
+    if (error instanceof SyntaxError) return null
+    throw error
   }
   if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return null
   const record = parsed as { readonly tool_name?: unknown; readonly tool_input?: unknown }
@@ -53,27 +56,10 @@ export const HOOK_DENY_SOURCE_GUARD = 'guard' as const
 export const HOOK_DENY_SOURCE_ROUTE = 'route' as const
 export type ClaudeHookDenySource = typeof HOOK_DENY_SOURCE_GUARD | typeof HOOK_DENY_SOURCE_ROUTE
 
-/**
- * The documented Claude Code PreToolUse blocking decision. Denying the original
- * local tool call is what stops a covered Bash command from running a second
- * time on the host after `ocbox` already ran it in the Session.
- */
-export interface ClaudeHookDenyDecision {
-  readonly hookSpecificOutput: {
-    readonly hookEventName: 'PreToolUse'
-    readonly permissionDecision: 'deny'
-    readonly permissionDecisionReason: string
-  }
-}
+export type ClaudeHookDenyDecision = PreToolUseDenyDecision
 
 export function buildClaudeDenyDecision(reason: string): ClaudeHookDenyDecision {
-  return {
-    hookSpecificOutput: {
-      hookEventName: 'PreToolUse',
-      permissionDecision: 'deny',
-      permissionDecisionReason: reason,
-    },
-  }
+  return preToolUseDenyDecision(reason)
 }
 
 /**
@@ -98,7 +84,7 @@ export function routeDenyReason(result: ClaudeHookExecResult): string {
 export interface ClaudeRoutingHookOptions {
   readonly rawInput: string
   readonly sessionId: string | null
-  readonly environment: Readonly<Record<string, string | undefined>>
+  readonly environment: HookEnvironment
   readonly invokeExec: (argv: readonly string[]) => Promise<ClaudeHookExecResult>
   readonly writeError: (message: string) => void
   readonly writeDecision: (decision: ClaudeHookDenyDecision) => void
@@ -107,7 +93,7 @@ export interface ClaudeRoutingHookOptions {
 function emitDeny(options: ClaudeRoutingHookOptions, reason: string): number {
   options.writeError(reason)
   options.writeDecision(buildClaudeDenyDecision(reason))
-  return 2
+  return HOOK_FAIL_CLOSED_EXIT_CODE
 }
 
 /**
