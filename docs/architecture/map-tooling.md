@@ -23,4 +23,4 @@ Wrong line anchors, broken references and undeclared renames fail validation. Ne
 ## Code evidence
 Local validation/base selection: `tools/map/cli.mjs:44–112`. Definition anchors, depth warnings, coverage and dependency ownership: `tools/map/mapcore.mjs:370–405,408–722,814–891`. Regression checks: `tools/map/dependencies.test.mjs` (10 tests).
 
-Verified against yamedoff/ocbox-cli @ 3729e2ade026491044a2e21ea10adbe87170d2b5
+Verified against yamedoff/ocbox-cli @ 75b1f1c0da8296ca0bbef33956a84b71fbbb7466

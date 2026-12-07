@@ -37,4 +37,4 @@ Lock conflict, cancellation, schema corruption, stale generation and protection 
 
 Atomic JSON/locks: `src/lifecycle/atomic-json-store.ts:56–221` (`AtomicJsonStore`), `src/state/exclusive-file-lock.ts:75–80,89–308` (`replaceFileAtomically` and `ExclusiveFileLock`). Credential protection: `src/credentials/protected-file.ts:196–256`; hosted mapping scope: `src/providers/ocbox/factory.ts:59–170` (`createOcboxProvider`); account directory selection and the shared-state claim: `src/cli/runtime.ts:281–347`, `src/lifecycle/account-claim.ts:1–416` (`claimSharedLifecycleState` at 266–313), `src/auth/identity.ts:58–88`; CAS state: `src/sync/cas-push.ts:65–94` (`CasStatePaths` and `casStatePaths`), `src/sync/cas-snapshot.ts:37–81`; per-root baseline: `src/sync/baseline-store.ts:49–169`.
 
-Verified against yamedoff/ocbox-cli @ 3729e2ade026491044a2e21ea10adbe87170d2b5
+Verified against yamedoff/ocbox-cli @ 75b1f1c0da8296ca0bbef33956a84b71fbbb7466

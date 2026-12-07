@@ -39,4 +39,4 @@ Invalid identifiers, bad response shape, authentication/ownership failure, capab
 
 CRUD dispatch and strict schemas: `src/metadata/client.ts:109–285` (`createMetadataClient`, `runMetadataAction` and `dispatchMetadataAction`). Command base and flags: `src/metadata/command.ts:64–108`. Project get precedence and local refusal: `src/commands/project/get.ts:17–34`. Onboarding: `src/cli/runtime.ts:420–568`. Hosted reads: `src/hosted/session.ts:51–125`, `src/hosted/execution.ts:77–169`, `src/hosted/operation.ts:14–62`, `src/hosted/gpu.ts:54–93`, `src/hosted/billing.ts:46–104`, `src/metadata/sizes.ts:26–75`, `src/commands/snapshot/index.ts:193–199,371–405`. Hidden-feature refusal: `src/hosted/unavailable.ts:10–16`.
 
-Verified against yamedoff/ocbox-cli @ 3729e2ade026491044a2e21ea10adbe87170d2b5
+Verified against yamedoff/ocbox-cli @ 75b1f1c0da8296ca0bbef33956a84b71fbbb7466

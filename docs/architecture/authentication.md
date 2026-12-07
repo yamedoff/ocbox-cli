@@ -45,4 +45,4 @@ Sign-in errors map closed public server reasons to static text and retain a well
 
 Browser login/commit/status/logout: `src/auth/service.ts:196–283` (`AuthSessionService.login`), `294–315` (`#commit`), `341–448` (`status`), `450–572` (`logout`). Loopback listener: `src/auth/loopback.ts:173–272`. Endpoint derivation and validation: `src/auth/config.ts:111–270`, `src/auth/runtime.ts:88–121`. Protocol client: `src/auth/oauth-client.ts:322–427`. Credential generations and origin binding: `src/auth/token-manager.ts:322–385`, `src/auth/authenticated-client.ts:311–350`. Identity read and local status fast path: `src/auth/identity.ts:58–88` (`identityFromMe` and `readHostedIdentity`), `src/cli/fast-auth-status.ts:306–396` (`localAuthStatus` and `runFastAuthStatus`). Failure journal: `src/auth/diagnostics.ts:18–54`.
 
-Verified against yamedoff/ocbox-cli @ 3729e2ade026491044a2e21ea10adbe87170d2b5
+Verified against yamedoff/ocbox-cli @ 75b1f1c0da8296ca0bbef33956a84b71fbbb7466
