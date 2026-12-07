@@ -135,7 +135,14 @@ function safeOutcomeDetail(error: unknown): ExecutionOutcomeDetail | undefined {
       : error instanceof Error && error.cause instanceof OcboxError
         ? error.cause
         : undefined
-  return candidate === undefined ? undefined : { code: candidate.code, message: candidate.message }
+  if (candidate === undefined) return undefined
+  // biome-ignore lint/complexity/useLiteralKeys: Record index signature access
+  const nextStep = candidate.details?.['nextStep']
+  return {
+    code: candidate.code,
+    message: candidate.message,
+    ...(typeof nextStep === 'string' ? { nextStep } : {}),
+  }
 }
 
 /**

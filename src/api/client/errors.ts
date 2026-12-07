@@ -547,11 +547,10 @@ export function isErrorEnvelopeLike(value: unknown): value is ErrorEnvelopeLike 
 }
 
 /**
- * The flat refusal the API Worker answers for sign-in: `{code, reasonCode,
- * message, nextStep, retryable, requestId}` at the top level, with no `error`
- * wrapper. The OAuth routes and `/v1/me` use it, so a 401 there must reach the
- * CLI with the server's own reason and next step instead of a status-only
- * fallback.
+ * The flat refusal the API Worker answers for sign-in and some product errors:
+ * `{code, reasonCode, message, nextStep, retryable, requestId}` at the top
+ * level, with no `error` wrapper. Sign-in text remains CLI-owned, but other
+ * refusal codes keep their safe server reason and next step.
  */
 function flatRefusalOf(body: unknown): { readonly code: string } | null {
   if (body === null || typeof body !== 'object' || Array.isArray(body)) return null
@@ -560,7 +559,13 @@ function flatRefusalOf(body: unknown): { readonly code: string } | null {
   // suggestion conflicts with the compiler rule here.
   // biome-ignore lint/complexity/useLiteralKeys: Record index signature access
   const code = record['code']
-  return code === 'AUTH_REFUSED' || code === 'RATE_LIMITED' ? { code } : null
+  if (code === 'AUTH_REFUSED' || code === 'RATE_LIMITED') return { code }
+  if (typeof code !== 'string') return null
+  // A normal resource can have a top-level `code` too. An error-shaped body
+  // also carries its message; envelopeOf is only used at failure boundaries.
+  // biome-ignore lint/complexity/useLiteralKeys: Record index signature access
+  const message = record['message']
+  return typeof message === 'string' ? { code } : null
 }
 
 /** Extracts the server code/message/next step/requestId/retry hint from a generated body. */
@@ -578,21 +583,21 @@ export function envelopeOf(body: unknown): {
   if (!isErrorEnvelopeLike(body)) {
     const flat = flatRefusalOf(body)
     if (flat === null) return {}
-    // Only the closed reason code and the request reference travel. The flat
-    // body's own message and next step are server wording, and sign-in text is
-    // always the CLI's fixed catalogue (`serverAuthReason`).
     const record = body as Record<string, unknown>
-    // Index-signature access is required by TS4111; biome's useLiteralKeys
-    // suggestion conflicts with the compiler rule here.
     // biome-ignore lint/complexity/useLiteralKeys: Record index signature access
     const requestId = record['requestId']
-    // biome-ignore lint/complexity/useLiteralKeys: Record index signature access
-    const reasonCode = record['reasonCode']
-    return {
-      code: flat.code,
-      ...(typeof reasonCode === 'string' ? { reasonCode } : {}),
-      ...(typeof requestId === 'string' ? { requestId } : {}),
+    if (flat.code === 'AUTH_REFUSED') {
+      // Sign-in wording is always the CLI's fixed catalogue (`serverAuthReason`).
+      // biome-ignore lint/complexity/useLiteralKeys: Record index signature access
+      const reasonCode = record['reasonCode']
+      return {
+        code: flat.code,
+        ...(typeof reasonCode === 'string' ? { reasonCode } : {}),
+        ...(typeof requestId === 'string' ? { requestId } : {}),
+      }
     }
+    // Other flat refusals have exactly the wrapped error's safe field surface.
+    return envelopeOf({ error: record, requestId })
   }
   const error = body.error as {
     code?: unknown

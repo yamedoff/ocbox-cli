@@ -684,4 +684,105 @@ describe('hosted push conflict', () => {
     // The local-only edit is kept and pushed with the exclude command.
     expect(error.message).toContain('src/f1.txt')
   })
+
+  it('recovers a fast 503 after pull skipped a deletion and guides a later integrity refusal', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ocbox-hosted-push-partial-pull-'))
+    roots.push(root)
+    const localRoot = join(root, 'local')
+    await mkdir(localRoot)
+    await writeFile(join(localRoot, 'a.txt'), 'one')
+    await writeFile(join(localRoot, 'b.txt'), 'kept locally')
+    let remoteFiles = [file('a.txt', 'one'), file('b.txt', 'kept locally')]
+    let fullPlans = 0
+    let fastFailures = 0
+    let refuseFull = false
+    const { origin } = await serve((request, response) => {
+      if (request.path.endsWith('/source/cas/check')) {
+        const changed = (request.body['changedPaths'] as string[] | undefined) ?? []
+        return json(response, {
+          version: 3,
+          state: 'changed',
+          changedPaths: changed,
+          changedCount: changed.length,
+          editedPaths: [],
+          editedCount: 0,
+          replayed: false,
+        })
+      }
+      if (request.path.endsWith('/source/cas/fast')) {
+        fastFailures += 1
+        return json(
+          response,
+          {
+            code: 'SYNC_INTEGRITY',
+            message: 'The fast source delta was not accepted',
+            reasonCode: 'source_delta_mismatch',
+            nextStep: 'Apply the full source tree.',
+          },
+          503,
+        )
+      }
+      if (request.path.endsWith('/source/cas/plan')) {
+        fullPlans += 1
+        if (refuseFull) {
+          return json(
+            response,
+            { code: 'SYNC_INTEGRITY', message: 'The full source tree needs reconciliation' },
+            503,
+          )
+        }
+        return json(response, {
+          version: 2,
+          planId: `casdo_${'a'.repeat(30)}`,
+          state: 'uploading',
+          expiresAt: Date.now() + 60_000,
+          replayed: false,
+          missing: [],
+        })
+      }
+      if (request.path.endsWith('/source/cas/apply')) {
+        return json(response, {
+          version: 2,
+          planId: `casdo_${'a'.repeat(30)}`,
+          state: 'succeeded',
+          expiresAt: Date.now() + 60_000,
+          replayed: false,
+          fetchedBlobs: 0,
+          fetchedBytes: 0,
+        })
+      }
+      if (request.path.endsWith('/source/cas/snapshot')) {
+        const pages = [page(0, remoteFiles)]
+        return json(response, {
+          version: 2,
+          snapshotId: `cssnap_${'a'.repeat(30)}`,
+          state: 'succeeded',
+          expiresAt: Date.now() + 60_000,
+          replayed: false,
+          manifest: manifest(pages),
+          page: pages[0],
+        })
+      }
+      return json(response, { error: { code: 'NOT_FOUND', message: 'not found' } }, 404)
+    })
+    const context = await contextFor(origin, localRoot)
+
+    await runSyncApply(context, 'push', options)
+    expect(fullPlans).toBe(1)
+    remoteFiles = [file('a.txt', 'one')]
+    const pulled = await runSyncApply(context, 'pull', options)
+    expect(pulled.deletedFiles).toEqual([])
+    expect(await readFile(join(localRoot, 'b.txt'), 'utf8')).toBe('kept locally')
+
+    const recovered = await runSyncApply(context, 'push', options)
+    expect(recovered.applied).toBe(true)
+    expect(fastFailures).toBe(1)
+    expect(fullPlans).toBe(2)
+
+    refuseFull = true
+    await writeFile(join(localRoot, 'b.txt'), 'still kept locally')
+    const error = await runFailure(runSyncApply(context, 'push', options))
+    expect(error.code).toBe('SYNC_INTEGRITY')
+    expect(String(error.details?.['nextStep'])).toContain('ocbox sync diff')
+  })
 })

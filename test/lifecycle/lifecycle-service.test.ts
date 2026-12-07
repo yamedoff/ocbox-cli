@@ -468,6 +468,38 @@ describe('LifecycleService', () => {
     expect(all[0]?.session.state).toBe('destroyed')
   })
 
+  it.each(['active', 'stopped'] as const)(
+    'reconciles a stale error row to the observed %s state for list',
+    async (expected) => {
+      const directory = await temporaryDirectory()
+      const service = createService(directory)
+      await service.start()
+      if (expected === 'stopped') await service.stop()
+      const store = new LifecycleStore(directory, PROJECT_ID)
+      const selected = (await store.load()).activeSessionId
+      if (selected === null) throw new Error('Expected a selected Session')
+      await store.update((current) => {
+        const session = current.sessions[selected]
+        if (session === undefined) throw new Error('Expected the created Session')
+        current.sessions[selected] = {
+          ...session,
+          state: 'error',
+          currentOperationId: null,
+          updatedAt: UtcTimestampSchema.parse(new Date().toISOString()),
+        }
+        return current
+      })
+
+      const views = await createService(directory).list()
+
+      expect(views[0]?.session.state).toBe(expected)
+      expect(views[0]?.sandbox?.lifecycle.normalizedState).toBe(
+        expected === 'active' ? 'running' : 'stopped',
+      )
+      expect((await store.load()).sessions[selected]?.state).toBe(expected)
+    },
+  )
+
   it('returns typed registry errors for unknown and unavailable providers', async () => {
     const registry = new ProviderRegistry()
     expect(() => registry.resolve('missing')).toThrowError(OcboxError)

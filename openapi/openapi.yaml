@@ -58,6 +58,7 @@ x-error-codes:
   SOURCE_LIMIT_EXCEEDED: 422
   SYNC_CONFLICT: 409
   UNAUTHENTICATED: 401
+  UNSUPPORTED_MEDIA_TYPE: 415
   VALIDATION_ERROR: 422
 paths:
   /sizes:
@@ -144,6 +145,8 @@ paths:
           $ref: "#/components/responses/Conflict"
         "413":
           $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/ProductUnsupportedMediaType"
         "422":
           $ref: "#/components/responses/ValidationError"
         "429":
@@ -194,6 +197,8 @@ paths:
           $ref: "#/components/responses/Conflict"
         "413":
           $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/ProductUnsupportedMediaType"
         "422":
           $ref: "#/components/responses/ValidationError"
         "429":
@@ -224,6 +229,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+        "415":
+          $ref: "#/components/responses/ProductUnsupportedMediaType"
         "422":
           $ref: "#/components/responses/ValidationError"
         "429":
@@ -276,6 +283,8 @@ paths:
           $ref: "#/components/responses/Conflict"
         "413":
           $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/ProductUnsupportedMediaType"
         "422":
           $ref: "#/components/responses/ValidationError"
         "429":
@@ -324,6 +333,8 @@ paths:
           $ref: "#/components/responses/Conflict"
         "413":
           $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/ProductUnsupportedMediaType"
         "422":
           $ref: "#/components/responses/ValidationError"
         "429":
@@ -388,6 +399,8 @@ paths:
           $ref: "#/components/responses/Conflict"
         "413":
           $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/ProductUnsupportedMediaType"
         "422":
           $ref: "#/components/responses/ValidationError"
         "429":
@@ -488,6 +501,8 @@ paths:
         - $ref: "#/components/parameters/SessionId"
         - $ref: "#/components/parameters/IdempotencyKey"
       responses:
+        "200":
+          $ref: "#/components/responses/Operation"
         "202":
           $ref: "#/components/responses/Operation"
         "401":
@@ -689,6 +704,8 @@ paths:
           $ref: "#/components/responses/Conflict"
         "413":
           $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/ProductUnsupportedMediaType"
         "422":
           $ref: "#/components/responses/ValidationError"
         "429":
@@ -821,6 +838,8 @@ paths:
           $ref: "#/components/responses/Conflict"
         "413":
           $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/ProductUnsupportedMediaType"
         "422":
           $ref: "#/components/responses/ValidationError"
         "429":
@@ -866,6 +885,8 @@ paths:
           $ref: "#/components/responses/Conflict"
         "413":
           $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/ProductUnsupportedMediaType"
         "422":
           $ref: "#/components/responses/ValidationError"
         "429":
@@ -907,6 +928,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/CasSourceResult"
+        "415":
+          $ref: "#/components/responses/ProductUnsupportedMediaType"
   /sessions/{sessionId}/source/cas/check:
     post:
       operationId: checkSourceCas
@@ -940,6 +963,8 @@ paths:
           $ref: "#/components/responses/Conflict"
         "413":
           $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/ProductUnsupportedMediaType"
         "422":
           $ref: "#/components/responses/ValidationError"
         "429":
@@ -985,6 +1010,8 @@ paths:
           $ref: "#/components/responses/Conflict"
         "413":
           $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/ProductUnsupportedMediaType"
         "422":
           $ref: "#/components/responses/ValidationError"
         "429":
@@ -1024,6 +1051,8 @@ paths:
           $ref: "#/components/responses/Conflict"
         "413":
           $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/ProductUnsupportedMediaType"
         "422":
           $ref: "#/components/responses/ValidationError"
         "429":
@@ -1063,6 +1092,8 @@ paths:
           $ref: "#/components/responses/Conflict"
         "413":
           $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/ProductUnsupportedMediaType"
         "422":
           $ref: "#/components/responses/ValidationError"
         "429":
@@ -1072,7 +1103,7 @@ paths:
   /sessions/{sessionId}/source/cas/pull:
     post:
       operationId: createSourcePull
-      summary: Pull named source files from a CAS v2 box into the store
+      summary: Pull named source files from a box that supports snapshots into the store
       description: Requires a ses_ session and a snapshotId returned by createSourceSnapshot. Names one or more snapshot paths; the Session checks which part blobs the store lacks, uploads only those through short-lived PUT capabilities, verifies the box tree still matches the snapshot, and returns short-lived GET capabilities for the blobs. Each reply carries as many GET capabilities as fit under maxPageBytes and nextCursor when more remain; repeat the same pull (same idempotency key and paths) with that cursor until nextCursor is null. An unchanged tree uploads zero bytes; a file changed after the snapshot fails with source_tree_changed and leaves the store untouched. Replay the identical request key and body after response loss. A legacy box is refused with source_snapshot_requires_cas.
       tags:
         - Source
@@ -1108,6 +1139,8 @@ paths:
           $ref: "#/components/responses/Conflict"
         "413":
           $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/ProductUnsupportedMediaType"
         "422":
           $ref: "#/components/responses/ValidationError"
         "429":
@@ -1160,6 +1193,8 @@ paths:
           $ref: "#/components/responses/Conflict"
         "413":
           $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/ProductUnsupportedMediaType"
         "422":
           $ref: "#/components/responses/ValidationError"
         "429":
@@ -1192,6 +1227,8 @@ paths:
           $ref: "#/components/responses/Conflict"
         "413":
           $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/ProductUnsupportedMediaType"
         "422":
           $ref: "#/components/responses/ValidationError"
         "429":
@@ -1272,6 +1309,8 @@ paths:
           $ref: "#/components/responses/Conflict"
         "413":
           $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/ProductUnsupportedMediaType"
         "422":
           $ref: "#/components/responses/ValidationError"
         "429":
@@ -1320,6 +1359,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+        "415":
+          $ref: "#/components/responses/ProductUnsupportedMediaType"
         "422":
           $ref: "#/components/responses/ValidationError"
         "429":
@@ -1352,6 +1393,8 @@ paths:
           $ref: "#/components/responses/Conflict"
         "413":
           $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/ProductUnsupportedMediaType"
         "422":
           $ref: "#/components/responses/ValidationError"
         "429":
@@ -1423,6 +1466,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+        "415":
+          $ref: "#/components/responses/ProductUnsupportedMediaType"
         "422":
           $ref: "#/components/responses/ValidationError"
         "429":
@@ -1472,6 +1517,8 @@ paths:
           $ref: "#/components/responses/Unauthenticated"
         "404":
           $ref: "#/components/responses/NotFound"
+        "415":
+          $ref: "#/components/responses/ProductUnsupportedMediaType"
         "422":
           $ref: "#/components/responses/ValidationError"
         "429":
@@ -1518,7 +1565,7 @@ paths:
       tags:
         - Auth
       summary: Read the current browser session, or `null` when signed out.
-      description: "The web app checks whether a browser is signed in without treating \"signed out\" as an error: a live session cookie answers the session and user, and no session (or an expired one) answers the JSON literal `null` with a 200. It takes no body; a caller that posts one answers `405 auth_method_not_allowed` (this deployment does not enable Better Auth's POST form of the read), in the flat `AuthRefusal` envelope, not a retryable 500. A body sent to the GET is refused `415 auth_content_type_invalid` (an internal issue)."
+      description: "The web app checks whether a browser is signed in without treating \"signed out\" as an error: a live session cookie answers the session and user, and no session (or an expired one) answers the JSON literal `null` with a 200. It takes no body; a caller that posts one answers `405 auth_method_not_allowed` (this deployment does not enable Better Auth's POST form of the read), in the flat `AuthRefusal` envelope, not a retryable 500. A body sent to the GET is refused `415 auth_content_type_invalid`."
       security:
         - sessionCookie: []
       responses:
@@ -1552,7 +1599,7 @@ paths:
       tags:
         - Auth
       summary: List the signed-in account's sessions.
-      description: "The sessions the caller's cookie holds, newest first, as Better Auth's own list-sessions answers them: a bare array of session rows, each without a `user` beside it (unlike `/auth/get-session`, which nests the `session` and its `user`). Expired rows are left out. It requires a browser session: an unsigned caller answers `401 auth_session_required` in the flat `AuthRefusal` envelope, not a retryable 500. It takes no body; a body sent to the GET is refused `415 auth_content_type_invalid` (an internal issue)."
+      description: "The sessions the caller's cookie holds, newest first, as Better Auth's own list-sessions answers them: a bare array of session rows, each without a `user` beside it (unlike `/auth/get-session`, which nests the `session` and its `user`). Expired rows are left out. It requires a browser session: an unsigned caller answers `401 auth_session_required` in the flat `AuthRefusal` envelope, not a retryable 500. It takes no body; a body sent to the GET is refused `415 auth_content_type_invalid`."
       security:
         - sessionCookie: []
       responses:
@@ -1576,7 +1623,7 @@ paths:
       tags:
         - Auth
       summary: List the sign-in methods linked to the signed-in account.
-      description: "The Better Auth account rows (email and password, GitHub) the caller's cookie can sign in with; the account page reads them to show which methods exist. It requires a browser session: an unsigned caller answers `401 auth_session_required` in the flat `AuthRefusal` envelope. It takes no body; a body sent to the GET is refused `415 auth_content_type_invalid` (an internal issue)."
+      description: "The Better Auth account rows (email and password, GitHub) the caller's cookie can sign in with; the account page reads them to show which methods exist. It requires a browser session: an unsigned caller answers `401 auth_session_required` in the flat `AuthRefusal` envelope. It takes no body; a body sent to the GET is refused `415 auth_content_type_invalid`."
       security:
         - sessionCookie: []
       responses:
@@ -1602,7 +1649,7 @@ paths:
       tags:
         - Auth
       summary: End every session of the signed-in account.
-      description: "Deletes every session row the account holds, so each cookie is refused on its next call. It takes no body: a caller that sends one (any media type, any bytes) answers `415 auth_content_type_invalid` with `nextStep` \"Send the request with no body\", not a retryable 500 (an internal issue); a caller with no session answers `401 auth_session_required` in the flat `AuthRefusal` envelope."
+      description: "Deletes every session row the account holds, so each cookie is refused on its next call. It takes no body: a caller that sends one (any media type, any bytes) answers `415 auth_content_type_invalid` with `nextStep` \"Send the request with no body\", not a retryable 500; a caller with no session answers `401 auth_session_required` in the flat `AuthRefusal` envelope."
       security:
         - sessionCookie: []
       responses:
@@ -1621,7 +1668,7 @@ paths:
       tags:
         - Auth
       summary: End every other session of the signed-in account.
-      description: "Deletes every session row but the caller's own, so other devices are signed out and this cookie still works. It takes no body: a caller that sends one answers `415 auth_content_type_invalid` (an internal issue); a caller with no session answers `401 auth_session_required`."
+      description: "Deletes every session row but the caller's own, so other devices are signed out and this cookie still works. It takes no body: a caller that sends one answers `415 auth_content_type_invalid`; a caller with no session answers `401 auth_session_required`."
       security:
         - sessionCookie: []
       responses:
@@ -1723,7 +1770,7 @@ paths:
       tags:
         - CLIAuth
       summary: Revoke an access or refresh token.
-      description: "RFC 7009 revocation (`application/x-www-form-urlencoded` only). The client names itself with `client_id` and sends `token` with an optional `token_type_hint` (`access_token` or `refresh_token`); a confidential client registered with `client_secret_post` also sends `client_secret`, or uses HTTP Basic under `client_secret_basic`. A live token is deleted and the answer is 200 with an empty body; a token that belongs to another client answers 200 with the JSON literal `null` and is not revoked; a token that is not in the table is refused with 400 `invalid_request` and `error_description: token not found`. Revoking a refresh token ends its family."
+      description: RFC 7009 revocation (`application/x-www-form-urlencoded` only). The client names itself with `client_id` and sends `token` with an optional `token_type_hint` (`access_token` or `refresh_token`); a confidential client registered with `client_secret_post` also sends `client_secret`, or uses HTTP Basic under `client_secret_basic`. A live token is deleted and the answer is 200 with an empty body; a token that belongs to another client answers 200 with the JSON literal `null` and is not revoked; a token that is not in the table is refused with 400 `invalid_request` and a static `error_description`; provider detail is not returned. Revoking a refresh token ends its family.
       security: []
       requestBody:
         required: true
@@ -2249,8 +2296,14 @@ components:
         application/json:
           schema:
             $ref: "#/components/schemas/ErrorEnvelope"
+    ProductUnsupportedMediaType:
+      description: "A product JSON operation requires `Content-Type: application/json` when a JSON body is sent, and on a required-body operation. The nested ErrorEnvelope answers `415 api_content_type_invalid` and is not retryable. Bodiless operations, form bodies and explicitly non-JSON uploads are unaffected."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
     UnsupportedMediaType:
-      description: "The request body is in a media type this endpoint does not take. `nextStep` names the media types it accepts. Not retryable: sending the same body again cannot succeed. The Worker answers it as a flat `AuthRefusal` (`reasonCode: auth_content_type_invalid`, `code: AUTH_REFUSED`), not the product error envelope. On an endpoint that takes no body at all the same 415 answers a body sent anyway, with `nextStep` saying to send the request with no body (an internal issue)."
+      description: "The request body is in a media type this endpoint does not take. `nextStep` names the media types it accepts. Not retryable: sending the same body again cannot succeed. The Worker answers it as a flat `AuthRefusal` (`reasonCode: auth_content_type_invalid`, `code: AUTH_REFUSED`), not the product error envelope. On an endpoint that takes no body at all the same 415 answers a body sent anyway, with `nextStep` saying to send the request with no body."
       headers:
         Cache-Control:
           description: "`no-store`."
@@ -2261,7 +2314,7 @@ components:
           schema:
             $ref: "#/components/schemas/AuthRefusal"
     MethodNotAllowed:
-      description: "The endpoint does not expose this HTTP method. Not retryable: the answer is fixed by the route, not the request. The Worker answers it as a flat `AuthRefusal` (`reasonCode: auth_method_not_allowed`, `code: AUTH_REFUSED`), not the product error envelope (an internal issue). The one endpoint that registers a method this deployment does not enable is `POST /auth/get-session`: it answers 405 because `deferSessionRefresh` is off, and `GET` is the method it serves."
+      description: "The endpoint does not expose this HTTP method. Not retryable: the answer is fixed by the route, not the request. The Worker answers it as a flat `AuthRefusal` (`reasonCode: auth_method_not_allowed`, `code: AUTH_REFUSED`), not the product error envelope. The one endpoint that registers a method this deployment does not enable is `POST /auth/get-session`: it answers 405 because `deferSessionRefresh` is off, and `GET` is the method it serves."
       headers:
         Cache-Control:
           description: "`no-store`."
@@ -2398,7 +2451,7 @@ components:
           schema:
             $ref: "#/components/schemas/OAuthClientRegistration"
     OAuthClientRegistrationRefused:
-      description: "A refused registration: RFC 7591 §3.2.2 and RFC 6749's `error` and `error_description`, beside the Worker's own `code`, `reasonCode`, `message`, `nextStep`, `retryable` and `requestId`. Three families arrive as a 400 with their own RFC error: a bad redirect (`invalid_redirect_uri`), an unknown scope (`invalid_scope`), and a resource request (`invalid_target`). Everything the provider refuses as `invalid_client_metadata` — an unsupported grant or response type, `private_key_jwt` without a `jwks`, `subject_type: pairwise`, an unreadable field — answers `500 auth_unexpected`, with `error: invalid_client_metadata` still in the body; that answer is described on `OAuthClientRegistrationFailed`. A non-object JSON body answers the same 500; a body of any other media type answers `415 auth_content_type_invalid` instead."
+      description: "A refused registration: RFC 7591 §3.2.2 and RFC 6749's `error` with the Worker's static `error_description`, beside its own `code`, `reasonCode`, `message`, `nextStep`, `retryable` and `requestId`. A bad redirect (`invalid_redirect_uri`), an unknown scope (`invalid_scope`), a resource request (`invalid_target`), and invalid client metadata (`invalid_client_metadata`) all answer 400 and are not retryable. Invalid metadata includes unsupported grant or response types, `private_key_jwt` without a `jwks`, `subject_type: pairwise`, an unreadable field, and a non-object JSON body. A malformed JSON body answers 400; any other media type answers 415 `auth_content_type_invalid`."
       headers:
         Cache-Control:
           description: "`no-store`."
@@ -2409,7 +2462,7 @@ components:
           schema:
             $ref: "#/components/schemas/OAuthTokenError"
     OAuthClientRegistrationFailed:
-      description: "A registration the provider refused as `invalid_client_metadata` answers `500 auth_unexpected` today (the routing gap tracked as an internal issue): the Worker's translateJson (`workers/api/src/routes/auth.ts:427-480`) maps Better Auth's 400 to its own 500, yet keeps RFC 6749's `error` and `error_description` beside its flat `code`, `reasonCode`, `message`, `nextStep`, `retryable` and `requestId`. An unsupported grant or response type, `backchannel_logout_uri` (this deployment runs with the JWT plugin off), `private_key_jwt` without a `jwks`, `subject_type: pairwise` (no `pairwiseSecret` is configured), an unreadable field and a non-object body all answer this way; a wrong or missing content type answers `415 auth_content_type_invalid` instead. The body carries `error` and `error_description` when the provider rejected the metadata, and the flat fields alone when the JSON itself could not be read; this schema allows both."
+      description: An unexpected registration failure answers 500 `auth_unexpected` and is retryable. The flat refusal fields remain present; RFC 6749 `error` and `error_description` are included only when an OAuth error is known. Invalid client metadata, malformed input and unsupported media types are client errors and do not use this response.
       headers:
         Cache-Control:
           description: "`no-store`."
@@ -4927,7 +4980,7 @@ components:
           type: string
           format: uri
           maxLength: 2048
-          description: "This deployment refuses any value: the provider runs with its JWT plugin disabled, and a registration that sends one answers 500 `invalid_client_metadata`."
+          description: "This deployment refuses any value: the provider runs with its JWT plugin disabled, and a registration that sends one answers 400 `invalid_client_metadata`."
         backchannel_logout_session_required:
           type: boolean
           description: Refused together with `backchannel_logout_uri` for the same reason.
@@ -4951,7 +5004,7 @@ components:
           type: array
           minItems: 1
           maxItems: 8
-          description: "`authorization_code` and `refresh_token` are served unauthenticated. A union is reduced to the grants the server serves, which drops `implicit` from it: `[\"authorization_code\", \"refresh_token\"]` registers both, and `[\"refresh_token\", \"implicit\"]` registers with the subset `[\"refresh_token\"]`. Any union naming `client_credentials` is refused outright while the registration is unauthenticated, even when it also names `authorization_code` (`[\"authorization_code\", \"client_credentials\"]` answers 500 `invalid_client_metadata`, not a reduced subset; `authorize-QdQa8Sf6.mjs:5370-5376`), and a union with no served grant (`[\"implicit\"]` alone) is refused the same way (`authorize-QdQa8Sf6.mjs:5206-5213`). Defaults to `[\"authorization_code\"]`."
+          description: "`authorization_code` and `refresh_token` are served unauthenticated. A union is reduced to the grants the server serves: `[\"authorization_code\", \"refresh_token\"]` registers both, and `[\"refresh_token\", \"implicit\"]` registers the subset `[\"refresh_token\"]`. Any union naming `client_credentials` is refused outright while registration is unauthenticated, even beside an allowed grant (`[\"authorization_code\", \"client_credentials\"]` answers 400 `invalid_client_metadata`, not a reduced subset); a union with no served grant (`[\"implicit\"]` alone) is refused the same way. Defaults to `[\"authorization_code\"]`."
           items:
             type: string
             enum:
@@ -5013,7 +5066,7 @@ components:
           minimum: 0
         scope:
           type: string
-          description: "The scopes registered: always the full MCP scope set (`mcp:read mcp:write mcp:execute offline_access`), whatever the request asked for — the provider stores that set and never answers a narrower one (`authorize-QdQa8Sf6.mjs:5589-5593`). The token an app later obtains still carries only the scope its authorize request asks for and the user approves."
+          description: "The scopes registered: always the full MCP scope set (`mcp:read mcp:write mcp:execute offline_access`), whatever the request asked for. The token an app later obtains still carries only the scope its authorize request asks for and the user approves."
         client_name:
           type: string
           maxLength: 200
@@ -5047,7 +5100,7 @@ components:
         dpop_bound_access_tokens:
           type: boolean
     OAuthClientRegistrationFailure:
-      description: "The 500 answer to a registration. The provider's refusals keep RFC 6749's `error` and `error_description` (`invalid_client_metadata`), and the Worker adds its flat `code`, `reasonCode`, `message`, `nextStep`, `retryable` and `requestId`. Malformed JSON carries the flat fields only, with no `error` key. A body in a media type the endpoint does not take is not this answer: it is refused `415` (`UnsupportedMediaType`)."
+      description: An unexpected 500 answer to a registration. Known client-side metadata and request failures use the 400 response instead. The Worker adds its flat `code`, `reasonCode`, `message`, `nextStep`, `retryable` and `requestId`; known OAuth failures also carry `error` and static `error_description`. Wrong media types are refused 415 (`UnsupportedMediaType`).
       type: object
       additionalProperties: false
       required:

@@ -38,6 +38,7 @@ export type ExecutionOutcome =
 export interface ExecutionOutcomeDetail {
   readonly code: string
   readonly message: string
+  readonly nextStep?: string | undefined
 }
 
 export function outcomeForResult(result: ExecResult): ExecutionOutcome {

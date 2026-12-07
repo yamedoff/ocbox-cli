@@ -662,7 +662,7 @@ export async function runCasPush(
         if (error instanceof OcboxError && error.code === 'SYNC_CONFLICT')
           throw pushServerConflict(error, changedPaths, editedPaths)
         const fallback =
-          (error instanceof CasPlanRefused && error.code === 'SYNC_INTEGRITY') ||
+          (error instanceof OcboxError && error.code === 'SYNC_INTEGRITY') ||
           (error instanceof OcboxError &&
             error.code === 'CAPABILITY_UNSUPPORTED' &&
             !isCliOutdatedError(error))

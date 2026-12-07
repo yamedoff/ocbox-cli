@@ -27,6 +27,27 @@ try {
   )
   assert(stdout.includes('USAGE'), 'selected command must render its help')
   assert(!stderr.includes(poison), 'startup must not import unrelated commands')
+
+  const entry = join(directory, 'dist', 'index.js')
+  for (const [args, expected] of [
+    [['help'], 'preview'],
+    [['version'], 'opencloudbox/'],
+    [['-v'], 'opencloudbox/'],
+  ]) {
+    const alias = await promisify(execFile)(process.execPath, [entry, ...args], {
+      cwd: directory,
+      timeout: 30_000,
+      windowsHide: true,
+    })
+    assert(alias.stdout.includes(expected), `${args.join(' ')} alias must produce ${expected}`)
+  }
+  const help = await promisify(execFile)(process.execPath, [entry, '--help'], {
+    cwd: directory,
+    timeout: 30_000,
+    windowsHide: true,
+  })
+  assert(help.stdout.includes('preview'), 'root help must expose the preview topic')
+
   if (process.platform === 'win32') {
     const launchScript = `
       import assert from 'node:assert/strict';

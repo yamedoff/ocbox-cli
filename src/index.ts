@@ -59,14 +59,14 @@ async function runFastEntry(args: readonly string[]): Promise<number | undefined
   try {
     const [first] = args
     // A bare invocation prints root help, exactly as oclif does.
-    if (args.length === 0 || (first === '--help' && args.length === 1)) {
+    if (args.length === 0 || (args.length === 1 && (first === '--help' || first === 'help'))) {
       const { entryDirectory, rootHelpFromDisk } = await import('./cli/fast-help.js')
       const help = rootHelpFromDisk(entryDirectory(import.meta.url))
       if (help === undefined) return undefined
       process.stdout.write(help)
       return 0
     }
-    if (first === '--version') {
+    if (first === '--version' || first === 'version' || first === '-v') {
       const { entryDirectory, versionFromDisk } = await import('./cli/fast-help.js')
       const line = versionFromDisk(entryDirectory(import.meta.url))
       if (line === undefined) return undefined

@@ -9,6 +9,7 @@ import {
   resolveAuthEndpoints,
 } from '../../src/auth/runtime.js'
 import { DEFAULT_PROJECT_CONFIG } from '../../src/cli/runtime.js'
+import ProjectGet from '../../src/commands/project/get.js'
 import ProjectList from '../../src/commands/project/list.js'
 import { UtcTimestampSchema } from '../../src/domain/timestamps.js'
 import { DEFAULT_API_URL } from '../../src/providers/ocbox/defaults.js'
@@ -147,5 +148,63 @@ describe('project list command', () => {
     expect(process.exitCode ?? 0).toBe(0)
     expect(queries).toEqual([{ order: 'oldest' }])
     expect(output(stdoutSpy)).toContain('More: ocbox project list --order oldest --cursor page-2')
+  })
+})
+
+describe('project get project selection', () => {
+  it('uses --project-id, then --project, then opencloudbox.toml', async () => {
+    const paths: string[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: unknown) => {
+        const url = new URL(String(input))
+        paths.push(url.pathname)
+        const timestamp = new Date().toISOString()
+        return jsonResponse({
+          id: url.pathname.split('/').at(-1),
+          name: 'Selected project',
+          createdAt: timestamp,
+          updatedAt: timestamp,
+        })
+      }),
+    )
+
+    await ProjectGet.run(
+      [
+        '--config',
+        config,
+        '--state-dir',
+        state,
+        '--api-url',
+        DEFAULT_API_URL,
+        '--project',
+        'prj_flag',
+        '--project-id',
+        'prj_direct',
+      ],
+      { root: process.cwd() },
+    )
+    await ProjectGet.run(
+      [
+        '--config',
+        config,
+        '--state-dir',
+        state,
+        '--api-url',
+        DEFAULT_API_URL,
+        '--project',
+        'prj_flag',
+      ],
+      { root: process.cwd() },
+    )
+    await ProjectGet.run(['--config', config, '--state-dir', state, '--api-url', DEFAULT_API_URL], {
+      root: process.cwd(),
+    })
+
+    expect(paths).toEqual([
+      '/v1/projects/prj_direct',
+      '/v1/projects/prj_flag',
+      '/v1/projects/prj_current',
+    ])
   })
 })

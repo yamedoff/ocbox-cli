@@ -5,9 +5,8 @@ import { hostedFlags, mutationFlags } from '../../metadata/command.js'
 
 /** Create one hosted preview URL for a session port. */
 export default class PreviewCreate extends OcboxCommand {
-  /** Hidden until the hosted service serves it (see hostedFeatureUnavailable). */
-  static override hidden = true
-  static override description = 'Create a preview URL for a port on a hosted Session'
+  static override description =
+    'Create a preview URL for a port on a hosted Session (currently unavailable on hosted boxes)'
   static override flags = {
     ...hostedFlags,
     ...mutationFlags,

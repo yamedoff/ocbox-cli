@@ -710,16 +710,18 @@ describe('execution command runner', () => {
     expect(result.outcome.kind).toBe('remote_result')
   })
 
-  it('maps a bounded --timeout remote run to a timeout outcome (F7)', async () => {
+  it('prints a human timeout message when --timeout-seconds exits 124', async () => {
     const output = io()
-    const result = await runExecutionCommandResult(
-      ['--timeout', '100', '--', process.execPath, '-e', 'setInterval(() => {}, 1000)'],
+    const exitCode = await runExecutionCommand(
+      ['--timeout-seconds', '1', '--', process.execPath, '-e', 'setInterval(() => {}, 1000)'],
       () => target(),
       output,
     )
-    expect(result.started).toBe(true)
-    expect(result.outcome.kind).toBe('timeout')
-    expect(result.exitCode).toBe(124)
+    expect(exitCode).toBe(124)
+    expect(output.stdout.text()).toBe('')
+    expect(output.stderr.text()).toMatch(
+      /^execution [0-9a-f-]{36} accepted\nExecution timed out\n$/u,
+    )
   })
 
   it('marks a pre-start failure started:false while keeping the honest exit code', async () => {

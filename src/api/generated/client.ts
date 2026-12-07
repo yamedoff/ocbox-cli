@@ -1,8 +1,8 @@
 /**
  * Generated from openapi/openapi.yaml. DO NOT EDIT BY HAND.
  *
- * Pinned source commit: 9dfd282d6504bf31de7aed7051d0a833dcb88a9d
- * Pinned source SHA-256: 4addf9c83e252cc1feaf167e56efdd8c05acb5b9e2b021e696c857f72e1b318e
+ * Pinned source commit: e82267cc4a54eed48ffb09ebd6624c2577fe6142
+ * Pinned source SHA-256: 386830ff75cdb4b1e9397cfa0a649d714c3550054f3b66c263667e7708cf2a16
  * Regenerate with: pnpm run api:generate
  *
  * This file depends only on the standard Web Fetch surface provided by the

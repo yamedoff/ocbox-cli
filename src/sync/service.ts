@@ -911,6 +911,28 @@ function hostedUnsupported(command: string): OcboxError {
   )
 }
 
+/** Every hosted push integrity failure leaves an inspectable recovery step. */
+function hostedPushFailure(error: unknown): unknown {
+  if (
+    !(error instanceof OcboxError) ||
+    error.code !== 'SYNC_INTEGRITY' ||
+    typeof error.details?.['nextStep'] === 'string'
+  ) {
+    return error
+  }
+  return new OcboxError({
+    code: error.code,
+    message: error.message,
+    requestId: error.requestId,
+    ...(error.providerCode === undefined ? {} : { providerCode: error.providerCode }),
+    details: {
+      ...error.details,
+      nextStep:
+        'Run ocbox sync diff to compare the local and box trees, then resolve the differences and retry ocbox sync push.',
+    },
+  })
+}
+
 /**
  * Applies a one-way push or pull. Conflicts, blocked paths, unresolved recovery,
  * and unapproved deletions all fail closed before any target mutation.
@@ -924,10 +946,14 @@ export async function runSyncApply(
     if (mode === 'pull')
       return withSyncLock(context, options, () => runHostedPull(context, options))
     return withSyncLock(context, options, async () => {
-      if (context.casTransport === undefined) throw hostedUnsupported('push')
-      const view = await runCasPush(context, options)
-      const summary = await hostedPushSummary(context, options, view)
-      return summary === undefined ? view : { ...view, summary }
+      try {
+        if (context.casTransport === undefined) throw hostedUnsupported('push')
+        const view = await runCasPush(context, options)
+        const summary = await hostedPushSummary(context, options, view)
+        return summary === undefined ? view : { ...view, summary }
+      } catch (error) {
+        throw hostedPushFailure(error)
+      }
     })
   }
   if (mode === 'pull' && (options.keepLocal === true || options.overwriteLocal === true))

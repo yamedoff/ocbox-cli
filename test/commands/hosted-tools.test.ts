@@ -952,10 +952,10 @@ describe('operation cancel command', () => {
 })
 
 describe('hosted features the service does not serve yet', () => {
-  it('hides preview create and refuses without a request', async () => {
+  it('exposes preview create in help and refuses without a request', async () => {
     const fetchSpy = vi.fn()
     vi.stubGlobal('fetch', fetchSpy)
-    expect(PreviewCreate.hidden).toBe(true)
+    expect(PreviewCreate.hidden ?? false).toBe(false)
 
     await PreviewCreate.run([...runArguments(), '--session', 'ses_1', '--port', '8080'], {
       root: process.cwd(),
