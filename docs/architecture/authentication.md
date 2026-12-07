@@ -11,7 +11,7 @@ AuthSessionService implements a browser authorization-code login with S256 PKCE.
 - **Protocol endpoints** (`src/auth/config.ts`, `src/auth/runtime.ts`, `src/auth/oauth-client.ts`): issuer normalization, endpoint derivation and the OAuth token/revoke posts.
 - **Credentials and generations** (`src/auth/token-manager.ts`, `src/credentials/`): protected storage, binding checks and rotation under the gate.
 - **Authenticated transport** (`src/auth/authenticated-client.ts`, `src/auth/hosted-client.ts`): origin/subpath binding, the single 401 replay, timeout and response bounds.
-- **Identity and local status** (`src/auth/identity.ts`, `src/cli/fast-auth-status.ts`): `/v1/me`, subject scoping and the fast local `auth status`. The handwritten `getMe` requests `/v1/me`; the pinned generated client still names the retired `/v1/auth/me`, so identity reads use the handwritten route.
+- **Identity and local status** (`src/auth/identity.ts`, `src/cli/fast-auth-status.ts`): `/v1/me`, subject scoping and the fast local `auth status`. The handwritten `getMe` requests `/v1/me`; the vendored contract publishes the same route as `getMe`, so the handwritten method is a shape and failure-mapping seam over a published operation, not a replacement for a retired path.
 
 Login generates a code verifier and state, binds `127.0.0.1` on an OS-chosen port at `/callback`, opens (or prints) the browser authorization page, and accepts exactly one matching callback before exchanging the code. The listener rejects a wrong method, path or Host header (DNS rebinding), duplicated security parameters, an ambiguous `code`+`error` callback and a wrong state; it answers the browser with a small HTML page and closes on every completion path, including the five-minute login deadline.
 
@@ -43,6 +43,6 @@ Sign-in errors map closed public server reasons to static text and retain a well
 
 ## Code evidence
 
-Browser login/commit/status/logout: `src/auth/service.ts:196–283` (`AuthSessionService.login`), `294–315` (`#commit`), `341–448` (`status`), `450–549` (`logout`). Loopback listener: `src/auth/loopback.ts:173–272`. Endpoint derivation and validation: `src/auth/config.ts:111–259`, `src/auth/runtime.ts:88–121`. Protocol client: `src/auth/oauth-client.ts:322–420`. Credential generations and origin binding: `src/auth/token-manager.ts:322–385`, `src/auth/authenticated-client.ts:311–350`. Identity read and local status fast path: `src/auth/identity.ts:47–69`, `src/cli/fast-auth-status.ts:306–396` (`localAuthStatus` and `runFastAuthStatus`). Failure journal: `src/auth/diagnostics.ts:18–54`.
+Browser login/commit/status/logout: `src/auth/service.ts:196–283` (`AuthSessionService.login`), `294–315` (`#commit`), `341–448` (`status`), `450–572` (`logout`). Loopback listener: `src/auth/loopback.ts:173–272`. Endpoint derivation and validation: `src/auth/config.ts:111–270`, `src/auth/runtime.ts:88–121`. Protocol client: `src/auth/oauth-client.ts:322–427`. Credential generations and origin binding: `src/auth/token-manager.ts:322–385`, `src/auth/authenticated-client.ts:311–350`. Identity read and local status fast path: `src/auth/identity.ts:58–88` (`identityFromMe` and `readHostedIdentity`), `src/cli/fast-auth-status.ts:306–396` (`localAuthStatus` and `runFastAuthStatus`). Failure journal: `src/auth/diagnostics.ts:18–54`.
 
-Verified against yamedoff/ocbox-cli @ a2b7c5b515e6197487c9a187cc8177b5d160fb91
+Verified against yamedoff/ocbox-cli @ 3729e2ade026491044a2e21ea10adbe87170d2b5

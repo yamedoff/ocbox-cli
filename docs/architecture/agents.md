@@ -27,4 +27,4 @@ Unsupported versions, untrusted project configuration, managed hook locks, overl
 ## Code evidence
 Claude policy/setup/doctor/remove: `src/agents/claude-code/planner.ts:272–885`, `src/agents/claude-code/merge.ts:120–412`. Codex planning/apply/doctor: `src/agents/codex/planner.ts:452–814,1227–1277,1329–1576`, `src/commands/agent/setup.ts:51–193`. Routing: `src/agents/claude-code/hook.ts:115–151`, `src/agents/codex/hook-helper.ts:80–149`, `src/agents/codex/hook.ts:66–155`; command boundaries: `src/commands/agent/hook.ts:174–306`. Timeout and version constants: `src/agents/claude-code/timeouts.ts:32–73`, `src/agents/claude-code/version.ts:94–135`, `src/agents/codex/timeouts.ts:33–92`, `src/agents/codex/version.ts:136–203`.
 
-Verified against yamedoff/ocbox-cli @ a2b7c5b515e6197487c9a187cc8177b5d160fb91
+Verified against yamedoff/ocbox-cli @ 3729e2ade026491044a2e21ea10adbe87170d2b5
