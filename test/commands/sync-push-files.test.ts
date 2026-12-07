@@ -861,6 +861,9 @@ describe('sync push --files replaces the box tree', () => {
 
     expect(process.exitCode ?? 0).toBe(0)
     expect(calls).toHaveLength(1)
+    const stderr = output(stderrSpy)
+    expect(stderr).toContain('Warning: Source push replaces the box tree for --files')
+    expect(stderr).toContain('remote files omitted from this list are removed from the box')
   })
 
   it('leaves the human notice out of the structured modes', async () => {

@@ -24,6 +24,11 @@ export type ExecutionOutcome =
   | { readonly kind: 'timeout'; readonly result: ExecResult }
   | { readonly kind: 'cancelled'; readonly result: ExecResult | null }
   | {
+      readonly kind: 'user_error' | 'auth_error'
+      /** A safe, actionable validation, refusal, or authentication failure. */
+      readonly detail: ExecutionOutcomeDetail
+    }
+  | {
       readonly kind: 'infrastructure_error'
       readonly error: ExecutionInfrastructureError
       /**
@@ -54,6 +59,9 @@ export function exitCodeForExecution(outcome: ExecutionOutcome): number {
       return outcome.result.exitCode
     case 'timeout':
       return 124
+    case 'user_error':
+    case 'auth_error':
+      return 1
     case 'infrastructure_error':
       // An invalid Session ID is a user-correctable argument error, not an
       // infrastructure failure: every command answers it with exit 1.

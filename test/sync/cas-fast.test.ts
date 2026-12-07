@@ -12,7 +12,12 @@ import { ProjectIdSchema, SessionIdSchema } from '../../src/domain/ids.js'
 import { createCasTransport } from '../../src/providers/ocbox/cas.js'
 import { type CasPage, casHash } from '../../src/sync/cas-contract.js'
 import { addResendEntries, casStatePaths, readResendList } from '../../src/sync/cas-push.js'
-import { renderSyncApplied, runSyncApply, type SyncContext } from '../../src/sync/service.js'
+import {
+  renderSyncApplied,
+  runSyncApply,
+  runSyncDiff,
+  type SyncContext,
+} from '../../src/sync/service.js'
 import {
   fixedClock,
   MemoryCredentialStore,
@@ -130,6 +135,7 @@ async function contextFor(origin: string, localRoot: string): Promise<SyncContex
     protocol: protocolEndpointsFromIssuer(origin),
     tokens,
   })
+  const transport = createCasTransport(api, HOSTED_SESSION)
   return {
     providerName: 'ocbox',
     projectId: ProjectIdSchema.parse('11111111-1111-4111-8111-111111111111'),
@@ -137,7 +143,8 @@ async function contextFor(origin: string, localRoot: string): Promise<SyncContex
     stateDirectory: join(root, 'state'),
     localRoot,
     remoteRoot: join(root, 'remote'),
-    casTransport: createCasTransport(api, HOSTED_SESSION),
+    casTransport: transport,
+    casReadTransport: transport,
   }
 }
 
@@ -281,6 +288,70 @@ describe('CAS v3 fast re-sync', () => {
     expect(renderSyncApplied(view)).toContain('1 modification(s)')
   })
 
+  it('pushes a delete-then-re-add as a plain addition despite a stale box tombstone', async () => {
+    const local = await localRoot()
+    await writeFile(join(local, 'a.txt'), 'one')
+    let pages = [page(0, [file('a.txt', 'one')])]
+    const fastBodies: Record<string, unknown>[] = []
+    let checks = 0
+    const { origin } = await serve((request, response) => {
+      if (request.path.endsWith('/source/cas/check')) {
+        const check = checks++
+        json(response, {
+          version: 3,
+          state: 'changed',
+          changedPaths: check === 2 ? ['a.txt'] : [],
+          changedCount: check === 2 ? 1 : 0,
+          // The re-add check still names the deletion tombstone, although the
+          // box snapshot no longer contains the file.
+          editedPaths: check === 2 ? ['a.txt'] : [],
+          editedCount: check === 2 ? 1 : 0,
+          replayed: false,
+        })
+        return
+      }
+      if (request.path.endsWith('/source/cas/fast')) {
+        fastBodies.push(request.body)
+        json(response, {
+          version: 3,
+          state: 'applied',
+          fingerprint: request.body['fingerprint'],
+          missing: [],
+          writtenFiles: 1,
+          linkedFiles: 0,
+          removedFiles: 0,
+          fetchedBlobs: 0,
+          fetchedBytes: 0,
+          replayed: false,
+        })
+        return
+      }
+      if (!v2Routes(request, response, pages))
+        json(response, { error: { code: 'NOT_FOUND', message: 'not found' } }, 404)
+    })
+    const context = await contextFor(origin, local)
+    await runSyncApply(context, 'push', options)
+
+    await rm(join(local, 'a.txt'))
+    pages = [page(0, [])]
+    await runSyncApply(context, 'push', { ...options, delete: true, yes: true })
+    expect(fastBodies[0]?.['deletedPaths']).toEqual(['a.txt'])
+
+    await writeFile(join(local, 'a.txt'), 'recreated')
+    const diff = await runSyncDiff(context, { cliRules: [], pause: async () => {} })
+    expect(diff.additions).toEqual([{ side: 'local', kind: 'addition', path: 'a.txt' }])
+    expect(diff.deletions).toEqual([])
+    expect(diff.conflicts).toEqual([])
+
+    const view = await runSyncApply(context, 'push', options)
+    expect(view.additions).toEqual([{ side: 'local', kind: 'file', path: 'a.txt' }])
+    expect(fastBodies[1]?.['deletedPaths']).toEqual([])
+    expect(fastBodies[1]?.['files']).toEqual([
+      expect.objectContaining({ path: 'a.txt', type: 'file' }),
+    ])
+    expect(renderSyncApplied(view)).toContain('1 addition(s), 0 modification(s), 0 deletion(s)')
+  })
+
   it('never sends ignore-matched or secret-looking files in the fast apply', async () => {
     const local = await localRoot()
     await writeFile(join(local, 'a.txt'), 'one')
@@ -412,6 +483,80 @@ describe('CAS v3 fast re-sync', () => {
     expect(sent).toEqual(['a.txt', 'b.txt'])
     expect((await readResendList(resendPath)).size).toBe(0)
   })
+
+  it.each(['box addition', 'recreated'])(
+    'keeps a post-delete remote addition with %s content out of the tombstone bypass',
+    async (remoteContent) => {
+      const local = await localRoot()
+      await writeFile(join(local, 'a.txt'), 'one')
+      let pages = [page(0, [file('a.txt', 'one')])]
+      const fastBodies: Record<string, unknown>[] = []
+      let checks = 0
+      const { origin } = await serve((request, response) => {
+        if (request.path.endsWith('/source/cas/check')) {
+          const check = checks++
+          json(response, {
+            version: 3,
+            state: 'changed',
+            changedPaths: check === 2 ? ['a.txt'] : [],
+            changedCount: check === 2 ? 1 : 0,
+            editedPaths: check === 2 ? ['a.txt'] : [],
+            editedCount: check === 2 ? 1 : 0,
+            replayed: false,
+          })
+          return
+        }
+        if (request.path.endsWith('/source/cas/fast')) {
+          fastBodies.push(request.body)
+          json(response, {
+            version: 3,
+            state: 'applied',
+            fingerprint: request.body['fingerprint'],
+            missing: [],
+            writtenFiles: 0,
+            linkedFiles: 0,
+            removedFiles: 0,
+            fetchedBlobs: 0,
+            fetchedBytes: 0,
+            replayed: false,
+          })
+          return
+        }
+        if (!v2Routes(request, response, pages))
+          json(response, { error: { code: 'NOT_FOUND', message: 'not found' } }, 404)
+      })
+      const context = await contextFor(origin, local)
+      await runSyncApply(context, 'push', options)
+
+      // The delete makes both the client baseline and box tree empty before
+      // either side adds the path again.
+      await rm(join(local, 'a.txt'))
+      pages = [page(0, [])]
+      await runSyncApply(context, 'push', { ...options, delete: true, yes: true })
+      expect(fastBodies).toHaveLength(1)
+
+      await writeFile(join(local, 'a.txt'), 'recreated')
+      pages = [page(0, [file('a.txt', remoteContent)])]
+      const diff = await runSyncDiff(context, { cliRules: [], pause: async () => {} })
+      expect(diff.additions).toEqual([
+        { side: 'local', kind: 'addition', path: 'a.txt' },
+        { side: 'remote', kind: 'addition', path: 'a.txt' },
+      ])
+      if (remoteContent === 'recreated') expect(diff.conflicts).toEqual([])
+      else
+        expect(diff.conflicts).toEqual([
+          expect.objectContaining({ kind: 'both-changed', path: 'a.txt' }),
+        ])
+
+      await expect(runSyncApply(context, 'push', options)).rejects.toMatchObject({
+        code: 'SYNC_CONFLICT',
+        details: { paths: ['a.txt'] },
+      })
+      // Only the deletion was applied; neither a differing nor an equal-content
+      // box addition is overwritten by the local re-add.
+      expect(fastBodies).toHaveLength(1)
+    },
+  )
 
   it('falls back to the v2 cycle when the server has no check route', async () => {
     const local = await localRoot()

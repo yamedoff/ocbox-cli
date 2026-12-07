@@ -223,7 +223,7 @@ describe('ocbox exec surfaces the same configuration failure', () => {
 
     await Exec.run(runArguments('--', 'true'), { root: process.cwd() })
 
-    expect(process.exitCode).toBe(125)
+    expect(process.exitCode).toBe(1)
     const printed = output(stderrSpy)
     expect(printed).toContain('sandbvox')
     expect(printed).toContain(REMEDY)
@@ -233,24 +233,24 @@ describe('ocbox exec surfaces the same configuration failure', () => {
   it('missing configuration prints its recovery next step', async () => {
     await Exec.run(runArguments('--', 'true'), { root: process.cwd() })
 
-    expect(process.exitCode).toBe(125)
+    expect(process.exitCode).toBe(1)
     expect(output(stderrSpy)).toBe(
       'Workspace configuration was not found; run ocbox init\n' +
         'Next: Restore the workspace configuration with ocbox init, then rerun the command.\n',
     )
   })
 
-  it('--json carries the typed detail in the infrastructure envelope', async () => {
+  it('--json carries the typed detail in the user-error envelope', async () => {
     await writeFile(config, UNKNOWN_FIELD_CONFIG)
 
     await Exec.run(runArguments('--json', '--', 'true'), { root: process.cwd() })
 
-    expect(process.exitCode).toBe(125)
+    expect(process.exitCode).toBe(1)
     const envelope = JSON.parse(output(stdoutSpy)) as {
       outcome: string
       error?: { code?: unknown; message?: unknown }
     }
-    expect(envelope.outcome).toBe('infrastructure_error')
+    expect(envelope.outcome).toBe('user_error')
     expect(envelope.error?.code).toBe('CONFIG_INVALID')
     expect(String(envelope.error?.message)).toContain('sandbvox')
   })

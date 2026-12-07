@@ -33,7 +33,7 @@ export function rawSessionReference(input: readonly string[]): string | undefine
   return undefined
 }
 
-const HOST_VALUE_FLAGS = new Set(['config', 'state-dir'])
+const HOST_VALUE_FLAGS = new Set(['api-url', 'config', 'state-dir'])
 const HOST_BOOLEAN_FLAGS = new Set(['no-color'])
 
 /**

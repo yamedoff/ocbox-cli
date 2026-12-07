@@ -47,6 +47,16 @@ try {
     windowsHide: true,
   })
   assert(help.stdout.includes('preview'), 'root help must expose the preview topic')
+  assert(
+    help.stdout.includes('unavailable on hosted boxes'),
+    'root help must mark preview as unavailable on hosted boxes',
+  )
+  for (const step of ['auth login', 'init', 'start', 'sync push', 'exec -- npm test']) {
+    assert(
+      help.stdout.includes(`$ ocbox ${step}`),
+      `root help must include getting started: ${step}`,
+    )
+  }
 
   if (process.platform === 'win32') {
     const launchScript = `

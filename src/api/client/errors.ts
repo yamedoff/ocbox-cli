@@ -398,7 +398,7 @@ export function mapApiFailureToOcboxError(input: ApiFailureInput): OcboxError {
   if (code === 'INVALID_GRANT') {
     return build('AUTH_REQUIRED', 'Authentication is required; run `ocbox auth login`')
   }
-  if (status === 403 || code === 'FORBIDDEN' || code === 'CSRF_TOKEN_INVALID') {
+  if (code === 'FORBIDDEN' || code === 'CSRF_TOKEN_INVALID') {
     return build('AUTH_FORBIDDEN', 'The hosted service refused the authenticated request')
   }
   if (status === 404) {

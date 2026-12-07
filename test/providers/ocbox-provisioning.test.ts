@@ -397,6 +397,36 @@ describe('hosted asynchronous lifecycle', () => {
     ).rejects.toMatchObject({ code: 'PROVIDER_RATE_LIMIT', details: { retryAfterSeconds: 7 } })
   })
 
+  it('settles destroy promptly for a terminal admission-denied Session', async () => {
+    const { api } = await seededApi(async (input, init) => {
+      const url = String(input)
+      if (init?.method === 'POST')
+        return jsonResponse(hostedOperationFixture({ kind: 'session_destroy' }), 202)
+      if (url.includes('/operations/'))
+        return jsonResponse(hostedOperationFixture({ kind: 'session_destroy' }))
+      if (url.includes('/sessions/'))
+        return jsonResponse(
+          hostedSessionFixture({
+            normalizedState: 'failed',
+            rawState: 'admission_denied',
+            primarySandboxId: null,
+            sandboxes: [],
+          }),
+        )
+      return jsonResponse({ id: HOSTED_PROJECT })
+    })
+    const { provider, wait } = providerFor(api)
+    seed(provider)
+
+    const destroyed = await provider.destroy(
+      operationContext() as never,
+      { sandboxId: LOCAL_IDS.sandbox } as never,
+    )
+
+    expect(destroyed.sandbox.lifecycle.normalizedState).toBe('deleted')
+    expect(wait.sleeps).toEqual([])
+  })
+
   it.each([202, 503])('waits for delayed deletion after destroy status %i', async (status) => {
     let requested = false
     let confirmationPolls = 0

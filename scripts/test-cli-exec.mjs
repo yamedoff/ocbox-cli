@@ -146,6 +146,33 @@ try {
   assert.equal(explicit.code, 0)
   assert.equal(explicit.stdout.toString('utf8'), 'explicit')
 
+  // Both host API URL spellings are consumed before --; everything after it
+  // remains remote argv, including a token with the same flag name.
+  for (const apiFlag of [['--api-url', 'http://127.0.0.1:9'], ['--api-url=http://127.0.0.1:9']]) {
+    const apiUrl = await run(
+      [
+        'exec',
+        '--json',
+        ...apiFlag,
+        ...runtimeFlags,
+        '--',
+        process.execPath,
+        '-e',
+        'process.stdout.write(process.argv.at(-1))',
+        '--',
+        '--api-url=remote-argument',
+      ],
+      { cwd: projectDirectory },
+    )
+    assert.equal(apiUrl.code, 0)
+    const envelope = parseEnvelope(apiUrl.stdout)
+    assert.equal(envelope.stdout.encoding, 'base64')
+    assert.equal(
+      Buffer.from(envelope.stdout.data, 'base64').toString('utf8'),
+      '--api-url=remote-argument',
+    )
+  }
+
   // 4. Non-secret `--env` and a positive `--timeout` validate before execution.
   const environment = await run(
     [
@@ -225,7 +252,8 @@ try {
     ['exec', '--json', ...runtimeFlags, '--', process.execPath, '-e', 'process.exit(0)'],
     { cwd: projectDirectory },
   )
-  assert.equal(stopped.code, 125)
+  assert.equal(stopped.code, 1)
+  assert.equal(parseEnvelope(stopped.stdout).outcome, 'user_error')
   assert.equal(parseEnvelope(stopped.stdout).error.code, 'INVALID_STATE')
   const afterPause = parseEnvelope(
     (await run(['status', ...runtimeFlags, '--json'], { cwd: projectDirectory })).stdout,
@@ -238,7 +266,7 @@ try {
     ['exec', '--shell', 'printf nope', ...runtimeFlags, '--', 'printf', 'nope'],
     { cwd: projectDirectory },
   )
-  assert.equal(conflict.code, 125)
+  assert.equal(conflict.code, 1)
 
   if (!isWindows) {
     const shell = await run(['exec', '--shell', 'printf shell-ok', ...runtimeFlags], {

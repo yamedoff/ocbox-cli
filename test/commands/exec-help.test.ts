@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import Exec, { hostedExecutionIdForSandbox } from '../../src/commands/exec.js'
+import Exec, { executionTokens, hostedExecutionIdForSandbox } from '../../src/commands/exec.js'
 import Pause from '../../src/commands/pause.js'
 import SyncDiff from '../../src/commands/sync/diff.js'
 import SyncPull from '../../src/commands/sync/pull.js'
@@ -33,6 +33,22 @@ describe('exec help', () => {
     expect(hostedExecutionIdForSandbox(mappings, 'sandbox')).toBe('exec_hosted')
     expect(hostedExecutionIdForSandbox(mappings, 'missing')).toBeUndefined()
     expect(hostedExecutionIdForSandbox(mappings, undefined)).toBeUndefined()
+  })
+
+  it('consumes both API URL flag forms before -- and preserves remote argv', () => {
+    expect(
+      executionTokens([
+        '--api-url',
+        'https://api.example.test',
+        '--',
+        'tool',
+        '--api-url',
+        'remote',
+      ]),
+    ).toEqual(['--', 'tool', '--api-url', 'remote'])
+    expect(
+      executionTokens(['--api-url=https://api.example.test', '--json', '--', 'tool', '--json']),
+    ).toEqual(['--json', '--', 'tool', '--json'])
   })
 
   it('states the timeout unit with an example and hides the deprecated alias', () => {

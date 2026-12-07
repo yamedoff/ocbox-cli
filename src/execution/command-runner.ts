@@ -98,19 +98,50 @@ function requestedOutputMode(input: readonly string[]): ExecutionOutputMode {
   return mode
 }
 
+const AUTH_OUTCOME_CODES: ReadonlySet<string> = new Set([
+  'AUTH_REQUIRED',
+  'AUTH_EXPIRED',
+  'AUTH_FORBIDDEN',
+  'PROVIDER_AUTH',
+])
+
+const USER_OUTCOME_CODES: ReadonlySet<string> = new Set([
+  'EXECUTION_ARGUMENT_INVALID',
+  'EXECUTION_CONTEXT_INVALID',
+  'INVALID_SPEC',
+  'INVALID_STATE',
+  'CONFIG_INVALID',
+  'CAPABILITY_UNSUPPORTED',
+  'PROVIDER_QUOTA',
+  'PAYMENT_REQUIRED',
+  'INSUFFICIENT_CREDITS',
+  'USAGE_LIMIT',
+  'NETWORK_POLICY_DENIED',
+  'PREVIEW_UNAVAILABLE',
+])
+
+/** Converts safe validation/auth failures without hiding genuine infrastructure errors. */
+function classifyInfrastructureOutcome(
+  outcome: Extract<ExecutionOutcome, { kind: 'infrastructure_error' }>,
+): ExecutionOutcome {
+  const detail = outcome.detail ?? safeOutcomeDetail(outcome.error)
+  if (detail === undefined) return outcome
+  if (AUTH_OUTCOME_CODES.has(detail.code)) return { kind: 'auth_error', detail }
+  if (USER_OUTCOME_CODES.has(detail.code)) return { kind: 'user_error', detail }
+  return { ...outcome, detail }
+}
+
 function beforeStartFailure(error: unknown): ExecutionCompletion {
   const detail = safeOutcomeDetail(error)
-  return {
-    outcome: {
-      kind: 'infrastructure_error',
-      error:
-        error instanceof ExecutionInfrastructureError
-          ? error
-          : new ExecutionInfrastructureError('before_start', error),
-      ...(detail === undefined ? {} : { detail }),
-    },
-    output: null,
-  }
+  const outcome = classifyInfrastructureOutcome({
+    kind: 'infrastructure_error',
+    error:
+      error instanceof ExecutionInfrastructureError
+        ? error
+        : new ExecutionInfrastructureError('before_start', error),
+    ...(detail === undefined ? {} : { detail }),
+  })
+  return { outcome, output: null }
 }
 
 /**
@@ -318,14 +349,10 @@ export async function runExecutionCommandResult(
       }
     }
     const settled = await Promise.race([run.completion, repeatedInterrupt])
-    const detail =
-      settled.outcome.kind === 'infrastructure_error'
-        ? (settled.outcome.detail ?? safeOutcomeDetail(settled.outcome.error))
-        : undefined
     const completion =
-      detail === undefined || settled.outcome.kind !== 'infrastructure_error'
-        ? settled
-        : { ...settled, outcome: { ...settled.outcome, detail } }
+      settled.outcome.kind === 'infrastructure_error'
+        ? { ...settled, outcome: classifyInfrastructureOutcome(settled.outcome) }
+        : settled
     terminal = true
     terminalStreamAccepted = true
     await writeExecutionCompletion(mode, completion, io.stdout, io.stderr, { executionId })
