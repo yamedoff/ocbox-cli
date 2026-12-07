@@ -1,7 +1,45 @@
+import { constants } from 'node:fs'
+import { access } from 'node:fs/promises'
+import { dirname } from 'node:path'
 import { Flags } from '@oclif/core'
+import { newRequestId } from '../auth/errors.js'
 import { OcboxCommand, runtimeFlags } from '../cli/base-command.js'
-import { initializeProject, type ProjectInitialization } from '../cli/runtime.js'
+import {
+  initializeProject,
+  type ProjectInitialization,
+  resolveConfigPath,
+  type RuntimeFlags,
+} from '../cli/runtime.js'
+import { OcboxError } from '../errors/index.js'
+import { LocalOcboxError } from '../errors/local-error.js'
 import { providerNotice } from '../errors/messages.js'
+
+function configWriteError(error: unknown): unknown {
+  const code = (error as NodeJS.ErrnoException).code
+  if (code !== 'EACCES' && code !== 'EPERM') return error
+  return new LocalOcboxError(
+    new OcboxError({
+      code: 'CONFIG_INVALID',
+      message: `Cannot write opencloudbox.toml: permission denied (${code}); make the file or its parent directory writable and rerun ocbox init.`,
+      requestId: newRequestId(),
+    }),
+  )
+}
+
+async function verifyConfigWritable(flags: RuntimeFlags): Promise<void> {
+  const path = resolveConfigPath(flags)
+  try {
+    await access(path, constants.W_OK)
+    return
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw configWriteError(error)
+  }
+  try {
+    await access(dirname(path), constants.W_OK | constants.X_OK)
+  } catch (error) {
+    throw configWriteError(error)
+  }
+}
 
 function initializationMessage(result: ProjectInitialization): string {
   if (result.status === 'validated') return 'Validated opencloudbox.toml'
@@ -33,6 +71,7 @@ export default class Init extends OcboxCommand {
     const { flags } = await this.parse(Init)
     let result: ProjectInitialization | undefined
     await this.emitResult(flags, 'project.initialized', initializationMessage, async () => {
+      await verifyConfigWritable(flags)
       result = await initializeProject(flags)
       return result
     })

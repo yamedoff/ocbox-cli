@@ -2,7 +2,10 @@ import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import type { SandboxSpec } from '../../src/domain/spec.js'
+import { hostedSpecification } from '../../src/providers/ocbox/hosted-specification.js'
 import { HostedSessionSchema } from '../../src/providers/ocbox/wire.js'
+import { testSpec } from './doubles.js'
 
 describe('pinned hosted contract', () => {
   it('pins the reviewed OpenAPI artifact without drift', () => {
@@ -98,5 +101,26 @@ describe('pinned hosted contract', () => {
     expect(parsed.success).toBe(true)
     expect(parsed.success ? parsed.data.normalizedState : null).toBe('failed')
     expect(parsed.success ? parsed.data.failure?.reasonCode : null).toBe('user_active_limit')
+  })
+
+  it('maps the hosted public scalar effective fields onto the full specification', () => {
+    const requested = testSpec() as SandboxSpec
+    const result = hostedSpecification(
+      requested,
+      { cpu: 2, memory: 4096, region: 'eu-west', runtime: 'managed', lifetimeSeconds: 1800 },
+      '2026-09-12T10:02:00.000Z',
+      { lifetimeSeconds: 1800 },
+      { lifetimeSeconds: 1800 },
+    )
+    const effective = result.effective
+    expect(effective).not.toBeNull()
+    expect(effective?.cpu.millicores).toBe(2000)
+    expect(effective?.memory.bytes).toBe(4096 * 2 ** 20)
+    expect(effective?.region).toBe('eu-west')
+    expect(effective?.image).toEqual(testSpec()['image'])
+    expect(effective?.lifecycle.maximumRuntimeMilliseconds).toBe(1_800_000)
+    expect(effective?.lifecycle.autoDestroyAfterMilliseconds).toBeNull()
+    expect(result.requested.lifecycle.maximumRuntimeMilliseconds).toBe(1_800_000)
+    expect(result.effectiveObservedAt).toBe('2026-09-12T10:02:00.000Z')
   })
 })
