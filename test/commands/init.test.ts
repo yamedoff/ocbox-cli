@@ -1,3 +1,4 @@
+import { constants } from 'node:fs'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
@@ -12,6 +13,31 @@ import Init from '../../src/commands/init.js'
 import { DEFAULT_PROJECT_CONFIG } from '../../src/cli/runtime.js'
 import { UtcTimestampSchema } from '../../src/domain/timestamps.js'
 import { DEFAULT_API_URL } from '../../src/providers/ocbox/defaults.js'
+
+const filesystem = vi.hoisted(() => ({
+  denyConfigAccess: false,
+  missingConfigPath: undefined as string | undefined,
+  accessModes: [] as number[],
+}))
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>()
+  return {
+    ...actual,
+    access: async (path: Parameters<typeof actual.access>[0], mode?: number) => {
+      filesystem.accessModes.push(mode ?? 0)
+      if (String(path) === filesystem.missingConfigPath) {
+        throw Object.assign(new Error('ENOENT: missing configuration'), { code: 'ENOENT' })
+      }
+      if (filesystem.denyConfigAccess) {
+        throw Object.assign(new Error("EACCES: permission denied, open '/refused/config'"), {
+          code: 'EACCES',
+        })
+      }
+      return actual.access(path, mode)
+    },
+  }
+})
 
 const NOT_LOGGED_IN_MESSAGE =
   'Not logged in. Run `ocbox auth login`, or pass --provider fake to use the local test harness (nothing runs remotely).'
@@ -74,6 +100,9 @@ function jsonResponse(body: unknown, status = 200): Response {
 }
 
 beforeEach(() => {
+  filesystem.denyConfigAccess = false
+  filesystem.missingConfigPath = undefined
+  filesystem.accessModes.length = 0
   process.exitCode = 0
   stdoutSpy = vi.spyOn(process.stdout, 'write').mockReturnValue(true)
   stderrSpy = vi.spyOn(process.stderr, 'write').mockReturnValue(true)
@@ -93,6 +122,30 @@ afterEach(async () => {
 })
 
 describe('init command', () => {
+  it('verifies config writability before any hosted project call', async () => {
+    const root = await temporaryRoot()
+    const config = join(root, 'opencloudbox.toml')
+    const state = await logIn(root)
+    const fetchMock = vi.fn(async () => jsonResponse({ data: [], nextCursor: null }))
+    vi.stubGlobal('fetch', fetchMock)
+    filesystem.denyConfigAccess = true
+    filesystem.missingConfigPath = config
+
+    await Init.run(['--config', config, '--state-dir', state, '--api-url', DEFAULT_API_URL], {
+      root: process.cwd(),
+    })
+
+    expect(process.exitCode).toBe(1)
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(filesystem.accessModes).toEqual([constants.W_OK, constants.W_OK | constants.X_OK])
+    expect(output(stdoutSpy)).toBe('')
+    expect(output(stderrSpy)).toBe(
+      'Cannot write opencloudbox.toml: permission denied (EACCES); make the file or its parent directory writable and rerun ocbox init.\n',
+    )
+    expect(output(stderrSpy)).not.toContain("open [LOCAL_PATH]'")
+    await expect(readFile(config, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
   it('fails closed without a login when --provider is omitted', async () => {
     const root = await temporaryRoot()
     const config = join(root, 'opencloudbox.toml')

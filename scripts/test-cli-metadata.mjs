@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import { execFile, spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { chmod, chown, mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { createConnection } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -332,7 +333,7 @@ const server = createServer(async (request, response) => {
     .end(JSON.stringify(result))
 })
 
-async function run(args, extraEnvironment = {}, fails = false) {
+async function run(args, extraEnvironment = {}, fails = false, processOptions = {}) {
   let output
   const separator = args.indexOf('--')
   const commonFlags = ['--json', '--state-dir', stateRoot]
@@ -349,6 +350,7 @@ async function run(args, extraEnvironment = {}, fails = false) {
         env: { ...environment, ...extraEnvironment },
         timeout: 30_000,
         windowsHide: true,
+        ...processOptions,
       },
     )
     assert(!fails, 'command must fail closed')
@@ -565,6 +567,50 @@ try {
   const destroyed = await run(['destroy', '--yes'])
   assert.equal(destroyed.data.session.state, 'destroyed')
   assert(deletionPolls >= 3, 'destroy must wait for delayed confirmation')
+  if (process.platform !== 'win32' && process.getuid && process.getgid) {
+    const privileged = process.getuid() === 0
+    const uid = privileged ? 65534 : process.getuid()
+    const gid = privileged ? 65534 : process.getgid()
+    const writeOnly = join(temporary, 'write-only')
+    const writeOnlyConfig = join(writeOnly, 'opencloudbox.toml')
+    await mkdir(writeOnly)
+    if (privileged) {
+      await chmod(temporary, 0o755)
+      await chown(writeOnly, uid, gid)
+      await promisify(execFile)('chown', ['-R', `${uid}:${gid}`, platformRoot, stateRoot])
+    }
+    await chmod(writeOnly, 0o200)
+    const probeSource =
+      "const {access}=await import('node:fs/promises');try{await access(process.argv[1],Number(process.argv[2]));process.stdout.write('ok')}catch(error){process.stdout.write(error.code)}"
+    const probeAccess = async (mode) =>
+      (
+        await promisify(execFile)(
+          process.execPath,
+          ['--input-type=module', '-e', probeSource, writeOnly, String(mode)],
+          { env: baseEnvironment, uid, gid },
+        )
+      ).stdout.trim()
+    assert.equal(await probeAccess(constants.W_OK), 'ok')
+    assert.equal(await probeAccess(constants.W_OK | constants.X_OK), 'EACCES')
+    onboardingCreated = false
+    responseMode = 'onboarding'
+    const beforeWriteOnlyInit = calls.length
+    let refusal
+    try {
+      refusal = await run(['init', '--config', writeOnlyConfig], {}, true, { uid, gid })
+      assert.equal(calls.length, beforeWriteOnlyInit, 'EACCES must precede every HTTP call')
+      assert.equal(onboardingCreated, false, 'EACCES must not create a hosted project')
+    } finally {
+      await chmod(writeOnly, 0o700)
+    }
+    assert.equal(refusal.data.code, 'CONFIG_INVALID')
+    assert.equal(
+      refusal.data.message,
+      'Cannot write opencloudbox.toml: permission denied (EACCES); make the file or its parent directory writable and rerun ocbox init.',
+    )
+    await assert.rejects(readFile(writeOnlyConfig), { code: 'ENOENT' })
+    console.log(`Init native write-only-parent regression passed as uid ${uid} (parent mode 0200)`)
+  }
   responseMode = 'normal'
   const callCount = calls.length
   await metadata.save({ ...binding, issuer: 'https://foreign.test' })
