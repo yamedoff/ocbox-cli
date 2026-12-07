@@ -41,8 +41,9 @@ export function parseCodexAdapterManifest(source: string): CodexAdapterManifest 
   let parsed: unknown
   try {
     parsed = JSON.parse(source)
-  } catch {
-    throw corruptManifest()
+  } catch (error) {
+    if (error instanceof SyntaxError) throw corruptManifest()
+    throw error
   }
   const result = CodexAdapterManifestSchema.safeParse(parsed)
   if (!result.success) throw corruptManifest()

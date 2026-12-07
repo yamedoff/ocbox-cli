@@ -3,8 +3,8 @@ import { describe, expect, it } from 'vitest'
 import { shellJoinArgv, shellQuote, shellQuoteIfNeeded } from '../../src/platform/shell-quote.js'
 
 /**
- * The join contract for a shell string built from structured argv (Mega Fix
- * 1C-2, finding #23). The hosted create route takes one command string, so a
+ * The join contract for a shell string built from structured argv. The hosted
+ * create route takes one command string, so a
  * structured `ocbox exec -- ARGV` is joined into one. The join must be the
  * inverse of a POSIX shell's word split: read back by `sh -c`, it yields the
  * same argv, and a plain word is emitted bare so a deployment allowlist that

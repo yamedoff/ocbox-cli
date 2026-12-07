@@ -5,7 +5,7 @@ import { MAX_SYNC_BYTES, MAX_SYNC_FILE_BYTES } from '../../src/sync/manifest.js'
 import { PUSH_FILES_MAX_DECODED_BYTES } from '../../src/sync/push-files.js'
 
 /**
- * Binary size units and CAS limits (Mega Fix 1C-2, finding #26).
+ * Binary size units and CAS limits.
  *
  * Every figure is binary: 1 MiB is 1,048,576 bytes and 1 GiB is 1,073,741,824
  * bytes. The CLI's caps are the same numbers the hosted CAS v2 service

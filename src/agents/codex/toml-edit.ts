@@ -1,3 +1,4 @@
+import type { MutableDocument } from './document.js'
 import { parse, stringify } from 'smol-toml'
 import { type CodexJsonValue, deepEqual, isRecord } from './document.js'
 import {
@@ -277,7 +278,8 @@ function enumerateGroupSites(text: string, sections: readonly TomlSection[]): Gr
         }
       }
     } catch {
-      void 0
+      index = next - 1
+      continue
     }
     index = next - 1
   }
@@ -377,13 +379,15 @@ function replaceHooksRegion(
   return { text: `${text.slice(0, start)}${replacement}${text.slice(end)}`, strategy: 'region' }
 }
 
-function applyHooksEdit(regionText: string, edit: TomlHooksEdit): Record<string, unknown> | null {
-  let document: Record<string, unknown>
+function applyHooksEdit(regionText: string, edit: TomlHooksEdit): MutableDocument | null {
+  let parsed: unknown
   try {
-    document = parse(regionText) as Record<string, unknown>
+    parsed = parse(regionText)
   } catch {
     return null
   }
+  if (!isRecord(parsed)) return null
+  const document = parsed
   const table = readHooksTable(document)
   if (table === null) return null
   for (const fragment of edit.remove) {

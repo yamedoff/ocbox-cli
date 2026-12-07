@@ -1,3 +1,4 @@
+import type { MutableDocument } from './document.js'
 import { parse, stringify } from 'smol-toml'
 import { isRecord } from './document.js'
 import { CodexAdapterError } from './errors.js'
@@ -11,7 +12,7 @@ function tooLarge(source: string): boolean {
 export function parseTomlDocument(
   source: string | null,
   label = 'config.toml',
-): Record<string, unknown> | null {
+): MutableDocument | null {
   if (source === null) return null
   if (tooLarge(source)) {
     throw new CodexAdapterError({
@@ -34,7 +35,7 @@ export function parseTomlDocument(
   }
 }
 
-export function serializeTomlDocument(document: Record<string, unknown>): string {
+export function serializeTomlDocument(document: MutableDocument): string {
   if (Object.keys(document).length === 0) return ''
   return stringify(document)
 }
@@ -42,7 +43,7 @@ export function serializeTomlDocument(document: Record<string, unknown>): string
 export function parseHooksJsonDocument(
   source: string | null,
   label = 'hooks.json',
-): Record<string, unknown> | null {
+): MutableDocument | null {
   if (source === null || source.trim().length === 0) return null
   if (tooLarge(source)) {
     throw new CodexAdapterError({
@@ -54,7 +55,8 @@ export function parseHooksJsonDocument(
   let parsed: unknown
   try {
     parsed = JSON.parse(source)
-  } catch {
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error
     throw new CodexAdapterError({
       code: 'CODEX_HOOKS_INVALID',
       message: `${label} is not valid JSON`,
@@ -71,7 +73,7 @@ export function parseHooksJsonDocument(
   return parsed
 }
 
-export function serializeHooksJsonDocument(document: Record<string, unknown>): string {
+export function serializeHooksJsonDocument(document: MutableDocument): string {
   return `${JSON.stringify(document, null, 2)}\n`
 }
 
@@ -83,7 +85,7 @@ export class CodexTomlError extends Error {
   }
 }
 
-export function parseCodexToml(text: string): Record<string, unknown> {
+export function parseCodexToml(text: string): MutableDocument {
   try {
     const document = parseTomlDocument(text)
     if (document === null) throw new CodexTomlError('Codex config is empty; refusing to merge.')
@@ -94,7 +96,7 @@ export function parseCodexToml(text: string): Record<string, unknown> {
   }
 }
 
-export function serializeCodexToml(document: Record<string, unknown>): string {
+export function serializeCodexToml(document: MutableDocument): string {
   const serialized = serializeTomlDocument(document)
   return serialized.length === 0 ? '' : `${serialized.trimEnd()}\n`
 }

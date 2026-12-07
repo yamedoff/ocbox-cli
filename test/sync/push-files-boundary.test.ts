@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { collectPushFiles, PUSH_FILES_MAX_DECODED_BYTES } from '../../src/sync/push-files.js'
 
 /**
- * The one-call push's decoded-byte boundary (Mega Fix 1C-2, finding #26).
+ * The one-call push's decoded-byte boundary.
  *
  * `source_push_files` accepts at most 2 MiB of decoded content per call, and
  * the CLI checks the same figure locally before it dispatches, so an oversized

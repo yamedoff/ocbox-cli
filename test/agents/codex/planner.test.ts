@@ -10,7 +10,7 @@ import {
   planCodexRemove,
   planCodexSetup,
   type SetupPlanInput,
-} from '../../../src/agents/codex/planner.js'
+} from '../../../src/agents/codex/index.js'
 import { parseTomlDocument } from '../../../src/agents/codex/codec.js'
 import { sha256 } from '../../../src/agents/codex/document.js'
 import { nodeCodexFileSystem } from '../../../src/agents/codex/fs.js'

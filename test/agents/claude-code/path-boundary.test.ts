@@ -4,12 +4,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { ClaudeSettingsPathBoundaryError } from '../../../src/agents/claude-code/path-boundary.js'
-import {
-  liveFileAccess,
-  planDoctor,
-  planRemove,
-  planSetup,
-} from '../../../src/agents/claude-code/planner.js'
+import { liveFileAccess } from '../../../src/agents/claude-code/planner-io.js'
+import { planDoctor } from '../../../src/agents/claude-code/doctor.js'
+import { planRemove } from '../../../src/agents/claude-code/planner.js'
+import { planSetup } from '../../../src/agents/claude-code/setup.js'
 import {
   resolveClaudeSettingsLayout,
   targetPathForScope,

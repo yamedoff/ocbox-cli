@@ -6,7 +6,7 @@ import {
   planCodexHookRoute,
 } from '../../../src/agents/codex/hook-helper.js'
 import { runCodexRoutingHook } from '../../../src/agents/codex/hook.js'
-import { planCodexSetup, type SetupPlanInput } from '../../../src/agents/codex/planner.js'
+import { planCodexSetup, type SetupPlanInput } from '../../../src/agents/codex/index.js'
 import { resolveCodexPaths } from '../../../src/agents/codex/paths.js'
 import {
   assertCodexHookTimeoutOrdering,

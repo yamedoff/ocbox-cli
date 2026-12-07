@@ -1,7 +1,7 @@
 import { Flags } from '@oclif/core'
 import { OcboxCommand, runtimeFlags } from '../cli/base-command.js'
 import { createLifecycleService } from '../cli/runtime.js'
-import { sessionViewLine } from '../cli/views.js'
+import { sessionViewLine, type SessionOutputView } from '../cli/views.js'
 import type { SessionView } from '../lifecycle/index.js'
 
 /**
@@ -11,7 +11,7 @@ import type { SessionView } from '../lifecycle/index.js'
  * exists, is printed under `localOperationId`. The rest of the view is
  * unchanged. Human output still renders the raw view.
  */
-function structuredView(view: SessionView): Record<string, unknown> {
+function structuredView(view: SessionView): SessionOutputView {
   const { operation, hostedOperationId, ...rest } = view
   return {
     ...rest,
@@ -38,7 +38,7 @@ export default class ListSessions extends OcboxCommand {
       (views) => (views.length === 0 ? 'No Sessions' : views.map(sessionViewLine).join('\n')),
       async () => {
         const views = await (await createLifecycleService(flags)).list(flags.all === true)
-        return structured ? (views.map(structuredView) as unknown as readonly SessionView[]) : views
+        return structured ? views.map(structuredView) : views
       },
     )
   }

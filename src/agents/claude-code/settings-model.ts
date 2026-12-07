@@ -6,7 +6,7 @@ export const COVERED_HOOK_MATCHER = 'Bash' as const
 export interface OwnedHookEntry {
   readonly type: 'command'
   readonly command: string
-  /** Explicit Claude Code command-hook timeout in seconds (F7 timer contract). */
+  /** Explicit Claude Code command-hook timeout in seconds. */
   readonly timeout?: number
 }
 
@@ -81,7 +81,8 @@ export function parseSettingsJson(path: string, raw: string | null): ParsedSetti
   let parsed: unknown
   try {
     parsed = JSON.parse(raw)
-  } catch {
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error
     return {
       path,
       present: true,
@@ -106,7 +107,7 @@ export function parseSettingsJson(path: string, raw: string | null): ParsedSetti
   ) {
     issues.push({ path, message: '"hooks" key must be an object keyed by event name' })
   } else if (hooks !== undefined && typeof hooks === 'object' && hooks !== null) {
-    for (const [event, entries] of Object.entries(hooks as Record<string, unknown>)) {
+    for (const [event, entries] of Object.entries(hooks)) {
       if (!Array.isArray(entries)) {
         issues.push({
           path,
@@ -172,7 +173,7 @@ export function parseSettingsJson(path: string, raw: string | null): ParsedSetti
     issues.push({ path, message: '"permissions" key must be an object with allow/deny/ask arrays' })
   } else if (permissions !== undefined && typeof permissions === 'object' && permissions !== null) {
     for (const key of ['allow', 'deny', 'ask']) {
-      const value = (permissions as Record<string, unknown>)[key]
+      const value = (permissions as ClaudePermissions)[key]
       if (value === undefined) continue
       if (!Array.isArray(value)) {
         issues.push({ path, message: `"permissions.${key}" must be an array of rule strings` })

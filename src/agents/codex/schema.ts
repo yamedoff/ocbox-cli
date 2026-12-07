@@ -1,3 +1,4 @@
+import type { MutableDocument } from './document.js'
 import { isRecord } from './document.js'
 import { CodexAdapterError } from './errors.js'
 import { CODEX_HOOK_EVENTS, CODEX_HOOKS_TABLE_KEY } from './hooks.js'
@@ -11,8 +12,8 @@ import {
 const KNOWN_EVENTS = new Set<string>(CODEX_HOOK_EVENTS)
 
 export interface ParsedCodexDocuments {
-  readonly config: Record<string, unknown> | null
-  readonly hooks: Record<string, unknown> | null
+  readonly config: MutableDocument | null
+  readonly hooks: MutableDocument | null
 }
 
 export function validateHooksTable(value: unknown, source: string): void {
@@ -45,7 +46,7 @@ function unsupportedSchema(message: string): CodexAdapterError {
   })
 }
 
-function hooksValue(document: Record<string, unknown> | null): unknown {
+function hooksValue(document: MutableDocument | null): unknown {
   if (document === null) return undefined
   return document[CODEX_HOOKS_TABLE_KEY]
 }

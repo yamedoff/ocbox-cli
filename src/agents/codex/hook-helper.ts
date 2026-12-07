@@ -3,7 +3,12 @@ import {
   type CodexHookPayload,
   codexShellCommandToArgv,
 } from './hook-contract.js'
+import { HOOK_FAIL_CLOSED_EXIT_CODE } from '../hook-contract.js'
+import type { HookEnvironment, HookRouteAction, HookRouteDecision } from '../hook-contract.js'
 import { parseOwnedCodexCommand } from './ownership.js'
+
+export { HOOK_FAIL_CLOSED_EXIT_CODE }
+export type { HookEnvironment }
 import { CODEX_HOOK_REMOTE_TIMEOUT_MILLISECONDS } from './timeouts.js'
 
 /**
@@ -19,13 +24,9 @@ export const ADAPTER_ID = 'codex' as const
 
 export const SESSION_ENV = 'OCBOX_CODEX_SESSION_ID' as const
 
-export const HOOK_FAIL_CLOSED_EXIT_CODE = 2 as const
-
 export const OWNED_HOOK_COMMAND_FRAGMENT = 'agent hook codex' as const
 
 export const OWNED_EXEC_FRAGMENT = 'ocbox exec' as const
-
-export type HookEnvironment = Readonly<Record<string, string | undefined>>
 
 export function isRecursionGuardActive(environment: HookEnvironment): boolean {
   return environment[RECURSION_GUARD_ENV] === '1' || environment[ADAPTER_ID_ENV] === ADAPTER_ID
@@ -92,13 +93,8 @@ export function buildRoutedExecArgv(input: RoutedExecInput): readonly string[] {
   ]
 }
 
-export type CodexRouteAction = 'allow-local' | 'route' | 'block'
-
-export interface CodexRouteDecision {
-  readonly action: CodexRouteAction
-  readonly reason: string
-  readonly execArgv: readonly string[] | null
-}
+export type CodexRouteAction = HookRouteAction
+export type CodexRouteDecision = HookRouteDecision
 
 export interface CodexRouteInput {
   readonly payload: CodexHookPayload | null

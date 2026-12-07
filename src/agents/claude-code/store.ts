@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, open, readFile, rm, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { replaceFileAtomically } from '../../state/exclusive-file-lock.js'
+import { errorCode } from '../errors.js'
 import { hashBytes } from './json.js'
 import type { ClaudeSettingsDocument } from './settings-model.js'
 import type { PINNED_CLAUDE_CODE_VERSION } from './version.js'
@@ -48,8 +49,7 @@ export async function readTextIfPresent(path: string): Promise<string | null> {
   try {
     return await readFile(path, 'utf8')
   } catch (error) {
-    const code = error !== null && typeof error === 'object' && 'code' in error ? error.code : null
-    if (code === 'ENOENT') return null
+    if (errorCode(error) === 'ENOENT') return null
     throw error
   }
 }
@@ -60,23 +60,31 @@ async function resolveTargetMode(path: string): Promise<number> {
   try {
     const info = await stat(path)
     return info.mode & 0o777
-  } catch {
-    return DEFAULT_FILE_MODE
+  } catch (error) {
+    if (errorCode(error) === 'ENOENT') return DEFAULT_FILE_MODE
+    throw error
   }
+}
+
+function unsupportedDirectorySync(error: unknown): boolean {
+  return (
+    process.platform === 'win32' ||
+    ['EISDIR', 'EPERM', 'EACCES', 'EINVAL', 'ENOTSUP', 'ENOSYS'].includes(errorCode(error) ?? '')
+  )
 }
 
 async function fsyncParentDirectory(directory: string): Promise<void> {
   let handle: Awaited<ReturnType<typeof open>> | undefined
   try {
     handle = await open(directory, 'r')
-  } catch {
-    return
+  } catch (error) {
+    if (unsupportedDirectorySync(error)) return
+    throw error
   }
   try {
     await handle.sync()
-  } catch {
-    // Some platforms (notably Windows) cannot fsync a directory handle; the
-    // rename itself still provides atomic replacement there.
+  } catch (error) {
+    if (!unsupportedDirectorySync(error)) throw error
   } finally {
     await handle.close()
   }
@@ -127,33 +135,37 @@ export async function readManifest(path: string): Promise<OwnedManifest | null> 
 
 export function parseManifestContent(raw: string | null): OwnedManifest | null {
   if (raw === null) return null
+  let input: unknown
   try {
-    const parsed = JSON.parse(raw) as Partial<OwnedManifest>
-    if (parsed.adapter !== 'claude-code') return null
-    if (typeof parsed.targetPath !== 'string') return null
-    if (typeof parsed.baseHash !== 'string') return null
-    if (typeof parsed.appliedHash !== 'string') return null
-    if (typeof parsed.pinnedVersion !== 'string' || parsed.pinnedVersion.length === 0) return null
-    return {
-      adapter: 'claude-code',
-      pinnedVersion: parsed.pinnedVersion as OwnedManifest['pinnedVersion'],
-      targetPath: parsed.targetPath,
-      baseHash: parsed.baseHash,
-      appliedHash: parsed.appliedHash,
-      desiredHash: typeof parsed.desiredHash === 'string' ? parsed.desiredHash : parsed.appliedHash,
-      sessionId: parsed.sessionId ?? null,
-      updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : '',
-      backupPath: typeof parsed.backupPath === 'string' ? parsed.backupPath : null,
-      createdPointers: Array.isArray(parsed.createdPointers)
-        ? parsed.createdPointers.filter((entry): entry is string => typeof entry === 'string')
-        : [],
-      protectedRules: Array.isArray(parsed.protectedRules)
-        ? parsed.protectedRules.filter((entry): entry is string => typeof entry === 'string')
-        : [],
-      createdFile: parsed.createdFile === true,
-    }
-  } catch {
-    return null
+    input = JSON.parse(raw)
+  } catch (error) {
+    if (error instanceof SyntaxError) return null
+    throw error
+  }
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) return null
+  const parsed = input as Partial<OwnedManifest>
+  if (parsed.adapter !== 'claude-code') return null
+  if (typeof parsed.targetPath !== 'string') return null
+  if (typeof parsed.baseHash !== 'string') return null
+  if (typeof parsed.appliedHash !== 'string') return null
+  if (typeof parsed.pinnedVersion !== 'string' || parsed.pinnedVersion.length === 0) return null
+  return {
+    adapter: 'claude-code',
+    pinnedVersion: parsed.pinnedVersion as OwnedManifest['pinnedVersion'],
+    targetPath: parsed.targetPath,
+    baseHash: parsed.baseHash,
+    appliedHash: parsed.appliedHash,
+    desiredHash: typeof parsed.desiredHash === 'string' ? parsed.desiredHash : parsed.appliedHash,
+    sessionId: parsed.sessionId ?? null,
+    updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : '',
+    backupPath: typeof parsed.backupPath === 'string' ? parsed.backupPath : null,
+    createdPointers: Array.isArray(parsed.createdPointers)
+      ? parsed.createdPointers.filter((entry): entry is string => typeof entry === 'string')
+      : [],
+    protectedRules: Array.isArray(parsed.protectedRules)
+      ? parsed.protectedRules.filter((entry): entry is string => typeof entry === 'string')
+      : [],
+    createdFile: parsed.createdFile === true,
   }
 }
 

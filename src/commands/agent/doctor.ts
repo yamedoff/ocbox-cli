@@ -1,12 +1,14 @@
 import { Args, Flags } from '@oclif/core'
 import { readInstalledClaudeVersion } from '../../agents/claude-code/claude-executable.js'
-import { liveFileAccess, planDoctor as planClaudeDoctor } from '../../agents/claude-code/planner.js'
+import { planDoctor as planClaudeDoctor } from '../../agents/claude-code/doctor.js'
+import { liveFileAccess } from '../../agents/claude-code/planner-io.js'
 import { resolveClaudeSettingsLayout as resolveClaudeLayout } from '../../agents/claude-code/settings-sources.js'
 import {
   assertClaudeVersionOverrideAllowed,
   PINNED_CLAUDE_CODE_VERSION,
   TEST_HARNESS_ENV,
 } from '../../agents/claude-code/version.js'
+import type { DoctorResult } from '../../agents/claude-code/planner-contract.js'
 import {
   codexDoctor,
   layerTargetFiles,
@@ -32,10 +34,11 @@ import {
   flagProvidedChecker,
   irrelevantFlagWarnings,
   warnIrrelevantFlags,
+  type AgentCommandFlags,
 } from './adapter-flags.js'
 
 async function runCodexDoctor(
-  flags: Record<string, unknown>,
+  flags: AgentCommandFlags,
   extraWarnings: readonly string[] = [],
 ): Promise<unknown> {
   const rawLayer = flags['layer'] as string | undefined
@@ -131,7 +134,7 @@ async function runCodexDoctor(
   }
 }
 
-async function runClaudeDoctor(flags: Record<string, unknown>): Promise<unknown> {
+async function runClaudeDoctor(flags: AgentCommandFlags): Promise<DoctorResult> {
   const scope = flags['scope'] as 'user' | 'project' | 'local'
   const override = flags['claude-version'] as string | undefined
   assertClaudeVersionOverrideAllowed(override)
@@ -178,7 +181,7 @@ export default class AgentDoctor extends OcboxCommand {
   async run(): Promise<void> {
     const { args, flags, metadata } = await this.parse(AgentDoctor)
     const adapter = String(args.adapter ?? '')
-    const flagRecord = flags as unknown as Record<string, unknown>
+    const flagRecord: AgentCommandFlags = flags
     const isProvided = flagProvidedChecker(flagRecord, metadata as FlagMetadata | undefined)
     if (adapter === 'codex') {
       const flagWarnings = irrelevantFlagWarnings('codex', 'doctor', isProvided)
@@ -197,11 +200,7 @@ export default class AgentDoctor extends OcboxCommand {
         'agent.doctor',
         (result: { ok: boolean; targetPath: string }) =>
           result.ok ? `healthy: ${result.targetPath}` : `issues found: ${result.targetPath}`,
-        async () =>
-          runClaudeDoctor(flags as unknown as Record<string, unknown>) as Promise<{
-            ok: boolean
-            targetPath: string
-          }>,
+        async () => runClaudeDoctor(flags),
       )
       return
     }
