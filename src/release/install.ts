@@ -152,7 +152,7 @@ function npmStderrTail(error: unknown): string {
 export function currentPackageRoot(): string {
   try {
     const localRequire = createRequire(import.meta.url)
-    const root = dirname(localRequire.resolve(`${PACKAGE_NAME}/package.json`))
+    const root = dirname(localRequire.resolve('opencloudbox/package.json'))
     // The running command must be the copy being replaced: a bin shim or a
     // resolution that escapes the package is not an install this can swap.
     if (!isInsideDirectory(root, fileURLToPath(import.meta.url))) {
