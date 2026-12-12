@@ -56,16 +56,16 @@ describe('pinned hosted contract', () => {
     }
   })
 
-  it('publishes the current 66-operation surface, including the auth/session reads', async () => {
+  it('publishes the current 67-operation surface, including the auth/session reads', async () => {
     const client = await import('../../src/api/generated/client.js')
     const source = readFileSync(join(process.cwd(), 'src', 'api', 'generated', 'client.ts'), 'utf8')
-    // The vendored artifact is the canonical public contract: 66 operations.
+    // The vendored artifact is the canonical public contract: 67 operations.
     // The six auth/session operations the beta-free batch added are published
     // and generated, so the surface count and the new methods are pinned here.
     const surface = JSON.parse(
       readFileSync(join(process.cwd(), 'openapi', 'SURFACE.json'), 'utf8'),
     ) as { operations: { operationId: string }[] }
-    expect(surface.operations).toHaveLength(66)
+    expect(surface.operations).toHaveLength(67)
     for (const operation of [
       'readAuthSession',
       'readAuthSessionByPost',

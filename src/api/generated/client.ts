@@ -1,8 +1,8 @@
 /**
  * Generated from openapi/openapi.yaml. DO NOT EDIT BY HAND.
  *
- * Pinned source commit: 86b440dcb99fc7913397ee2b30e34e3330906ef2
- * Pinned source SHA-256: 418f6c3214cc7565ae7ca721e170855f7f4ba1ed698e2161d28255d8cb8fce17
+ * Pinned source commit: 61c36c8df0b1bb2dc86886060a3353a87a499ea2
+ * Pinned source SHA-256: 17fa499636390dba884f12320690fe5e48f7bc57c96803b1252950e5f265e63b
  * Regenerate with: pnpm run api:generate
  *
  * This file depends only on the standard Web Fetch surface provided by the
@@ -461,6 +461,18 @@ export interface SessionPage {
   readonly nextCursor: string | null
 }
 
+export interface SshAccessRequest {
+  readonly ttlSeconds?: number
+}
+
+export interface SessionSshAccess {
+  readonly host: string
+  readonly port: number
+  readonly user: string
+  readonly token: string
+  readonly expiresAt: string
+}
+
 export interface SessionSnapshot {
   readonly id: string
   readonly createdAt: string
@@ -776,6 +788,7 @@ export interface OpenCloudBoxClient {
   startSession(args: { readonly path: { readonly sessionId: string }; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<Operation | ErrorEnvelope>>
   stopSession(args: { readonly path: { readonly sessionId: string }; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<Operation | ErrorEnvelope>>
   destroySession(args: { readonly path: { readonly sessionId: string }; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<Operation | ErrorEnvelope>>
+  createSshAccess(args: { readonly path: { readonly sessionId: string }; readonly body?: SshAccessRequest; readonly signal?: AbortSignal }): Promise<ApiResult<SessionSshAccess | ErrorEnvelope>>
   listSnapshots(args: { readonly path: { readonly sessionId: string }; readonly signal?: AbortSignal }): Promise<ApiResult<SessionSnapshotList | ErrorEnvelope>>
   createSnapshot(args: { readonly path: { readonly sessionId: string }; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<Operation | ErrorEnvelope>>
   restoreSnapshot(args: { readonly path: { readonly sessionId: string; readonly snapshotId: string }; readonly idempotencyKey: string; readonly signal?: AbortSignal }): Promise<ApiResult<Operation | ErrorEnvelope>>
@@ -1202,6 +1215,26 @@ export function createClient(baseUrl: string, options: ClientOptions = {}): Open
       const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
       return {
         body: parsed as Operation | ErrorEnvelope,
+        requestId: response.headers.get('x-request-id'),
+        replay: response.headers.get('idempotency-replayed') === 'true',
+        retryAfter: response.headers.get('retry-after'),
+        status: response.status,
+      }
+    },
+    async createSshAccess(args: { readonly path: { readonly sessionId: string }; readonly body?: SshAccessRequest; readonly signal?: AbortSignal }): Promise<ApiResult<SessionSshAccess | ErrorEnvelope>> {
+      const url = new URL(`${normalizedBase}/v1/sessions/${encodeURIComponent(String(args.path.sessionId))}/ssh-access`)
+      const headers: Record<string, string> = { ...defaultHeaders }
+      if (args?.body !== undefined) headers['content-type'] = 'application/json'
+      const response = await transport.fetch(url, {
+        method: "POST",
+        headers,
+        ...(args?.body === undefined ? {} : { body: JSON.stringify(args.body) }),
+        ...(args?.signal === undefined ? {} : { signal: args.signal }),
+      })
+      const text = await response.text()
+      const parsed: unknown = text.length === 0 ? null : JSON.parse(text)
+      return {
+        body: parsed as SessionSshAccess | ErrorEnvelope,
         requestId: response.headers.get('x-request-id'),
         replay: response.headers.get('idempotency-replayed') === 'true',
         retryAfter: response.headers.get('retry-after'),

@@ -297,6 +297,11 @@
     },
     {
       "method": "POST",
+      "operationId": "createSshAccess",
+      "path": "/sessions/{sessionId}/ssh-access"
+    },
+    {
+      "method": "POST",
       "operationId": "startSession",
       "path": "/sessions/{sessionId}/start"
     },
@@ -374,6 +379,7 @@
     "SessionPage",
     "SessionRevoked",
     "SessionSnapshotList",
+    "SessionSshAccess",
     "SignOut",
     "SourceManifest",
     "SourceManifestPage",
@@ -463,11 +469,13 @@
     "SessionRecord",
     "SessionSnapshot",
     "SessionSnapshotList",
+    "SessionSshAccess",
     "SignOutResult",
     "SourceFilesPushRequest",
     "SourceManifest",
     "SourceManifestPage",
     "SourceVerification",
+    "SshAccessRequest",
     "UpdateEnvironmentRequest",
     "UpdateProjectRequest",
     "UploadSourceChunkRequest",
