@@ -57,6 +57,7 @@ export default defineConfig({
     'commands/snapshot/list': 'src/commands/snapshot/list.ts',
     'commands/snapshot/restore': 'src/commands/snapshot/restore.ts',
     'commands/snapshot/delete': 'src/commands/snapshot/delete.ts',
+    'commands/ssh': 'src/commands/ssh.ts',
     'commands/start': 'src/commands/start.ts',
     'commands/status': 'src/commands/status.ts',
     'commands/stop': 'src/commands/stop.ts',
