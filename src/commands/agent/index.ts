@@ -1,9 +1,12 @@
 import { Command } from '@oclif/core'
 
 const USAGE = [
-  'Manage coding-agent routing adapters.',
+  'Manage coding-agent routing adapters and local subscription sign-ins.',
   '',
   'USAGE',
+  '  $ ocbox agent connect claude [--no-browser]',
+  '  $ ocbox agent connect codex [--no-browser]',
+  '  $ ocbox agent status [--json]',
   '  $ ocbox agent setup codex [--layer user|project] [--session SESSION_ID] [--yes]',
   '  $ ocbox agent doctor codex [--layer user|project] [--session SESSION_ID]',
   '  $ ocbox agent remove codex [--layer user|project|all] [--yes]',
