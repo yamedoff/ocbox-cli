@@ -668,7 +668,14 @@ export class AgentProxyProcess {
       if (signal?.aborted === true) throw new Error('CLIProxy startup was cancelled')
       if (exited()) throw new Error('The pinned CLIProxy process exited before becoming healthy')
       if (await this.#healthy(runtime.port, signal)) {
-        if (await this.#isCurrentManagedRuntime(runtime)) return
+        // A transient inspection miss is not evidence that the child changed.
+        // Reuse the bounded identity retry, but never accept a different identity.
+        if (
+          this.#isAlive(runtime.pid) &&
+          (await this.#captureProcessIdentity(runtime.pid)) === runtime.processIdentity
+        ) {
+          return
+        }
         throw new Error('The CLIProxy process identity changed before its health check completed')
       }
       if (Date.now() >= deadline)
