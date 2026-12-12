@@ -6,6 +6,8 @@ const MAX_CAPTURE_BYTES = 4 * 1024 * 1024
 /** The small transport surface used by remote agents and reusable by other SSH features. */
 export interface SshSpawnOptions extends Omit<SpawnOptions, 'shell'> {
   readonly allocateTty?: boolean | undefined
+  readonly port?: number | undefined
+  readonly sensitiveUsername?: boolean | undefined
 }
 
 export interface SshResult {
@@ -42,42 +44,62 @@ export function assertSshDestination(destination: string): void {
   }
 }
 
+/** Selects the OpenSSH executable without routing through a host shell. */
+export function systemSshExecutable(platform: NodeJS.Platform = process.platform): string {
+  return platform === 'win32' ? 'ssh.exe' : 'ssh'
+}
+
 /**
- * Builds a system-ssh argv with no local shell and one POSIX-quoted remote command.
- * ControlMaster is deliberately disabled: every bridge owns its own stdin/stdout channel.
+ * Builds a system-ssh argv with no local shell. `undefined` opens a login shell;
+ * a supplied argv becomes one POSIX-quoted remote command. ControlMaster is off
+ * so every caller owns an exclusive stdio channel and leaves no control socket.
  */
 export function sshArguments(
   destination: string,
-  remoteArgv: readonly string[],
+  remoteArgv?: readonly string[],
   allocateTty = false,
+  port?: number,
+  sensitiveUsername = false,
 ): string[] {
   assertSshDestination(destination)
-  if (remoteArgv.length === 0 || remoteArgv.some((argument) => argument.includes('\u0000'))) {
+  if (
+    remoteArgv !== undefined &&
+    (remoteArgv.length === 0 || remoteArgv.some((argument) => argument.includes('\u0000')))
+  ) {
     throw new TypeError('A remote command without NUL bytes is required')
+  }
+  if (port !== undefined && (!Number.isSafeInteger(port) || port < 1 || port > 65_535)) {
+    throw new TypeError('The SSH port must be an integer between 1 and 65535')
   }
   return [
     '-o',
     'ControlMaster=no',
     '-o',
     'ControlPath=none',
+    ...(sensitiveUsername ? ['-o', 'LogLevel=QUIET', '-o', 'NumberOfPasswordPrompts=0'] : []),
+    ...(port === undefined ? [] : ['-p', String(port)]),
     allocateTty ? '-tt' : '-T',
     '--',
     destination,
-    shellJoinArgv(remoteArgv),
+    ...(remoteArgv === undefined ? [] : [shellJoinArgv(remoteArgv)]),
   ]
 }
 
 export function spawnSsh(
   destination: string,
-  remoteArgv: readonly string[],
+  remoteArgv: readonly string[] | undefined,
   options: SshSpawnOptions = {},
 ): ChildProcess {
-  const { allocateTty = false, ...spawnOptions } = options
-  return spawn('ssh', sshArguments(destination, remoteArgv, allocateTty), {
-    ...spawnOptions,
-    shell: false,
-    windowsHide: true,
-  })
+  const { allocateTty = false, port, sensitiveUsername = false, ...spawnOptions } = options
+  return spawn(
+    systemSshExecutable(),
+    sshArguments(destination, remoteArgv, allocateTty, port, sensitiveUsername),
+    {
+      ...spawnOptions,
+      shell: false,
+      windowsHide: true,
+    },
+  )
 }
 
 /** Captures bounded output; raw stderr is deliberately excluded from thrown errors. */

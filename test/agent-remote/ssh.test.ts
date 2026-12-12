@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { assertSshDestination, sshArguments } from '../../src/agent-remote/ssh.js'
+import {
+  assertSshDestination,
+  sshArguments,
+  systemSshExecutable,
+} from '../../src/agent-remote/ssh.js'
 
 describe('system SSH transport', () => {
   it('disables shared control connections and passes one quoted remote command', () => {
@@ -14,6 +18,33 @@ describe('system SSH transport', () => {
       "node '/tmp/a path/bridge.js' 'it'\\''s'",
     ])
     expect(sshArguments('host', ['tmux', 'new-session'], true)).toContain('-tt')
+  })
+
+  it('supports interactive login shells and explicit gateway ports without a local shell', () => {
+    expect(sshArguments('sandbox#secret@gateway.example', undefined, true, 2222, true)).toEqual([
+      '-o',
+      'ControlMaster=no',
+      '-o',
+      'ControlPath=none',
+      '-o',
+      'LogLevel=QUIET',
+      '-o',
+      'NumberOfPasswordPrompts=0',
+      '-p',
+      '2222',
+      '-tt',
+      '--',
+      'sandbox#secret@gateway.example',
+    ])
+    expect(sshArguments('host', ['printf', '%s', 'a b', "it's"], false, 22).at(-1)).toBe(
+      "printf %s 'a b' 'it'\\''s'",
+    )
+    for (const port of [0, -1, 65_536, 1.5, Number.NaN]) {
+      expect(() => sshArguments('host', ['hostname'], false, port)).toThrow(/SSH port/)
+    }
+    expect(systemSshExecutable('win32')).toBe('ssh.exe')
+    expect(systemSshExecutable('darwin')).toBe('ssh')
+    expect(systemSshExecutable('linux')).toBe('ssh')
   })
 
   it('rejects option injection and whitespace/control destinations', () => {
