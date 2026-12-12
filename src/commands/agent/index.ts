@@ -15,6 +15,8 @@ const USAGE = [
   '  $ ocbox agent doctor claude-code [--scope user|project|local] [--session SESSION_ID]',
   '  $ ocbox agent remove claude-code [--scope user|project|local]',
   '  $ ocbox agent hook claude-code --session SESSION_ID   # internal PreToolUse hook (stdin JSON)',
+  '  $ ocbox agent remove --host user@machine   # restore all remote-agent settings',
+  '  $ ocbox agent remove claude --host user@machine   # restore only Claude',
   '',
   'ADAPTERS',
   '  codex        Reversible routing aid for Codex (pinned version only)',

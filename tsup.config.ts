@@ -29,6 +29,8 @@ export default defineConfig({
     'commands/agent/status': 'src/commands/agent/status.ts',
     'commands/agent/remove': 'src/commands/agent/remove.ts',
     'commands/agent/setup': 'src/commands/agent/setup.ts',
+    'commands/claude': 'src/commands/claude.ts',
+    'commands/codex': 'src/commands/codex.ts',
     'commands/auth/index': 'src/commands/auth/index.ts',
     'commands/auth/login': 'src/commands/auth/login.ts',
     'commands/auth/logout': 'src/commands/auth/logout.ts',
