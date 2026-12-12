@@ -119,11 +119,13 @@ edits. Files created by ocbox are deleted when no owned values remain. The last
 removed adapter also deletes the ownership manifest, backups and bridge.
 
 For safety, reinstalling refuses to overwrite a Codex `auth.json` changed
-independently after installation. Removal also preserves changed auth instead of
-replacing newer user login state, while a deleted auth file is restored from its
-pre-install baseline. Removal computes and validates all config merges before
-writing any of them. Local `ocbox agent remove codex|claude-code` behavior is
-unchanged; `--host` selects the remote restoration path.
+independently after installation. Removal preserves a deleted auth file as absent
+instead of recreating an old login. Original auth bytes are restored only when the
+current file is still the owned dummy or is already explicitly restorable to that
+baseline; a separately changed non-null file refuses all removal writes. Removal
+computes and validates all config merges before writing any of them. Local
+`ocbox agent remove codex|claude-code` behavior is unchanged; `--host` selects the
+remote restoration path.
 
 ## Tests and localhost acceptance
 

@@ -93,7 +93,7 @@ describe('remote box settings ownership', () => {
     expect(files.files.get('.claude.json')).toBeUndefined()
   })
 
-  it('restores untouched files exactly and retains the original baseline across reinstalls', async () => {
+  it('restores unchanged dummy auth to the original and retains baselines across reinstalls', async () => {
     const files = await installedPair()
     await installRemoteAgent({
       files,
@@ -178,7 +178,7 @@ describe('remote box settings ownership', () => {
     expect(files.files).toEqual(before)
   })
 
-  it('restores baselines when installed settings files are deleted', async () => {
+  it('restores unrelated settings while preserving Codex auth deletion', async () => {
     const files = await installedPair()
     files.files.delete('.claude/settings.json')
     files.files.delete('.codex/config.toml')
@@ -186,7 +186,22 @@ describe('remote box settings ownership', () => {
     await removeRemoteAgents(files, ['claude', 'codex'])
     expect(files.files.get('.claude/settings.json')?.toString()).toBe(originalClaude)
     expect(files.files.get('.codex/config.toml')?.toString()).toBe(originalCodex)
-    expect(files.files.get('.codex/auth.json')?.toString()).toBe(originalAuth)
+    expect(files.files.has('.codex/auth.json')).toBe(false)
+  })
+
+  it('preserves auth deletion when no original auth existed', async () => {
+    const files = new MemoryFiles()
+    await installRemoteAgent({
+      files,
+      agent: 'codex',
+      destination: 'user@example.test',
+      clientKey,
+      bridge,
+    })
+    files.files.delete('.codex/auth.json')
+    await removeRemoteAgents(files, ['codex'])
+    expect(files.files.has('.codex/auth.json')).toBe(false)
+    expect(files.files.has('.codex/config.toml')).toBe(false)
   })
 
   it('deletes files that did not exist before installation', async () => {

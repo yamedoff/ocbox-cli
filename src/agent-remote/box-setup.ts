@@ -401,7 +401,7 @@ export async function removeRemoteAgents(
   const manifest = parseManifest(await files.read(MANIFEST_PATH))
   const selected = [...new Set(requested)].filter((agent) => manifest.agents[agent] !== undefined)
   const restorations: Restoration[] = []
-  let codexAuth: { original: Buffer | null; originalInstalled: string } | undefined
+  let codexAuth: { original: Buffer | null; current: Buffer | null } | undefined
 
   for (const agent of selected) {
     const paths = PATHS[agent]
@@ -428,14 +428,14 @@ export async function removeRemoteAgents(
       if (paths.auth === undefined || paths.authBackup === undefined) throw new TypeError()
       const originalAuth = await readOriginal(files, paths.authBackup, record.authExisted)
       const currentAuth = await files.read(paths.auth)
-      const authUntouched =
+      const authRestorable =
         currentAuth === null ||
         sha256(currentAuth) === record.authSha256 ||
         sameContents(currentAuth, originalAuth)
-      if (!authUntouched) {
+      if (!authRestorable) {
         throw new Error('The remote Codex auth.json changed after setup; refusing to overwrite it')
       }
-      codexAuth = { original: originalAuth, originalInstalled: record.authInstalled }
+      codexAuth = { original: originalAuth, current: currentAuth }
     }
   }
 
@@ -446,10 +446,13 @@ export async function removeRemoteAgents(
   }))
   for (const output of outputs) await writeRestored(files, output.path, output.contents)
   if (codexAuth !== undefined) {
-    // The installed snapshot is validated by its hash above. The second field makes that
-    // ownership proof explicit at this write boundary.
-    if (codexAuth.originalInstalled.length === 0) throw new TypeError()
-    await writeRestored(files, CODEX_AUTH_PATH, codexAuth.original)
+    // An absent current file is an intentional no-auth state, not permission to resurrect a
+    // baseline login. Restore original bytes only when dummy/original ownership was proved above.
+    await writeRestored(
+      files,
+      CODEX_AUTH_PATH,
+      codexAuth.current === null ? null : codexAuth.original,
+    )
   }
 
   for (const agent of selected) {
