@@ -275,6 +275,15 @@ describe('remote box settings ownership', () => {
       })
     }
 
+    it(`removal rejects an invalid backup with absent current before any write for ${agent}`, async () => {
+      const files = await installedPair()
+      files.files.set(backupPath, Buffer.from('value = [broken'))
+      files.files.delete(settingsPath)
+      const before = new Map(files.files)
+      await expect(removeRemoteAgents(files, ['claude', 'codex'])).rejects.toThrow()
+      expect(files.files).toEqual(before)
+    })
+
     it(`removal validates all agents before writing when ${agent} has an invalid backup`, async () => {
       const files = await installedPair()
       files.files.set(backupPath, Buffer.from('value = [broken'))
@@ -295,6 +304,39 @@ describe('remote box settings ownership', () => {
       expect(files.files).toEqual(before)
     })
   }
+
+  it('refuses fresh install over invalid Codex auth before creating any state', async () => {
+    const files = new MemoryFiles()
+    files.files.set('.codex/config.toml', Buffer.from(originalCodex))
+    files.files.set('.codex/auth.json', Buffer.from('invalid-json'))
+    const before = new Map(files.files)
+    await expect(
+      installRemoteAgent({
+        files,
+        agent: 'codex',
+        destination: 'user@example.test',
+        clientKey,
+        bridge,
+      }),
+    ).rejects.toThrow(/current Codex auth\.json/)
+    expect(files.files).toEqual(before)
+  })
+
+  it('refuses reinstall with an invalid Codex auth backup before any write', async () => {
+    const files = await installedPair()
+    files.files.set('.ocbox/agent-remote/backups/codex-auth.json', Buffer.from('invalid-json'))
+    const before = new Map(files.files)
+    await expect(
+      installRemoteAgent({
+        files,
+        agent: 'codex',
+        destination: 'user@example.test',
+        clientKey,
+        bridge,
+      }),
+    ).rejects.toThrow(/original Codex auth\.json/)
+    expect(files.files).toEqual(before)
+  })
 
   it('refuses to overwrite a separately changed Codex auth file before any restoration', async () => {
     const files = await installedPair()

@@ -125,10 +125,10 @@ export function restoreClaudeSettings(
   originalSource: string | null,
   installedSource: string,
 ): string | null {
-  if (currentSource === null) return originalSource
   const current = parseJsonObject(currentSource, 'Claude settings.json')
   const original = parseJsonObject(originalSource, 'Claude settings.json')
   const installed = parseJsonObject(installedSource, 'installed Claude settings.json')
+  if (currentSource === null) return originalSource
   const originalEnv = isRecord(original['env']) ? original['env'] : {}
   const installedEnv = isRecord(installed['env']) ? installed['env'] : {}
   const currentEnv = isRecord(current['env']) ? current['env'] : undefined
@@ -175,10 +175,10 @@ export function restoreCodexConfig(
   originalSource: string | null,
   installedSource: string,
 ): string | null {
-  if (currentSource === null) return originalSource
   const current = parseToml(currentSource)
   const original = parseToml(originalSource)
   const installed = parseToml(installedSource)
+  if (currentSource === null) return originalSource
   if (equalValue(current['model_provider'], installed['model_provider'])) {
     if (Object.hasOwn(original, 'model_provider')) {
       current['model_provider'] = original['model_provider']
@@ -312,7 +312,13 @@ export async function installRemoteAgent(input: InstallRemoteAgentInput): Promis
         : previous.configExisted
   const authExisted = previous !== undefined && 'authExisted' in previous && previous.authExisted
   const original = await readOriginal(files, paths.backup, settingsExisted)
-  if (paths.authBackup !== undefined) await readOriginal(files, paths.authBackup, authExisted)
+  const originalAuth =
+    paths.authBackup === undefined ? null : await readOriginal(files, paths.authBackup, authExisted)
+  if (agent === 'codex') {
+    // Validate present login inputs without materializing or exposing them. An absent file is valid.
+    parseJsonObject(text(currentAuth), 'current Codex auth.json')
+    parseJsonObject(text(originalAuth), 'original Codex auth.json')
+  }
   const dummyKey = perHostDummyKey(input.clientKey, input.destination)
 
   if (
