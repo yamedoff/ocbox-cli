@@ -1,14 +1,14 @@
 {
   "artifact": "openapi.yaml",
   "source": "hosted-service",
-  "sourceCommit": "86b440dcb99fc7913397ee2b30e34e3330906ef2",
+  "sourceCommit": "61c36c8df0b1bb2dc86886060a3353a87a499ea2",
   "sourcePath": "openapi/public/openapi.yaml",
-  "sha256": "418f6c3214cc7565ae7ca721e170855f7f4ba1ed698e2161d28255d8cb8fce17",
-  "bytes": 178200,
+  "sha256": "17fa499636390dba884f12320690fe5e48f7bc57c96803b1252950e5f265e63b",
+  "bytes": 181505,
   "openapi": "3.1.0",
   "title": "OpenCloudBox hosted API",
   "version": "0.1.0",
   "consumedAs": "published-contract-artifact-only",
   "generated": ["src/api/generated/client.ts"],
-  "note": "Public API description exported by the hosted product from its private contract (scripts/contract/export-public-contract.mjs). Vendored from product commit 86b440dc on codex/product-delivery after the 1B-1 MCP protocol and tool contract correction (#2122): dynamic client registration now answers 429 with the standard Retry-After header and RFC 6749 error: temporarily_unavailable instead of X-Retry-After. Server-only operations and vendor/deployment names are removed by the exporter. The artifact is pinned by SHA-256 and byte length."
+  "note": "Public API description exported by the hosted product from its private contract (scripts/contract/export-public-contract.mjs). Vendored from opencloudbox PR #2149 at product commit 61c36c8df0b1bb2dc86886060a3353a87a499ea2 (t3/4adb016c), adding the K22-1 per-box SSH access operations and schemas. Server-only operations and vendor/deployment names are removed by the exporter. The artifact is pinned by SHA-256 and byte length."
 }

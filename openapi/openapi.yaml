@@ -517,6 +517,39 @@ paths:
           $ref: "#/components/responses/RateLimited"
         "503":
           $ref: "#/components/responses/ServiceUnavailable"
+  /sessions/{sessionId}/ssh-access:
+    post:
+      operationId: createSshAccess
+      x-idempotency: none
+      tags:
+        - Sessions
+      summary: Mint short-lived SSH access to one running v2 box.
+      description: Returns the regional gateway, the provider sandbox user, an SSH-only token and its absolute expiry. The token has no toolbox or preview-port grant and reaches no other box. The default lifetime is 60 minutes and the maximum is 24 hours. Deleting the box revokes the token. Repeat calls mint independent credentials and are not idempotent.
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SshAccessRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/SessionSshAccess"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "415":
+          $ref: "#/components/responses/ProductUnsupportedMediaType"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
   /sessions/{sessionId}/snapshots:
     get:
       operationId: listSnapshots
@@ -2159,6 +2192,17 @@ components:
         application/json:
           schema:
             $ref: "#/components/schemas/SessionPage"
+    SessionSshAccess:
+      description: A short-lived SSH grant for one running v2 box. The body carries a live credential and is never cached.
+      headers:
+        Cache-Control:
+          description: "`no-store`: the body carries a live credential."
+          schema:
+            type: string
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/SessionSshAccess"
     SessionSnapshotList:
       description: The snapshots a box keeps, newest first.
       content:
@@ -4307,6 +4351,51 @@ components:
           oneOf:
             - type: string
             - type: "null"
+    SshAccessRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        ttlSeconds:
+          type: integer
+          minimum: 1
+          maximum: 86400
+          default: 3600
+          description: Token lifetime in seconds. The default is 60 minutes and the maximum is 24 hours; expiresAt in the response is authoritative.
+    SessionSshAccess:
+      type: object
+      additionalProperties: false
+      required:
+        - host
+        - port
+        - user
+        - token
+        - expiresAt
+      properties:
+        host:
+          type: string
+          minLength: 1
+          maxLength: 253
+          description: The SSH gateway host of this box's region.
+        port:
+          type: integer
+          minimum: 1
+          maximum: 65535
+          description: The SSH gateway port of this box's region.
+        user:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: "The provider sandbox id. Connect with `<user>#<token>@<host>`; remote forwarding (-R) is unsupported."
+        token:
+          type: string
+          format: password
+          minLength: 1
+          maxLength: 16384
+          description: Short-lived SSH-only token scoped to this one box, with no toolbox or private-preview grant. Never log or persist it.
+        expiresAt:
+          type: string
+          format: date-time
+          description: Absolute token expiry. The token cannot be refreshed; mint a fresh one before it expires.
     SessionSnapshot:
       type: object
       additionalProperties: false
