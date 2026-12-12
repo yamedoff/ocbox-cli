@@ -1,37 +1,38 @@
 import { Args, Flags } from '@oclif/core'
+import { removeRemoteAgentHost } from '../../agent-remote/session.js'
 import { readInstalledClaudeVersion } from '../../agents/claude-code/claude-executable.js'
-import { liveFileAccess } from '../../agents/claude-code/planner-io.js'
 import { planRemove as planClaudeRemove } from '../../agents/claude-code/planner.js'
+import type { RemoveResult } from '../../agents/claude-code/planner-contract.js'
+import { liveFileAccess } from '../../agents/claude-code/planner-io.js'
 import { resolveClaudeSettingsLayout as resolveClaudeLayout } from '../../agents/claude-code/settings-sources.js'
 import {
   assertClaudeVersionOverrideAllowed,
   PINNED_CLAUDE_CODE_VERSION,
   TEST_HARNESS_ENV,
 } from '../../agents/claude-code/version.js'
-import type { RemoveResult } from '../../agents/claude-code/planner-contract.js'
 import {
   applyCodexRemovePlan,
   assertAdapterOwnedPathWithinRoot,
+  type CodexLayer,
+  type CodexManifest,
+  type CodexRepairEntry,
   layerTargetFiles,
   manifestPathForLayer,
   nodeCodexFileSystem,
   planCodexRemove,
+  type RemoveFileAction,
   readManifestSafe,
   readTextOrNull,
   resolveAgentCodexPaths,
-  type CodexLayer,
-  type CodexManifest,
-  type CodexRepairEntry,
-  type RemoveFileAction,
 } from '../../agents/codex/index.js'
 import { OcboxCommand, runtimeFlags } from '../../cli/base-command.js'
 import { resolveStateDirectory } from '../../cli/runtime.js'
 import {
+  type AgentCommandFlags,
+  type FlagMetadata,
   flagProvidedChecker,
   irrelevantFlagWarnings,
   warnIrrelevantFlags,
-  type FlagMetadata,
-  type AgentCommandFlags,
 } from './adapter-flags.js'
 
 const CODEX_LAYERS: readonly CodexLayer[] = ['user', 'project']
@@ -195,8 +196,8 @@ export default class AgentRemove extends OcboxCommand {
   static override description = 'Remove a coding-agent routing adapter (restores owned changes)'
   static override args = {
     adapter: Args.string({
-      required: true,
-      description: 'Adapter name ("codex" or "claude-code")',
+      required: false,
+      description: 'Adapter name ("codex" or "claude-code"); omit with --host to restore both',
     }),
   }
   static override flags = {
@@ -214,6 +215,9 @@ export default class AgentRemove extends OcboxCommand {
     yes: Flags.boolean({
       description: 'Apply the removal (codex only); without it only the plan is printed',
     }),
+    host: Flags.string({
+      description: 'Restore ocbox remote-agent settings on this SSH destination',
+    }),
     'claude-version': Flags.string({
       description: `Override detected version (claude-code offline test harness only, requires ${TEST_HARNESS_ENV}=1; pinned ${PINNED_CLAUDE_CODE_VERSION})`,
     }),
@@ -222,6 +226,31 @@ export default class AgentRemove extends OcboxCommand {
   async run(): Promise<void> {
     const { args, flags, metadata } = await this.parse(AgentRemove)
     const adapter = String(args.adapter ?? '')
+    if (flags.host !== undefined) {
+      const agents =
+        adapter === ''
+          ? (['claude', 'codex'] as const)
+          : adapter === 'claude' || adapter === 'claude-code'
+            ? (['claude'] as const)
+            : adapter === 'codex'
+              ? (['codex'] as const)
+              : (() => {
+                  throw new Error('Use "claude" or "codex" with --host')
+                })()
+      await this.emitResult(
+        flags,
+        'agent.remote.remove',
+        (result: { restored: readonly string[] }) =>
+          result.restored.length === 0
+            ? 'No ocbox remote-agent settings were installed'
+            : `Restored remote settings for ${result.restored.join(' and ')}`,
+        async () => ({ restored: await removeRemoteAgentHost(flags.host as string, agents) }),
+      )
+      return
+    }
+    if (adapter === '') {
+      throw new Error('An adapter is required unless --host restores remote-agent settings')
+    }
     const flagRecord: AgentCommandFlags = flags
     const isProvided = flagProvidedChecker(flagRecord, metadata as FlagMetadata | undefined)
     if (adapter === 'codex') {
