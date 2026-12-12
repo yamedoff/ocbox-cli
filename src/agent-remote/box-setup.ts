@@ -384,17 +384,19 @@ interface Restoration {
 }
 
 function restoredContents(restoration: Restoration): Buffer | null {
+  // Always validate current, backup, and installed snapshot semantics. Byte/hash equality only
+  // decides whether exact original bytes can be retained after that validation succeeds.
+  const merged = restoration.restore(
+    text(restoration.current),
+    text(restoration.original),
+    restoration.installed,
+  )
   if (
     sameContents(restoration.current, restoration.original) ||
     (restoration.current !== null && sha256(restoration.current) === restoration.installedSha256)
   ) {
     return restoration.original
   }
-  const merged = restoration.restore(
-    text(restoration.current),
-    text(restoration.original),
-    restoration.installed,
-  )
   return merged === null ? null : bytes(merged)
 }
 
@@ -471,6 +473,11 @@ export async function removeRemoteAgents(
       if (paths.auth === undefined || paths.authBackup === undefined) throw new TypeError()
       const originalAuth = await readOriginal(files, paths.authBackup, record.authExisted)
       const currentAuth = await files.read(paths.auth)
+      // Auth JSON is a restoration input too: neither an equality match nor an owned dummy hash
+      // may return a syntactically invalid original/current file. The installed snapshot was
+      // already validated by parseManifest before any restoration read.
+      parseJsonObject(text(currentAuth), 'current Codex auth.json')
+      parseJsonObject(text(originalAuth), 'original Codex auth.json')
       const authRestorable =
         currentAuth === null ||
         sha256(currentAuth) === record.authSha256 ||

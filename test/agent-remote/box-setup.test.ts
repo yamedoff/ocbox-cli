@@ -245,6 +245,57 @@ describe('remote box settings ownership', () => {
     })
   }
 
+  for (const agent of ['claude', 'codex'] as const) {
+    const settingsPath = agent === 'claude' ? '.claude/settings.json' : '.codex/config.toml'
+    const backupPath =
+      agent === 'claude'
+        ? '.ocbox/agent-remote/backups/claude-settings.json'
+        : '.ocbox/agent-remote/backups/codex-config.toml'
+    const snapshotField = agent === 'claude' ? 'settingsInstalled' : 'configInstalled'
+    for (const corruption of ['backup', 'current equals backup', 'installed snapshot'] as const) {
+      it(`removal validates ${corruption} before any write for ${agent}`, async () => {
+        const files = await installedPair()
+        const invalid = Buffer.from('value = [broken')
+        if (corruption === 'installed snapshot') {
+          const path = '.ocbox/agent-remote/manifest.json'
+          const manifest = JSON.parse(files.files.get(path)?.toString() ?? '{}') as {
+            agents: Record<string, Record<string, string>>
+          }
+          const record = manifest.agents[agent]
+          if (record === undefined) throw new Error('Missing test manifest record')
+          record[snapshotField] = invalid.toString()
+          files.files.set(path, Buffer.from(JSON.stringify(manifest)))
+        } else {
+          files.files.set(backupPath, invalid)
+          if (corruption === 'current equals backup') files.files.set(settingsPath, invalid)
+        }
+        const before = new Map(files.files)
+        await expect(removeRemoteAgents(files, ['claude', 'codex'])).rejects.toThrow()
+        expect(files.files).toEqual(before)
+      })
+    }
+
+    it(`removal validates all agents before writing when ${agent} has an invalid backup`, async () => {
+      const files = await installedPair()
+      files.files.set(backupPath, Buffer.from('value = [broken'))
+      const before = new Map(files.files)
+      await expect(removeRemoteAgents(files, ['claude', 'codex'])).rejects.toThrow()
+      expect(files.files).toEqual(before)
+    })
+  }
+
+  for (const authState of ['unchanged dummy', 'current equals original'] as const) {
+    it(`removal rejects invalid original auth with ${authState} before any write`, async () => {
+      const files = await installedPair()
+      const invalid = Buffer.from('value = [broken')
+      files.files.set('.ocbox/agent-remote/backups/codex-auth.json', invalid)
+      if (authState === 'current equals original') files.files.set('.codex/auth.json', invalid)
+      const before = new Map(files.files)
+      await expect(removeRemoteAgents(files, ['claude', 'codex'])).rejects.toThrow()
+      expect(files.files).toEqual(before)
+    })
+  }
+
   it('refuses to overwrite a separately changed Codex auth file before any restoration', async () => {
     const files = await installedPair()
     const beforeClaude = files.files.get('.claude/settings.json')
