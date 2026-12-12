@@ -264,6 +264,12 @@ function parseManifest(contents: Buffer | null): AgentRemoteManifest {
       for (const key of existed) {
         if (typeof record[key] !== 'boolean') throw new TypeError()
       }
+      if (agent === 'claude') {
+        parseJsonObject(record['settingsInstalled'] as string, 'installed Claude settings.json')
+      } else {
+        parseToml(record['configInstalled'] as string)
+        parseJsonObject(record['authInstalled'] as string, 'installed Codex auth.json')
+      }
     }
     return value as unknown as AgentRemoteManifest
   } catch {
@@ -305,7 +311,7 @@ export async function installRemoteAgent(input: InstallRemoteAgentInput): Promis
         ? previous.settingsExisted
         : previous.configExisted
   const authExisted = previous !== undefined && 'authExisted' in previous && previous.authExisted
-  await readOriginal(files, paths.backup, settingsExisted)
+  const original = await readOriginal(files, paths.backup, settingsExisted)
   if (paths.authBackup !== undefined) await readOriginal(files, paths.authBackup, authExisted)
   const dummyKey = perHostDummyKey(input.clientKey, input.destination)
 
@@ -318,15 +324,23 @@ export async function installRemoteAgent(input: InstallRemoteAgentInput): Promis
   ) {
     throw new Error('The remote Codex auth.json changed after setup; refusing to overwrite it')
   }
+  // Compute and validate the complete merge before any write. Reinstall coalesces non-owned
+  // edits into the baseline, so an unchanged new snapshot cannot hide them at removal time.
+  const baseline =
+    previous === undefined ? current : coalescedBaseline(agent, current, original, previous)
+  const installed =
+    agent === 'claude'
+      ? installClaudeSettings(text(baseline), dummyKey)
+      : installCodexConfig(text(baseline))
+  const installedAuth = agent === 'codex' ? codexDummyAuth(dummyKey) : null
+
   if (previous === undefined && current !== null) await files.write(paths.backup, current)
   if (previous === undefined && currentAuth !== null && paths.authBackup !== undefined) {
     await files.write(paths.authBackup, currentAuth)
   }
-  const installed =
-    agent === 'claude'
-      ? installClaudeSettings(text(current), dummyKey)
-      : installCodexConfig(text(current))
-  const installedAuth = agent === 'codex' ? codexDummyAuth(dummyKey) : null
+  if (previous !== undefined && !sameContents(baseline, original) && baseline !== null) {
+    await files.write(paths.backup, baseline)
+  }
 
   await files.write(REMOTE_BRIDGE_PATH, input.bridge, 0o700)
   await files.write(paths.settings, bytes(installed))
@@ -382,6 +396,35 @@ function restoredContents(restoration: Restoration): Buffer | null {
     restoration.installed,
   )
   return merged === null ? null : bytes(merged)
+}
+
+function coalescedBaseline(
+  agent: AgentName,
+  current: Buffer | null,
+  original: Buffer | null,
+  previous: ClaudeInstallation | CodexInstallation,
+): Buffer | null {
+  if (agent === 'claude' && 'settingsInstalled' in previous) {
+    return restoredContents({
+      path: CLAUDE_SETTINGS_PATH,
+      original,
+      current,
+      installedSha256: previous.settingsSha256,
+      installed: previous.settingsInstalled,
+      restore: restoreClaudeSettings,
+    })
+  }
+  if (agent === 'codex' && 'configInstalled' in previous) {
+    return restoredContents({
+      path: CODEX_CONFIG_PATH,
+      original,
+      current,
+      installedSha256: previous.configSha256,
+      installed: previous.configInstalled,
+      restore: restoreCodexConfig,
+    })
+  }
+  throw new Error('The remote agent ownership record does not match its adapter')
 }
 
 async function writeRestored(

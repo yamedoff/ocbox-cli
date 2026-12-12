@@ -1,3 +1,4 @@
+import { parse } from 'smol-toml'
 import { describe, expect, it } from 'vitest'
 import {
   codexDummyAuth,
@@ -95,13 +96,15 @@ describe('remote box settings ownership', () => {
 
   it('restores unchanged dummy auth to the original and retains baselines across reinstalls', async () => {
     const files = await installedPair()
-    await installRemoteAgent({
-      files,
-      agent: 'claude',
-      destination: 'user@example.test',
-      clientKey,
-      bridge,
-    })
+    for (const agent of ['claude', 'codex'] as const) {
+      await installRemoteAgent({
+        files,
+        agent,
+        destination: 'user@example.test',
+        clientKey,
+        bridge,
+      })
+    }
     await expect(removeRemoteAgents(files, ['claude', 'codex'])).resolves.toEqual([
       'claude',
       'codex',
@@ -111,6 +114,66 @@ describe('remote box settings ownership', () => {
     expect(files.files.get('.codex/auth.json')?.toString()).toBe(originalAuth)
     expect(files.files.has('.ocbox/agent-remote/manifest.json')).toBe(false)
     expect(files.files.has('.ocbox/bin/ocbox-bridge.js')).toBe(false)
+  })
+
+  it('preserves an unrelated Claude field across reinstall and unchanged removal', async () => {
+    const files = new MemoryFiles()
+    const path = '.claude/settings.json'
+    files.files.set(path, Buffer.from(originalClaude))
+    const reinstall = (): Promise<void> =>
+      installRemoteAgent({
+        files,
+        agent: 'claude',
+        destination: 'user@example.test',
+        clientKey,
+        bridge,
+      })
+    await reinstall()
+    const edited = JSON.parse(files.files.get(path)?.toString() ?? '{}') as Record<string, unknown>
+    edited['custom'] = true
+    files.files.set(path, Buffer.from(`${JSON.stringify(edited, null, 2)}\n`))
+    await reinstall()
+    await removeRemoteAgents(files, ['claude'])
+
+    const restored = JSON.parse(files.files.get(path)?.toString() ?? '{}') as Record<
+      string,
+      unknown
+    >
+    expect(restored).toMatchObject({
+      custom: true,
+      model: 'user-model',
+      env: { USER_VALUE: 'keep', ANTHROPIC_BASE_URL: 'https://original.invalid' },
+    })
+    expect(restored['env']).not.toHaveProperty('ANTHROPIC_AUTH_TOKEN')
+  })
+
+  it('preserves an unrelated Codex field across reinstall and unchanged removal', async () => {
+    const files = new MemoryFiles()
+    const path = '.codex/config.toml'
+    files.files.set(path, Buffer.from(originalCodex))
+    const reinstall = (): Promise<void> =>
+      installRemoteAgent({
+        files,
+        agent: 'codex',
+        destination: 'user@example.test',
+        clientKey,
+        bridge,
+      })
+    await reinstall()
+    files.files.set(path, Buffer.from(`custom = true\n${files.files.get(path)?.toString() ?? ''}`))
+    await reinstall()
+    await removeRemoteAgents(files, ['codex'])
+
+    const restored = parse(files.files.get(path)?.toString() ?? '') as Record<string, unknown>
+    expect(restored).toMatchObject({
+      custom: true,
+      model_provider: 'user-provider',
+      model_providers: { ocbox: { custom: 'keep', name: 'user-name' } },
+      other: { value: 42 },
+    })
+    expect(restored).not.toHaveProperty('model_providers.ocbox.base_url')
+    expect(restored).not.toHaveProperty('model_providers.ocbox.wire_api')
+    expect(restored).not.toHaveProperty('model_providers.ocbox.requires_openai_auth')
   })
 
   it('preserves unrelated edits made while installed', async () => {
@@ -149,6 +212,38 @@ describe('remote box settings ownership', () => {
     expect(restoredCodex).not.toContain('base_url = "http://127.0.0.1:8317/v1"')
     expect(restoredCodex).not.toContain('requires_openai_auth')
   })
+
+  for (const invalid of ['current settings', 'baseline backup', 'ownership manifest'] as const) {
+    it(`reinstall rejects invalid ${invalid} before any write`, async () => {
+      const files = await installedPair()
+      if (invalid === 'current settings') {
+        files.files.set('.claude/settings.json', Buffer.from('invalid-json'))
+      } else if (invalid === 'baseline backup') {
+        files.files.set(
+          '.ocbox/agent-remote/backups/claude-settings.json',
+          Buffer.from('invalid-json'),
+        )
+      } else {
+        const path = '.ocbox/agent-remote/manifest.json'
+        const manifest = JSON.parse(files.files.get(path)?.toString() ?? '{}') as {
+          agents: { claude: { settingsInstalled: string } }
+        }
+        manifest.agents.claude.settingsInstalled = 'invalid-json'
+        files.files.set(path, Buffer.from(JSON.stringify(manifest)))
+      }
+      const before = new Map(files.files)
+      await expect(
+        installRemoteAgent({
+          files,
+          agent: 'claude',
+          destination: 'user@example.test',
+          clientKey,
+          bridge,
+        }),
+      ).rejects.toThrow()
+      expect(files.files).toEqual(before)
+    })
+  }
 
   it('refuses to overwrite a separately changed Codex auth file before any restoration', async () => {
     const files = await installedPair()
