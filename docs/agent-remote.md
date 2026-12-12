@@ -3,7 +3,7 @@
 `ocbox claude --host user@machine` and `ocbox codex --host user@machine` run the
 interactive agent on an SSH machine while its model requests use the subscription
 grant in the laptop's managed CLIProxy. This is direct SSH between machines the
-user controls. It does not look up an OpenCloudBox box, create a Daytona token, or
+user controls. It performs no hosted-box discovery or separate token provisioning, nor does it
 relay traffic through OpenCloudBox.
 
 ## Prerequisites and sign-in
