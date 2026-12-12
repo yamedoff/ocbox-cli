@@ -53,7 +53,18 @@ afterEach(async () => {
   for (const proxy of managed.splice(0)) {
     await proxy.stop().catch(() => undefined)
   }
-  await Promise.all(roots.splice(0).map((root) => rm(root, { force: true, recursive: true })))
+  await Promise.all(
+    roots.splice(0).map((root) =>
+      rm(root, {
+        force: true,
+        recursive: true,
+        // Windows can release a terminated child's working-directory handle
+        // just after process.kill(pid, 0) stops finding the process.
+        maxRetries: process.platform === 'win32' ? 10 : 0,
+        retryDelay: 25,
+      }),
+    ),
+  )
 })
 
 async function fixture(): Promise<{
@@ -178,6 +189,30 @@ describe('managed process', () => {
 
     expect(await proxy.stop()).toBe(true)
     expect(await proxy.status()).toMatchObject({ running: false, endpoint: null })
+  })
+
+  it('retries a transiently unavailable identity probe after health succeeds', async () => {
+    const { paths, script, spawnProcess, daemonStarts } = await fixture()
+    let identityReads = 0
+    const proxy = new AgentProxyProcess(paths, {
+      executablePath: script,
+      spawnProcess,
+      fetch: healthyFetch(),
+      reservePort: async () => 43_117,
+      pollIntervalMs: 5,
+      readProcessIdentity: async (pid) => {
+        identityReads += 1
+        return identityReads === 2 ? null : `managed-${pid}`
+      },
+    })
+    managed.push(proxy)
+
+    await expect(
+      proxy.start({ binaryPath: script, clientKey: fixtureKey, releaseVersion: '8.1.23' }),
+    ).resolves.toMatchObject({ running: true })
+    expect(identityReads).toBe(3)
+    expect(daemonStarts()).toBe(1)
+    expect(await proxy.stop()).toBe(true)
   })
 
   it('never signals a reused PID whose recorded process identity changed', async () => {
