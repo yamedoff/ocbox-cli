@@ -17,6 +17,42 @@ bindings, and unsupported capabilities are rejected with typed `OcboxError`
 codes surfaced in the bounded result envelope; a Session or Sandbox is never
 silently created or replaced.
 
+## One request for a quick command
+
+A hosted start asks the service to wait for the command's end, so a command that
+ends quickly is one request: the answer carries its output and exit code. After
+two seconds without an answer the CLI repeats the start under the same
+idempotency key and without the wait. The same key means the same command, so the
+repeat answers with the running execution and never starts a second one; the CLI
+then follows its events, and output appears as it is written. Ctrl-C pressed in
+those first two seconds takes effect when one of the two answers arrives.
+
+The events are also read when the answer cannot stand in for them: the command
+wrote to both stdout and stderr (the answer does not keep their order), its
+output was cut, or it is not plain UTF-8.
+
+## `--sync`: local edits and a command together
+
+`ocbox exec --sync -- npm test` makes sure the box has the local tree before the
+command runs.
+
+1. The CLI scans the folder, with the same ignore rules as `ocbox sync push`, and
+   compares it with what the box was last sent. This uses local state only.
+2. Up to 50 added or changed files that pack into 40 KiB travel in the start
+   request. The box writes them just before the command.
+3. Everything else is an ordinary push first: the first sync, a larger change, an
+   empty directory, or a conflict settled by `sync pull`. A deletion is refused
+   until `ocbox sync push --delete`, as in any push.
+
+Each file names the version it replaces. If the box holds another one, nothing is
+written and the command does not run; the CLI then does an ordinary push, which
+either applies the edits or names the files that changed on both sides. A service
+that does not know files refuses the request before it runs anything, and the CLI
+pushes instead. The command never runs on a tree older than the local one.
+
+What was sent is recorded in `sent.json` beside the saved sync state, and the next
+push folds it into the saved tree. Losing that record costs one extra push.
+
 ## Grammar and validation
 
 Structured mode is `ocbox exec [OPTIONS] -- ARGV...`. Every argument remains a

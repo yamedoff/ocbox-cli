@@ -252,6 +252,10 @@ The push names them (`Left out: node_modules (dependencies)`), says
 lockfile is pushed, ends with the install step for the box (`Next: ocbox exec --
 npm ci` for npm).
 
+After the first push, `ocbox exec --sync -- <command>` does both steps at once:
+small edits travel with the command in one request, and larger changes are pushed
+first (see [docs/execution.md](docs/execution.md)).
+
 ### 6. Run a command and read its output
 
 Run a program with `--` and an argument vector:

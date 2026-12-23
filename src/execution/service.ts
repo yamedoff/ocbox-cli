@@ -6,6 +6,7 @@ import {
   OperationIdSchema,
   RequestIdSchema,
   type ExecEvent,
+  type ExecFile,
   type ExecHandle,
   type OperationAction,
   type OperationContext,
@@ -43,6 +44,8 @@ export interface ExecutionCompletion {
 }
 
 export interface ExecutionRun {
+  /** See `ExecHandle.providerExecutionId`. */
+  readonly providerExecutionId?: string
   readonly completion: Promise<ExecutionCompletion>
   interrupt(): Promise<'cancel_requested' | 'force_exit'>
 }
@@ -119,6 +122,7 @@ export class ExecutionService {
     target: ExecutionTarget,
     arguments_: ParsedExecArguments,
     sink: (event: ExecEvent) => Promise<void>,
+    files: readonly ExecFile[] = [],
   ): Promise<ExecutionRun> {
     validateTarget(target, arguments_)
     const request = ExecRequestSchema.parse({
@@ -127,6 +131,7 @@ export class ExecutionService {
       workingDirectory: arguments_.workingDirectory,
       timeoutMilliseconds: arguments_.timeoutMilliseconds,
       environment: arguments_.environment,
+      ...(files.length === 0 ? {} : { files }),
     })
     const context = this.#context('exec')
     let handle: ExecHandle
@@ -271,6 +276,9 @@ export class ExecutionService {
 
     return {
       completion,
+      ...(handle.providerExecutionId === undefined
+        ? {}
+        : { providerExecutionId: handle.providerExecutionId }),
       interrupt: async () => {
         interrupts++
         interrupted = true

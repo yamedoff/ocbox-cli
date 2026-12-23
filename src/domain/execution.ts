@@ -55,12 +55,25 @@ export const ExecCommandSchema = z.discriminatedUnion('mode', [
   ShellCommandSchema,
 ])
 
+/** A file the box writes just before the command; `base` is the version it may replace. */
+export const ExecFileSchema = z.strictObject({
+  path: z.string().min(1).max(4_096),
+  content: z.instanceof(Uint8Array),
+  mode: z.union([z.literal(420), z.literal(493)]),
+  /** The SHA-256 the box should hold now, or null for a file that should not exist yet. */
+  base: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .nullable(),
+})
+
 export const ExecRequestSchema = z.strictObject({
   sandboxId: SandboxIdSchema,
   command: ExecCommandSchema,
   workingDirectory: SandboxPathSchema.nullable(),
   timeoutMilliseconds: z.number().int().positive().safe().nullable(),
   environment: ExecEnvironmentSchema,
+  files: z.array(ExecFileSchema).min(1).max(50).readonly().exactOptional(),
 })
 
 export const ExecResultSchema = z
@@ -193,12 +206,15 @@ export interface ExecHandle {
   readonly execution: Execution
   readonly events: AsyncIterable<ExecEvent>
   readonly result: Promise<ExecResult>
+  /** The provider's own ID for the execution, when it differs from the local one. */
+  readonly providerExecutionId?: string
 }
 
 export type StructuredArgvCommand = z.infer<typeof StructuredArgvCommandSchema>
 export type ShellCommand = z.infer<typeof ShellCommandSchema>
 export type ExecCommand = z.infer<typeof ExecCommandSchema>
 export type ExecRequest = z.infer<typeof ExecRequestSchema>
+export type ExecFile = z.infer<typeof ExecFileSchema>
 export type ExecEnvironment = z.infer<typeof ExecEnvironmentSchema>
 export type ExecResult = z.infer<typeof ExecResultSchema>
 export type ExecutionStatus = z.infer<typeof ExecutionStatusSchema>

@@ -1,4 +1,4 @@
-import type { ExecEvent } from '../contracts.js'
+import type { ExecEvent, ExecFile } from '../contracts.js'
 import { OcboxError } from '../errors/index.js'
 import {
   ExecArgumentError,
@@ -64,7 +64,23 @@ export type ExecutionTargetResolver = (
   arguments_: ParsedExecArguments,
 ) => ExecutionTarget | Promise<ExecutionTarget>
 
+/**
+ * What `--sync` has to do before the command (OCB-S32). `send`: the edits are small enough to
+ * travel with the command. `push`: they are not, or the last pushed tree is unknown. `none`: the
+ * box already has the tree.
+ */
+export interface CommandSyncPlan {
+  readonly action: 'none' | 'send' | 'push'
+  readonly files: readonly ExecFile[]
+  /** The ordinary push, for what cannot travel with a command. */
+  push(): Promise<void>
+  /** Records the files as the version the box now holds. */
+  sent(): Promise<void>
+}
+
 export interface ExecutionCommandOptions extends ExecutionServiceOptions {
+  /** Compares the local tree with the last one sent; required for `--sync`. */
+  readonly planSync?: ((arguments_: ParsedExecArguments) => Promise<CommandSyncPlan>) | undefined
   readonly interrupts?: ExecutionInterruptSource
   /** Reads the hosted execution ID for the target right after the start is accepted. */
   readonly resolveExecutionId?:
@@ -78,6 +94,14 @@ export interface ExecutionCommandOptions extends ExecutionServiceOptions {
    * execution started are untouched and keep their honest passthrough codes.
    */
   readonly failClosedBeforeStart?: boolean
+}
+
+/** `providerCode` of a start whose files were refused; the command did not run. */
+export const COMMAND_FILES_REFUSED = 'COMMAND_FILES_REFUSED'
+
+function isCommandFilesRefusal(error: unknown): boolean {
+  const cause = error instanceof OcboxError ? error : (error as { cause?: unknown } | null)?.cause
+  return cause instanceof OcboxError && cause.providerCode === COMMAND_FILES_REFUSED
 }
 
 /** Process signal adapter used by the eventual oclif command entrypoint. */
@@ -265,7 +289,14 @@ export async function runExecutionCommandResult(
       for (const warning of arguments_.deprecationWarnings) {
         await writeExecutionDiagnostic(io.stderr, warning)
       }
-      const target = await resolveTarget(arguments_)
+      if (arguments_.sync === true && options.planSync === undefined)
+        throw new ExecArgumentError('--sync is not available here; run `ocbox sync push` first')
+      // Both are read-only, so neither waits for the other.
+      const [target, plan] = await Promise.all([
+        resolveTarget(arguments_),
+        arguments_.sync === true ? options.planSync?.(arguments_) : undefined,
+      ])
+      if (plan?.action === 'push') await plan.push()
       if (pendingInterrupts > 0) {
         // Interrupted before anything was sent: nothing runs on the box.
         releaseAcceptedId()
@@ -281,36 +312,42 @@ export async function runExecutionCommandResult(
         }
       }
       const service = new ExecutionService(options)
-      run = await service.start(
-        target,
-        arguments_,
-        gatedSink(
-          createExecutionEventSink(mode, io.stdout, io.stderr, {
-            accepted: announcement,
-            // Every surface of one run names the same execution: the stream's
-            // CLI-local ID is replaced by the hosted ID acceptance resolved.
-            executionId: () => acceptedExecutionId,
-            onExecutionId: (id) => {
-              executionId = id
-            },
-            resolveExecutionId: async () => {
-              await acceptedIdReady
-              return acceptedExecutionId
-            },
-          }),
-          () => {
-            if (terminalStreamAccepted) {
-              throw new ExecutionInfrastructureError(
-                'event_stream',
-                new ExecutionStreamEndedError(),
-              )
-            }
-            return true
+      const sink = gatedSink(
+        createExecutionEventSink(mode, io.stdout, io.stderr, {
+          accepted: announcement,
+          // Every surface of one run names the same execution: the stream's
+          // CLI-local ID is replaced by the hosted ID acceptance resolved.
+          executionId: () => acceptedExecutionId,
+          onExecutionId: (id) => {
+            executionId = id
           },
-        ),
+          resolveExecutionId: async () => {
+            await acceptedIdReady
+            return acceptedExecutionId
+          },
+        }),
+        () => {
+          if (terminalStreamAccepted) {
+            throw new ExecutionInfrastructureError('event_stream', new ExecutionStreamEndedError())
+          }
+          return true
+        },
       )
+      const files = plan?.action === 'send' ? plan.files : []
       try {
-        acceptedExecutionId = await options.resolveExecutionId?.(target)
+        run = await service.start(target, arguments_, sink, files)
+        // A lost record only costs the next run an ordinary push, so it never fails this one.
+        if (files.length > 0) await plan?.sent().catch(() => undefined)
+      } catch (error) {
+        if (files.length === 0 || !isCommandFilesRefusal(error)) throw error
+        // The command did not run. The push finds out why: it either applies the edits, or names
+        // the files that changed on both sides and stops here.
+        await plan?.push()
+        run = await service.start(target, arguments_, sink)
+      }
+      try {
+        acceptedExecutionId =
+          run.providerExecutionId ?? (await options.resolveExecutionId?.(target))
       } catch {
         acceptedExecutionId = undefined
       }

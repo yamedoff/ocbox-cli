@@ -10,11 +10,13 @@ import {
 } from '../cli/runtime.js'
 import { RequestIdSchema } from '../domain/ids.js'
 import { OcboxError } from '../errors/index.js'
+import type { CommandSyncPlan } from '../execution/index.js'
 import { type LifecycleService, LifecycleStore, type SessionView } from '../lifecycle/index.js'
 import { createOcboxProvider } from '../providers/ocbox/factory.js'
 import { type IgnoreRule, InvalidIgnoreRuleError } from './exclusions.js'
 import { cliRules, type LoadedIgnoreRules, loadIgnoreRuleGroups } from './ignore-rules.js'
-import type { SyncContext } from './service.js'
+import { planCommandFiles } from './cas-push.js'
+import { runSyncApply, type SyncContext } from './service.js'
 
 export interface SyncCommandFlags extends RuntimeFlags {
   readonly session?: string | undefined
@@ -59,6 +61,42 @@ export async function resolveSyncContext(
   flags: SyncCommandFlags,
   signal?: AbortSignal,
 ): Promise<SyncContext> {
+  return (await resolveSyncTarget(flags, signal)).connect()
+}
+
+/**
+ * Plans the sync half of `ocbox exec --sync` from local state alone, so a small edit costs no
+ * request of its own (OCB-S32). The push connects only when it is needed.
+ */
+export async function planCommandSync(flags: SyncCommandFlags): Promise<CommandSyncPlan> {
+  const target = await resolveSyncTarget(flags)
+  const plan =
+    target.scope === undefined
+      ? { action: 'push' as const, files: [], sent: async () => undefined }
+      : await planCommandFiles(target.context, target.scope)
+  return {
+    ...plan,
+    push: async () => {
+      await runSyncApply(await target.connect(), 'push', {
+        cliRules: [],
+        delete: false,
+        yes: false,
+        interactive: false,
+        confirm: async () => false,
+      })
+    },
+  }
+}
+
+async function resolveSyncTarget(
+  flags: SyncCommandFlags,
+  signal?: AbortSignal,
+): Promise<{
+  readonly context: SyncContext
+  /** Names the hosted Session's local sync state; absent for the offline provider. */
+  readonly scope?: string
+  connect(): Promise<SyncContext>
+}> {
   const config = await loadProjectConfig(flags)
   const stateDirectory = resolveStateDirectory(flags)
   const lifecycleStateDirectory = await resolveAccountStateDirectory(
@@ -80,8 +118,15 @@ export async function resolveSyncContext(
     configuredRemote !== undefined && configuredRemote.length > 0
       ? resolve(process.cwd(), configuredRemote)
       : join(stateDirectory, 'sync', projectId, sessionId, 'remote')
-  let casTransport: SyncContext['casTransport']
-  let casReadTransport: SyncContext['casReadTransport']
+  const context: SyncContext = {
+    signal,
+    providerName: config.provider.name,
+    projectId,
+    sessionId,
+    stateDirectory,
+    localRoot,
+    remoteRoot,
+  }
   if (config.provider.name === 'ocbox') {
     if (configuredRemote)
       throw new OcboxError({
@@ -103,21 +148,16 @@ export async function resolveSyncContext(
     })
     provider.bindLifecycleStore(new LifecycleStore(lifecycleStateDirectory, projectId))
     const sandboxId = view.sandbox.id
-    const sourceTransport = await provider.sourceCasTransport(sandboxId, signal)
-    casTransport = sourceTransport
-    casReadTransport = sourceTransport
+    return {
+      context,
+      scope: await provider.sourceCasScope(sandboxId),
+      connect: async () => {
+        const transport = await provider.sourceCasTransport(sandboxId, signal)
+        return { ...context, casTransport: transport, casReadTransport: transport }
+      },
+    }
   }
-  return {
-    signal,
-    ...(casTransport ? { casTransport } : {}),
-    ...(casReadTransport ? { casReadTransport } : {}),
-    providerName: config.provider.name,
-    projectId,
-    sessionId,
-    stateDirectory,
-    localRoot,
-    remoteRoot,
-  }
+  return { context, connect: async () => context }
 }
 
 export function syncCliRules(flags: SyncCommandFlags): readonly IgnoreRule[] {

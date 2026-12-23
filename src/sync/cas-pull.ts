@@ -164,7 +164,7 @@ async function loadHostedBaseline(context: SyncContext): Promise<SyncBaselineEvi
 async function saveHostedCasState(context: SyncContext, snapshot: SnapshotBundle): Promise<void> {
   const transport = context.casTransport
   if (transport === undefined) return
-  const { statePath } = casStatePaths(context, transport.scope)
+  const { statePath, sentPath } = casStatePaths(context, transport.scope)
   try {
     await mkdir(dirname(statePath), { recursive: true, mode: 0o700 })
     await writeCasState(statePath, {
@@ -172,6 +172,7 @@ async function saveHostedCasState(context: SyncContext, snapshot: SnapshotBundle
       manifest: snapshot.manifest,
       pages: snapshot.pages,
     })
+    await rm(sentPath, { force: true })
   } catch {
     throw casError(
       'SYNC_INTEGRITY',

@@ -21,6 +21,7 @@
   "ExecCommandSchema",
   "ExecEnvironmentSchema",
   "ExecEventSchema",
+  "ExecFileSchema",
   "ExecRequestSchema",
   "ExecResultSchema",
   "ExecutionIdSchema",

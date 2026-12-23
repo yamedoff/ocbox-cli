@@ -164,6 +164,10 @@ export default class Exec extends OcboxCommand {
         'Repeatable non-secret NAME=VALUE setting; the hosted service refuses this flag, so omit it and set the value in the command or image',
     }),
     shell: Flags.string({ description: 'Explicit /bin/bash -lc command string' }),
+    sync: Flags.boolean({
+      description:
+        'Put local edits in the box first: small ones travel with the command in one request, larger ones are pushed as `ocbox sync push` would. The command does not run if a file changed on both sides',
+    }),
   }
 
   async run(): Promise<void> {
@@ -202,6 +206,10 @@ export default class Exec extends OcboxCommand {
       io,
       {
         interrupts: processInterrupts,
+        planSync: async () => {
+          const { planCommandSync } = await import('../sync/command.js')
+          return planCommandSync({ ...runtime, session: reference })
+        },
         resolveExecutionId: async (target) => {
           try {
             const { store } = await current()
