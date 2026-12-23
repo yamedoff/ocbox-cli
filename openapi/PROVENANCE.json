@@ -1,14 +1,14 @@
 {
   "artifact": "openapi.yaml",
   "source": "hosted-service",
-  "sourceCommit": "61c36c8df0b1bb2dc86886060a3353a87a499ea2",
+  "sourceCommit": "316c519ece88a70f6cf7e06826407d63d1e9406d",
   "sourcePath": "openapi/public/openapi.yaml",
-  "sha256": "17fa499636390dba884f12320690fe5e48f7bc57c96803b1252950e5f265e63b",
-  "bytes": 181505,
+  "sha256": "9ad9d2df4a94dd17e22882a0aaee1fa58bcf3ce3af6a61594ab68265b28e7e2d",
+  "bytes": 182994,
   "openapi": "3.1.0",
   "title": "OpenCloudBox hosted API",
   "version": "0.1.0",
   "consumedAs": "published-contract-artifact-only",
   "generated": ["src/api/generated/client.ts"],
-  "note": "Public API description exported by the hosted product from its private contract (scripts/contract/export-public-contract.mjs). Vendored from opencloudbox PR #2149 at product commit 61c36c8df0b1bb2dc86886060a3353a87a499ea2 (t3/4adb016c), adding the K22-1 per-box SSH access operations and schemas. Server-only operations and vendor/deployment names are removed by the exporter. The artifact is pinned by SHA-256 and byte length."
+  "note": "Public API description exported by the hosted product from its private contract (scripts/contract/export-public-contract.mjs). Vendored at product commit 316c519ece88a70f6cf7e06826407d63d1e9406d (OCB-S32), adding files and the inline result to createExecution. Server-only operations and vendor/deployment names are removed by the exporter. The artifact is pinned by SHA-256 and byte length."
 }

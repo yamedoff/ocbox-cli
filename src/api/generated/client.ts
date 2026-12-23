@@ -1,8 +1,8 @@
 /**
  * Generated from openapi/openapi.yaml. DO NOT EDIT BY HAND.
  *
- * Pinned source commit: 61c36c8df0b1bb2dc86886060a3353a87a499ea2
- * Pinned source SHA-256: 17fa499636390dba884f12320690fe5e48f7bc57c96803b1252950e5f265e63b
+ * Pinned source commit: 316c519ece88a70f6cf7e06826407d63d1e9406d
+ * Pinned source SHA-256: 9ad9d2df4a94dd17e22882a0aaee1fa58bcf3ce3af6a61594ab68265b28e7e2d
  * Regenerate with: pnpm run api:generate
  *
  * This file depends only on the standard Web Fetch surface provided by the
@@ -319,6 +319,7 @@ export interface Execution {
   readonly failureKind: "command" | "timeout" | "infrastructure" | null
   readonly failure: SafeError | null
   readonly hold?: SafeError
+  readonly result?: ExecutionResult
   readonly truncated: boolean
   readonly outputBytes: number
   readonly outputLimitBytes: number
@@ -523,6 +524,7 @@ export interface CreateSessionRequest {
 
 export interface CreateExecutionRequest {
   readonly command: string
+  readonly files?: readonly ({ readonly path: string; readonly content: string; readonly encoding?: "utf8" | "base64"; readonly mode?: number; readonly base?: string | null })[]
   readonly timeoutSeconds?: number
   readonly wait?: boolean
 }
