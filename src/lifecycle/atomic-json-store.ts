@@ -93,6 +93,24 @@ export class AtomicJsonStore<Value> {
     return this.#lock.withLock(`${this.#path}.lock`, signal, () => this.#read())
   }
 
+  /**
+   * One read without the file lock, for a caller that already holds an outer
+   * lock around the state this file belongs to. A replacement is one rename, so
+   * the file is always whole, whoever writes it. Anything but a clean read (an absent file, a
+   * Windows sharing violation, content that does not parse) is not an answer
+   * here: it is asked again through the locked `load`, which decides.
+   */
+  async loadUnderOuterLock(signal?: AbortSignal): Promise<Value | null> {
+    if (signal?.aborted !== true) {
+      try {
+        return this.#schema.parse(JSON.parse(await readFile(this.#path, 'utf8')))
+      } catch {
+        // Fall through to the locked read.
+      }
+    }
+    return this.load(signal)
+  }
+
   async #read(): Promise<Value | null> {
     try {
       return this.#schema.parse(JSON.parse(await readFile(this.#path, 'utf8')))
