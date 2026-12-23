@@ -67,6 +67,12 @@ export class AuthMetadataStore implements AuthMetadataRepository {
     return metadata === null ? null : assertSafe(metadata)
   }
 
+  /** `load` for a caller that already holds the auth-state gate. */
+  async loadInsideGate(signal?: AbortSignal): Promise<AuthMetadata | null> {
+    const metadata = await this.#store.loadUnderOuterLock(signal)
+    return metadata === null ? null : assertSafe(metadata)
+  }
+
   async save(metadata: AuthMetadata, signal?: AbortSignal): Promise<void> {
     const parsed = assertSafe(AuthMetadataSchema.parse(metadata))
     await this.#store.update(

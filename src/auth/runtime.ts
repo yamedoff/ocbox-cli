@@ -300,7 +300,13 @@ export function createHostedTokenManager(
     binding: {
       expectedClientId: options.endpoints.clientId,
       expectedIssuer: options.endpoints.issuer,
-      metadataRepository,
+      // The manager reads the login record only inside `refreshGate`, which login,
+      // logout and rotation hold, so that read needs no second lock (a command makes about ten).
+      metadataRepository: {
+        load: (signal) => metadataRepository.loadInsideGate(signal),
+        save: (metadata, signal) => metadataRepository.save(metadata, signal),
+        clear: (signal) => metadataRepository.clear(signal),
+      },
     },
     expirySkewMilliseconds: options.expirySkewMilliseconds ?? DEFAULT_EXPIRY_SKEW_MILLISECONDS,
     refreshGate: createRefreshGate(options.stateDirectory),

@@ -50,7 +50,7 @@ export function createOcboxProvider(options: {
   const authGate = createSessionGate(stateDirectory)
   let pinnedScope: string | undefined
   const readScope = async () => {
-    const metadata = await metadataStore.load()
+    const metadata = await metadataStore.loadInsideGate()
     if (metadata === null || metadata.issuer !== protocol.issuer) throw new AuthBindingError()
     // The mapping scope is the account boundary, not the credential generation.
     // It hashes only the facts that name the account and the hosted project:
