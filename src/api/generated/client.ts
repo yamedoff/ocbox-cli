@@ -1,7 +1,7 @@
 /**
  * Generated from openapi/openapi.yaml. DO NOT EDIT BY HAND.
  *
- * Pinned source commit: 8a1add48053902087ee3b89ae7fbe5c7ba361992
+ * Pinned source commit: 316c519ece88a70f6cf7e06826407d63d1e9406d
  * Pinned source SHA-256: 9ad9d2df4a94dd17e22882a0aaee1fa58bcf3ce3af6a61594ab68265b28e7e2d
  * Regenerate with: pnpm run api:generate
  *
