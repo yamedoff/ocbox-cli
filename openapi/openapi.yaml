@@ -3878,6 +3878,10 @@ components:
             - type: "null"
         hold:
           $ref: "#/components/schemas/SafeError"
+        result:
+          description: Only in the answer to createExecution with wait true, when the command ended inside the wait. The same value getExecutionResult answers.
+          allOf:
+            - $ref: "#/components/schemas/ExecutionResult"
         truncated:
           type: boolean
         outputBytes:
@@ -4593,13 +4597,47 @@ components:
           type: string
           minLength: 1
           maxLength: 8192
+        files:
+          type: array
+          minItems: 1
+          maxItems: 50
+          description: Files written just before the command, about 40 KB compressed in all. If one cannot be written the command does not run, and it ends with exit code 97 and the reason on stderr.
+          items:
+            type: object
+            additionalProperties: false
+            required:
+              - path
+              - content
+            properties:
+              path:
+                type: string
+                minLength: 1
+                maxLength: 4096
+              content:
+                type: string
+              encoding:
+                type: string
+                enum:
+                  - utf8
+                  - base64
+              mode:
+                type: integer
+                enum:
+                  - 420
+                  - 493
+              base:
+                type:
+                  - string
+                  - "null"
+                pattern: ^[a-f0-9]{64}$
+                description: SHA-256 of the version this file replaces, or null for a new file. When the box holds anything else, nothing is written. Leave it out to replace whatever is there.
         timeoutSeconds:
           type: integer
           minimum: 1
           maximum: 3600
         wait:
           type: boolean
-          description: "Wait for the command to finish before answering, up to the server completion window (8000 ms). Default false: answer at acceptance with state pending and poll getExecution."
+          description: Wait for the command to finish before answering, up to the server completion window (8000 ms); a command that ended answers with its result. Default false, answer at acceptance with state pending and poll getExecution.
     CreateSourceManifestRequest:
       type: object
       additionalProperties: false
