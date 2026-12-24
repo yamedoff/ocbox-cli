@@ -2,7 +2,7 @@ name: Publish release
 
 on:
   # Publication is manual only. A green staging smoke run never publishes on
-  # its own: the maintainer verifies all three OS staging jobs for the exact
+  # its own: the maintainer verifies the Linux staging check for the exact
   # commit and dispatches this workflow with the external run as evidence.
   workflow_dispatch:
     inputs:
@@ -15,7 +15,7 @@ on:
         required: true
         type: string
       release_check:
-        description: External GitHub Actions run proving the three OS staging jobs for cli_sha
+        description: External GitHub Actions run proving the Linux staging check for cli_sha
         required: true
         type: string
 
@@ -122,9 +122,11 @@ jobs:
             echo "Tag commit: $tag_commit"
             echo "External release check supplied by the maintainer: $RELEASE_CHECK"
             echo "This workflow cannot read that run's conclusion. The maintainer"
-            echo "verified it manually: all three OS staging jobs passed for"
-            echo "$CLI_SHA with a real headless staging OAuth login, installed"
-            echo "journeys, cleanup, and no static bearer token."
+            echo "verified it manually: on Linux, a build of $CLI_SHA created a"
+            echo "box on staging, ran a command in it and deleted it. macOS and"
+            echo "Windows were not part of that run: CI tests them against a"
+            echo "stand-in for the service, and Published install tests the"
+            echo "released files on all three systems."
           } >> "$GITHUB_STEP_SUMMARY"
           echo "Releasing $INPUT_TAG at $tag_commit; external release check $RELEASE_CHECK."
       - name: Refuse an already published release
