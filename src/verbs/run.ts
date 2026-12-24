@@ -1,12 +1,10 @@
 import { relative, sep } from 'node:path'
 import { shellJoinArgv } from '../platform/shell-quote.js'
 import { runOnMachine } from '../project/run.js'
-import { projectRoot } from '../project/scan.js'
-import { projectStateFolder } from '../project/sent.js'
-import { openTarget, TARGET_HELP } from '../targets/open.js'
 import { parseOptions, UsageError } from './options.js'
+import { count, currentProject, note, openPlace } from './project.js'
 
-export const RUN_HELP = `Send your edits to a machine and run a command there
+export const HELP = `Send your edits to a machine and run a command there
 
 Usage: ocbox run [--on <machine>] [--force] [--] <command>
 
@@ -27,33 +25,22 @@ The exit code is the command's. 125 means the command did not run.
 export const NOT_RUN = 125
 
 export async function run(args: readonly string[], signal: AbortSignal): Promise<number> {
-  const { values, switches, rest } = parseOptions(args, {
-    values: ['on'],
-    switches: ['force', 'help', 'h'],
-  })
-  if (switches.has('help') || switches.has('h')) {
-    process.stdout.write(RUN_HELP)
-    return 0
-  }
+  const { values, switches, rest } = parseOptions(args, { values: ['on'], switches: ['force'] })
   if (rest.length === 0) throw new UsageError('Say what to run, for example `ocbox run npm test`')
-  const on = values['on'] ?? process.env['OCBOX_ON']
-  if (on === undefined || on === '') throw new UsageError(TARGET_HELP)
-
-  const root = projectRoot(process.cwd())
-  const machine = await openTarget(on, { root, environment: process.env })
+  const project = currentProject()
+  const { name, machine } = await openPlace(project, values['on'])
   try {
     const result = await runOnMachine({
-      root,
+      ...project,
       machine,
-      state: projectStateFolder(root),
       command: rest.length === 1 ? (rest[0] ?? '') : shellJoinArgv(rest),
-      folder: relative(root, process.cwd()).split(sep).join('/'),
+      folder: relative(project.root, process.cwd()).split(sep).join('/'),
       replace: switches.has('force'),
       signal,
       stdout: (chunk) => void process.stdout.write(chunk),
       stderr: (chunk) => void process.stderr.write(chunk),
       sent: ({ written, first }) => {
-        if (first) note(`sent ${written} ${written === 1 ? 'file' : 'files'} to ${on}`)
+        if (first) note(`sent ${count(written)} to ${name}`)
       },
       skipped: (files) => {
         for (const { path, reason } of files) note(`left out ${path}: ${reason}`)
@@ -64,15 +51,11 @@ export async function run(args: readonly string[], signal: AbortSignal): Promise
       [
         'the command did not run. These files also changed on the machine since they were sent:',
         ...result.paths.map((path) => `  ${path}`),
-        'Nothing was replaced. Use --force to replace them with yours.',
+        'Nothing was replaced. `ocbox pull` brings changes here; --force replaces them with yours.',
       ].join('\n'),
     )
     return NOT_RUN
   } finally {
     await machine.close()
   }
-}
-
-export function note(message: string): void {
-  process.stderr.write(`ocbox: ${message}\n`)
 }

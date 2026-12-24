@@ -7,7 +7,8 @@ import { AccountError, accessToken, apiAddress, type Environment } from './sign-
 export class ApiError extends AccountError {
   constructor(
     readonly status: number,
-    readonly code: string,
+    /** The service's name for the reason, such as `box_stopped`. */
+    readonly reason: string,
     message: string,
   ) {
     super(message)
@@ -87,12 +88,12 @@ export class Api {
 function refusal(status: number, text: string): ApiError {
   try {
     const { error } = JSON.parse(text) as {
-      error: { code: string; message: string; nextStep?: string }
+      error: { code: string; reasonCode?: string; message: string; nextStep?: string }
     }
     if (typeof error.message === 'string')
       return new ApiError(
         status,
-        error.code,
+        error.reasonCode ?? error.code,
         [error.message, error.nextStep].filter(Boolean).join(' '),
       )
   } catch {

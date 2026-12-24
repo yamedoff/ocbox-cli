@@ -14,6 +14,7 @@ import {
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { canHold, pullFromMachine } from '../../src/project/pull.js'
 import { type RunOptions, type RunResult, runOnMachine } from '../../src/project/run.js'
 import { ShellMachine } from '../../src/targets/shell-machine.js'
 
@@ -211,4 +212,80 @@ describe.each(shells)('a machine with %s', (program, args) => {
     ])
     expect(statSync(there).isDirectory()).toBe(true)
   })
+
+  describe('pulling', () => {
+    const pull = (replace = false) =>
+      pullFromMachine({
+        root,
+        machine: machine(),
+        state: join(base, 'state'),
+        replace,
+        signal: new AbortController().signal,
+      })
+    const here = (path: string): string => readFileSync(join(root, path), 'utf8')
+
+    it('brings back what changed there, and only that', async () => {
+      write(root, '.gitignore', 'logs/\n')
+      write(root, 'a.txt', 'one')
+      write(root, 'b.txt', 'one')
+      write(root, 'mine.txt', 'one')
+      await run('true')
+      write(root, 'mine.txt', 'edited here')
+      await run(
+        'echo two > a.txt; rm b.txt; mkdir -p new logs; echo n > "new/f 1"; echo l > logs/x',
+      )
+      write(root, 'mine.txt', 'edited again')
+      write(there, '.env', 'secret')
+      expect(await pull()).toEqual({
+        written: expect.arrayContaining(['a.txt', 'new/f 1']),
+        removed: ['b.txt'],
+        conflicts: [],
+        skipped: [],
+      })
+      expect([here('a.txt'), here('new/f 1'), here('mine.txt')]).toEqual([
+        'two\n',
+        'n\n',
+        'edited again',
+      ])
+      for (const path of ['b.txt', 'logs', '.env']) expect(existsSync(join(root, path))).toBe(false)
+      expect(await pull()).toMatchObject({ written: [], removed: [] })
+      expect(await run('cat mine.txt')).toMatchObject({ out: 'edited again', sent: 1 })
+    })
+
+    it('touches nothing when a file changed on both sides', async () => {
+      write(root, 'a.txt', 'one')
+      write(root, 'b.txt', 'one')
+      await run('echo two > a.txt; echo two > b.txt')
+      write(root, 'a.txt', 'mine')
+      expect(await pull()).toMatchObject({ written: [], conflicts: ['a.txt'] })
+      expect([here('a.txt'), here('b.txt')]).toEqual(['mine', 'one'])
+      await pull(true)
+      expect([here('a.txt'), here('b.txt')]).toEqual(['two\n', 'two\n'])
+    })
+
+    it('deletes nothing when the project is gone there', async () => {
+      write(root, 'a.txt', 'one')
+      await run('true')
+      rmSync(there, { recursive: true })
+      expect(await pull()).toMatchObject({ written: [], removed: [] })
+      expect(here('a.txt')).toBe('one')
+    })
+
+    it.skipIf(windows)('never writes through a link here', async () => {
+      write(root, 'a.txt', 'one')
+      await run('mkdir gen && echo x > gen/f')
+      mkdirSync(join(base, 'elsewhere'))
+      symlinkSync(join(base, 'elsewhere'), join(root, 'gen'))
+      expect(await pull()).toMatchObject({ written: [], skipped: ['gen/f'] })
+      expect(existsSync(join(base, 'elsewhere', 'f'))).toBe(false)
+    })
+  })
+})
+
+it('refuses names from a machine that would leave the project or that Windows cannot hold', () => {
+  for (const path of ['../a', 'a/../../b', '/etc/passwd', 'a//b', './a', 'a\\b', 'a\nb'])
+    expect(canHold(path, false)).toBe(false)
+  for (const path of ['a:b', 'con', 'x/NUL.txt', 'a.', 'a ', 'what?'])
+    expect([canHold(path, true), canHold(path, false)]).toEqual([false, true])
+  expect(canHold('src/a b.ts', true)).toBe(true)
 })

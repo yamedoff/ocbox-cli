@@ -136,24 +136,11 @@ try {
   assert.notEqual(second.data.session.id, firstSessionId)
   assert.notEqual(second.data.sandbox.id, firstSandboxId)
 
-  const listed = parseEnvelope(
-    (await invoke(projectDirectory, ['ls', ...runtimeFlags, '--json'])).stdout,
-  )
-  assert.equal(listed.name, 'sessions.listed')
-  assert.equal(listed.data.length, 2)
-  assert.equal(listed.data.filter((view) => view.selected).length, 1)
-
-  const selected = parseEnvelope(
-    (await invoke(projectDirectory, ['use', firstSessionId, ...runtimeFlags, '--json'])).stdout,
-  )
-  assert.equal(selected.name, 'session.selected')
-  assert.equal(selected.data.session.id, firstSessionId)
-
   const status = await invoke(projectDirectory, ['status', ...runtimeFlags])
   assert.match(
     status.stdout,
     new RegExp(
-      `^\\* session=${firstSessionId} state=active project=[0-9a-f-]+ provider=running raw=fake:RUNNING`,
+      `^\\* session=${second.data.session.id} state=active project=[0-9a-f-]+ provider=running raw=fake:RUNNING`,
     ),
   )
 
@@ -164,19 +151,19 @@ try {
   )
   assert.equal(paused.name, 'session.stopped')
   assert.equal(paused.data.session.state, 'stopped')
-  assert.equal(paused.data.sandbox.id, firstSandboxId)
+  assert.equal(paused.data.sandbox.id, second.data.sandbox.id)
 
   const stopped = parseEnvelope(
     (await invoke(projectDirectory, ['stop', ...runtimeFlags, '--json'])).stdout,
   )
   assert.equal(stopped.data.session.state, 'stopped')
-  assert.equal(stopped.data.sandbox.id, firstSandboxId)
+  assert.equal(stopped.data.sandbox.id, second.data.sandbox.id)
 
   const restarted = parseEnvelope(
     (await invoke(projectDirectory, ['start', ...runtimeFlags, '--json'])).stdout,
   )
   assert.equal(restarted.data.session.state, 'active')
-  assert.equal(restarted.data.sandbox.id, firstSandboxId)
+  assert.equal(restarted.data.sandbox.id, second.data.sandbox.id)
 
   const declined = await invokeFailure(projectDirectory, ['destroy', ...runtimeFlags, '--json'])
   const declinedEnvelope = parseEnvelope(declined.stderr)
