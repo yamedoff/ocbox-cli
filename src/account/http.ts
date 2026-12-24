@@ -1,0 +1,104 @@
+import http from 'node:http'
+import https from 'node:https'
+import tls from 'node:tls'
+
+export interface HttpRequest {
+  readonly method: string
+  readonly url: URL
+  readonly headers: Readonly<Record<string, string>>
+  readonly body?: string
+  readonly signal?: AbortSignal | undefined
+  /** How long the server may stay silent. */
+  readonly timeoutMs?: number
+}
+
+export interface HttpResponse {
+  readonly status: number
+  readonly text: string
+  readonly retryAfterSeconds: number | undefined
+}
+
+let early: { readonly host: string; readonly socket: tls.TLSSocket } | undefined
+
+/** Keeps connections between requests, and starts from the early one when there is one. */
+class ReadyAgent extends https.Agent {
+  override createConnection(
+    options: https.RequestOptions,
+    done?: Parameters<https.Agent['createConnection']>[1],
+  ): ReturnType<https.Agent['createConnection']> {
+    const ready = early
+    if (ready?.host === `${options.host}:${options.port}`) {
+      early = undefined
+      if (!ready.socket.destroyed) return ready.socket
+    }
+    return super.createConnection(options, done)
+  }
+}
+
+const agent = new ReadyAgent({ keepAlive: true })
+
+/**
+ * Starts the secure connection while the project is still being read. Setting one up takes
+ * longer than the request itself, so the first request then finds it ready.
+ */
+export function connectEarly(base: URL): void {
+  if (base.protocol !== 'https:' || early !== undefined) return
+  const port = Number(base.port || 443)
+  const socket = tls.connect({
+    host: base.hostname,
+    port,
+    servername: base.hostname,
+    ALPNProtocols: ['http/1.1'],
+  })
+  // The request that would have used it connects again and reports the failure itself.
+  socket.on('error', () => {})
+  early = { host: `${base.hostname}:${port}`, socket }
+}
+
+/**
+ * One request. This is `node:https` and not `fetch` because loading `fetch` alone costs a
+ * command about 0.1 s. Redirects are not followed: a token must not travel to another address.
+ */
+export function send(request: HttpRequest): Promise<HttpResponse> {
+  const { url, body, signal, timeoutMs = 30_000 } = request
+  return new Promise((resolve, reject) => {
+    const options: https.RequestOptions = {
+      method: request.method,
+      headers: {
+        ...request.headers,
+        ...(body === undefined ? {} : { 'content-length': Buffer.byteLength(body) }),
+      },
+      timeout: timeoutMs,
+      ...(signal === undefined ? {} : { signal }),
+    }
+    const call =
+      url.protocol === 'https:'
+        ? https.request(url, { ...options, agent })
+        : http.request(url, options)
+    call.on('response', (response) => {
+      const chunks: Buffer[] = []
+      response.on('data', (chunk: Buffer) => void chunks.push(chunk))
+      response.on('error', reject)
+      response.on('end', () => {
+        const wait = Number(response.headers['retry-after'])
+        resolve({
+          status: response.statusCode ?? 0,
+          text: Buffer.concat(chunks).toString('utf8'),
+          retryAfterSeconds: Number.isFinite(wait) ? wait : undefined,
+        })
+      })
+    })
+    call.on('timeout', () => {
+      call.destroy(new Error(`${url.host} did not answer in ${Math.round(timeoutMs / 1000)} s`))
+    })
+    call.on('error', reject)
+    call.end(body)
+  })
+}
+
+/** Lets the process end: an unused connection would keep it waiting. */
+export function closeConnections(): void {
+  early?.socket.destroy()
+  early = undefined
+  agent.destroy()
+}
