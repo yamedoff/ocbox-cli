@@ -1,0 +1,109 @@
+import { setTimeout as sleep } from 'node:timers/promises'
+import { type Api, ApiError } from './api.js'
+import { AccountError } from './sign-in.js'
+
+export interface BoxInfo {
+  readonly id: string
+  readonly createdAt: string
+  readonly normalizedState: string
+  readonly effectiveSpec: { readonly sizeId?: string } | null
+  readonly failure?: { readonly message: string } | null
+}
+
+interface Page<Item> {
+  readonly data: readonly Item[]
+  readonly nextCursor: string | null
+}
+
+export interface BoxSize {
+  readonly id: string
+  readonly gpuType: string | null
+  readonly gpuCount: number
+  readonly cpuMillicores: number
+  readonly memoryBytes: number
+  readonly price: { readonly microUsdPerHour: number }
+}
+
+async function all<Item>(api: Api, path: string, signal?: AbortSignal): Promise<Item[]> {
+  const items: Item[] = []
+  let cursor: string | null = null
+  do {
+    const query: string = cursor === null ? '' : `&cursor=${encodeURIComponent(cursor)}`
+    const page: Page<Item> = await api.call('GET', `${path}?limit=100${query}`, { signal })
+    items.push(...page.data)
+    cursor = page.nextCursor
+  } while (cursor !== null)
+  return items
+}
+
+export function listBoxes(api: Api, signal?: AbortSignal): Promise<BoxInfo[]> {
+  return all(api, 'sessions', signal)
+}
+
+export async function listSizes(api: Api, signal?: AbortSignal): Promise<readonly BoxSize[]> {
+  const { data } = await api.call<{ data: readonly BoxSize[] }>('GET', 'sizes', { signal })
+  return data
+}
+
+/** Boxes belong to a project of the account; ours carries the name of the folder. */
+async function projectNamed(api: Api, name: string, signal?: AbortSignal): Promise<string> {
+  const known = await all<{ id: string; name: string }>(api, 'projects', signal)
+  const found = known.find((project) => project.name === name)
+  if (found !== undefined) return found.id
+  const made = await api.call<{ id: string }>('POST', 'projects', { body: { name }, signal })
+  return made.id
+}
+
+export async function createBox(
+  api: Api,
+  options: {
+    readonly project: string
+    readonly spec: Readonly<Record<string, unknown>>
+    readonly signal?: AbortSignal
+  },
+): Promise<string> {
+  const { project, spec, signal } = options
+  const owner = await projectNamed(api, project, signal)
+  const { session } = await api.call<{ session: { id: string } }>(
+    'POST',
+    `projects/${owner}/sessions`,
+    { body: { requestedSpec: spec }, signal },
+  )
+  await untilRunning(api, session.id, signal)
+  return session.id
+}
+
+export async function deleteBox(api: Api, box: string, signal?: AbortSignal): Promise<void> {
+  await api.call('POST', `sessions/${box}/destroy`, { body: {}, signal })
+}
+
+export function stopped(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    error.status === 409 &&
+    (error.reason === 'box_stopped' || error.reason === 'api_box_state_conflict')
+  )
+}
+
+export async function startBox(api: Api, box: string, signal?: AbortSignal): Promise<void> {
+  const { normalizedState } = await api.call<BoxInfo>('GET', `sessions/${box}`, { signal })
+  if (normalizedState === 'stopped' || normalizedState === 'paused')
+    await api.call('POST', `sessions/${box}/start`, { body: {}, signal })
+  await untilRunning(api, box, signal)
+}
+
+const START_LIMIT_MS = 120_000
+
+async function untilRunning(api: Api, box: string, signal?: AbortSignal): Promise<void> {
+  const giveUp = Date.now() + START_LIMIT_MS
+  for (;;) {
+    const { normalizedState, failure } = await api.call<BoxInfo>('GET', `sessions/${box}`, {
+      signal,
+    })
+    if (normalizedState === 'running') return
+    if (['failed', 'destroying', 'destroyed'].includes(normalizedState))
+      throw new AccountError(failure?.message ?? `The box is ${normalizedState}.`)
+    if (Date.now() > giveUp) throw new AccountError(`The box is still ${normalizedState}.`)
+    await sleep(300, undefined, { signal })
+  }
+}

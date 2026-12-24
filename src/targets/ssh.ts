@@ -1,7 +1,5 @@
-import { createHash } from 'node:crypto'
-import { hostname } from 'node:os'
-import { basename } from 'node:path'
 import { type OpenTarget, TargetError } from './contract.js'
+import { ownFolder } from './own-folder.js'
 import { ShellMachine } from './shell-machine.js'
 
 export interface SshAddress {
@@ -40,13 +38,6 @@ export function parseSshAddress(address: string): SshAddress {
   if (destination === '' || /(?:^|[/@])-|[\s\p{Cc}]/u.test(destination))
     throw new TargetError('Name the SSH machine, for example `ssh:me@example.com`.')
   return { destination, folder }
-}
-
-/** A folder no other project, and no other computer, uses on that machine. */
-export function ownFolder(root: string): string {
-  const name = basename(root).replaceAll(/[^A-Za-z0-9._-]+/gu, '-')
-  const id = createHash('sha256').update(`${hostname()}\0${root}`).digest('hex').slice(0, 8)
-  return `~/ocbox/${name}-${id}`
 }
 
 export const openSsh: OpenTarget = async (address, { root }) => {

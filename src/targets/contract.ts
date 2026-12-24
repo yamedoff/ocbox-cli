@@ -1,6 +1,6 @@
 /**
- * What a place to run code must do. SSH machines and OpenCloudBox boxes are
- * implementations of it.
+ * What a place to run code must do. SSH machines, Docker containers and
+ * OpenCloudBox boxes are implementations of it; `docs/targets.md` shows how to add one.
  *
  * The core finds what changed in the project, a target carries it. A target never reads the
  * project folder and never decides what to send.

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -5,6 +6,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { Api } from '../../src/account/api.js'
+import { createBox } from '../../src/account/boxes.js'
+import { signInWithBrowser, signOut } from '../../src/account/browser-sign-in.js'
 import {
   accessToken,
   apiAddress,
@@ -143,6 +146,21 @@ describe('a hosted box', () => {
     expect(result).toMatchObject({ outcome: { kind: 'refused', paths: ['a.txt'] }, applied: 0 })
   })
 
+  it('starts a stopped box and runs then', async () => {
+    let running = false
+    answer = ({ line }) => {
+      if (line === 'POST /v1/sessions/ses_1/start') {
+        running = true
+        return [202, {}]
+      }
+      if (line === 'GET /v1/sessions/ses_1')
+        return [200, { normalizedState: running ? 'running' : 'stopped' }]
+      if (running) return ended(0, 'ran')
+      return [409, { error: { code: 'X', reasonCode: 'box_stopped', message: 'stopped' } }]
+    }
+    expect(await run()).toMatchObject({ outcome: { kind: 'finished', exitCode: 0 }, out: 'ran' })
+  })
+
   it('passes on an exit code of 97 that is the command’s own', async () => {
     answer = () => ended(97, '', 'mine')
     expect((await run()).outcome).toEqual({ kind: 'finished', exitCode: 97 })
@@ -205,6 +223,96 @@ describe('a hosted box', () => {
     const access = { host: 'h', port: 22, user: 'u', token: 't' }
     expect(sshConfig(access)).toContain('User u#t\n')
     expect(() => sshConfig({ ...access, token: 't\nProxyCommand x' })).toThrow()
+  })
+})
+
+describe('boxes', () => {
+  it('creates one in the project of that name, and waits until it runs', async () => {
+    let asked = 0
+    answer = ({ line, body }) => {
+      if (line.startsWith('GET /v1/projects'))
+        return line.includes('cursor=next')
+          ? [200, { data: [{ id: 'prj_2', name: 'app' }], nextCursor: null }]
+          : [200, { data: [{ id: 'prj_1', name: 'other' }], nextCursor: 'next' }]
+      if (line === 'POST /v1/projects/prj_2/sessions') {
+        expect(body).toEqual({ requestedSpec: { sizeId: 'small' } })
+        return [202, { session: { id: 'ses_9' } }]
+      }
+      asked += 1
+      return [200, { normalizedState: asked === 1 ? 'provisioning' : 'running' }]
+    }
+    const made = createBox(new Api(environment), { project: 'app', spec: { sizeId: 'small' } })
+    expect(await made).toBe('ses_9')
+  })
+
+  it('says why one could not be made', async () => {
+    answer = ({ line }) => {
+      if (line.startsWith('GET /v1/projects')) return [200, { data: [], nextCursor: null }]
+      if (line === 'POST /v1/projects') return [201, { id: 'prj_1' }]
+      if (line.startsWith('POST')) return [202, { session: { id: 'ses_9' } }]
+      return [200, { normalizedState: 'failed', failure: { message: 'No room left.' } }]
+    }
+    await expect(createBox(new Api(environment), { project: 'app', spec: {} })).rejects.toThrow(
+      'No room left.',
+    )
+  })
+})
+
+describe('signing in with the browser', () => {
+  const options = { signal: new AbortController().signal, open: false }
+  beforeEach(() => {
+    environment['OCBOX_TOKEN'] = ''
+    answer = ({ line }) =>
+      line === 'POST /v1/auth/oauth2/token'
+        ? [200, { access_token: 'token', refresh_token: 'refresh', expires_in: 900 }]
+        : [200, {}]
+  })
+
+  it('exchanges the code that comes back, with the secret only it knows', async () => {
+    let shown = new URL('http://none')
+    let status = 0
+    await signInWithBrowser(environment, {
+      ...options,
+      show: (url) => {
+        shown = new URL(url)
+        const back = shown.searchParams.get('redirect_uri')
+        const state = shown.searchParams.get('state')
+        // A page that guesses the address but not the state changes nothing.
+        void fetch(`${back}?code=evil&state=wrong`)
+          .then((response) => {
+            status = response.status
+            return fetch(`${back}?code=good&state=${state}`)
+          })
+          .then((response) => response.text())
+      },
+    })
+    expect(status).toBe(400)
+    expect(calls[0]?.body).toMatchObject({ grant_type: 'authorization_code', code: 'good' })
+    const secret = calls[0]?.body['code_verifier'] as string
+    expect(createHash('sha256').update(secret).digest('base64url')).toBe(
+      shown.searchParams.get('code_challenge'),
+    )
+    expect(await accessToken(environment)).toBe('token')
+
+    expect(await signOut(environment)).toBe(true)
+    expect(calls.at(-1)).toMatchObject({
+      line: 'POST /v1/auth/oauth2/revoke',
+      body: { token: 'refresh' },
+    })
+    await expect(accessToken(environment)).rejects.toThrow('not signed in')
+    expect(await signOut(environment)).toBe(false)
+  })
+
+  it('stops when the browser says no', async () => {
+    const refused = signInWithBrowser(environment, {
+      ...options,
+      show: (url) => {
+        const asked = new URL(url).searchParams
+        void fetch(`${asked.get('redirect_uri')}?error=access_denied&state=${asked.get('state')}`)
+      },
+    })
+    await expect(refused).rejects.toThrow('refused in the browser')
+    expect(readSignIn(environment)).toBeUndefined()
   })
 })
 

@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { deflateSync } from 'node:zlib'
 import { Api, ApiError } from '../account/api.js'
+import { startBox, stopped } from '../account/boxes.js'
 import { closeConnections } from '../account/http.js'
 import { shellQuote } from '../platform/shell-quote.js'
 import {
@@ -121,7 +122,10 @@ class Box implements Machine {
       })
     let execution: Execution
     try {
-      execution = await sooner((wait) => start(wait, request.signal))
+      execution = await this.#awake(
+        () => sooner((wait) => start(wait, request.signal)),
+        request.signal,
+      )
     } catch (error) {
       // Stopped before the answer came: the same key says which command to stop.
       if (request.signal.aborted) await this.#cancel((await start(false)).id)
@@ -213,11 +217,22 @@ class Box implements Machine {
     return { kind: 'finished', exitCode: result.exitCode }
   }
 
+  /** A box stops by itself when it is not used; asking for it starts it again. */
+  async #awake<Answer>(action: () => Promise<Answer>, signal: AbortSignal): Promise<Answer> {
+    try {
+      return await action()
+    } catch (error) {
+      if (!stopped(error)) throw error
+      await startBox(this.#api, this.#box, signal)
+      return action()
+    }
+  }
+
   async #overSsh<Answer>(
     action: (machine: Machine) => Promise<Answer>,
     signal: AbortSignal,
   ): Promise<Answer> {
-    const access = await sshAccess(this.#api, this.#box, signal)
+    const access = await this.#awake(() => sshAccess(this.#api, this.#box, signal), signal)
     const settings = mkdtempSync(join(tmpdir(), 'ocbox-ssh-'))
     try {
       const config = join(settings, 'config')

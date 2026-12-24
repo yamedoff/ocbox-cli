@@ -4,11 +4,52 @@ import { ProjectError } from '../project/scan.js'
 import { TargetError } from '../targets/contract.js'
 import type { VerbName } from './names.js'
 import { UsageError } from './options.js'
-import { NOT_RUN, note, run } from './run.js'
+import { note } from './project.js'
 
-type Verb = (args: readonly string[], signal: AbortSignal) => Promise<number>
+interface Verb {
+  readonly help: string
+  readonly run: (args: readonly string[], signal: AbortSignal) => Promise<number>
+}
 
-const VERBS: Readonly<Record<VerbName, Verb>> = { run }
+/** Each verb is loaded only when it is the one asked for. */
+const VERBS: Readonly<Record<VerbName, () => Promise<Verb>>> = {
+  run: async () => {
+    const { HELP, run } = await import('./run.js')
+    return { help: HELP, run }
+  },
+  pull: async () => {
+    const { HELP, pull } = await import('./pull.js')
+    return { help: HELP, run: pull }
+  },
+  use: async () => {
+    const { HELP, use } = await import('./use.js')
+    return { help: HELP, run: use }
+  },
+  create: async () => {
+    const { CREATE_HELP, create } = await import('./boxes.js')
+    return { help: CREATE_HELP, run: create }
+  },
+  ls: async () => {
+    const { LS_HELP, ls } = await import('./boxes.js')
+    return { help: LS_HELP, run: ls }
+  },
+  rm: async () => {
+    const { RM_HELP, rm } = await import('./boxes.js')
+    return { help: RM_HELP, run: rm }
+  },
+  login: async () => {
+    const { LOGIN_HELP, login } = await import('./account.js')
+    return { help: LOGIN_HELP, run: login }
+  },
+  logout: async () => {
+    const { LOGOUT_HELP, logout } = await import('./account.js')
+    return { help: LOGOUT_HELP, run: logout }
+  },
+}
+
+/** `ocbox`'s own failure, apart from every exit code a command is likely to have. */
+const FAILED = 125
+const USAGE = 2
 
 /** Runs one verb and returns the exit code. Ctrl+C stops the command on the machine too. */
 export async function runVerb(name: VerbName, args: readonly string[]): Promise<number> {
@@ -23,7 +64,12 @@ export async function runVerb(name: VerbName, args: readonly string[]): Promise<
   process.on('SIGINT', onSignal)
   process.on('SIGTERM', onSignal)
   try {
-    return await VERBS[name](args, stop.signal)
+    const { help, run } = await VERBS[name]()
+    if (args[0] === '--help' || args[0] === '-h') {
+      process.stdout.write(help)
+      return 0
+    }
+    return await run(args, stop.signal)
   } catch (error) {
     if (received !== undefined) return 128 + constants.signals[received]
     const known =
@@ -32,13 +78,9 @@ export async function runVerb(name: VerbName, args: readonly string[]): Promise<
       error instanceof ProjectError ||
       error instanceof AccountError
     note(
-      known
-        ? error.message
-        : error instanceof Error
-          ? (error.stack ?? error.message)
-          : String(error),
+      known ? error.message : error instanceof Error ? (error.stack ?? error.message) : `${error}`,
     )
-    return error instanceof UsageError ? 2 : NOT_RUN
+    return error instanceof UsageError ? USAGE : FAILED
   } finally {
     process.off('SIGINT', onSignal)
     process.off('SIGTERM', onSignal)
