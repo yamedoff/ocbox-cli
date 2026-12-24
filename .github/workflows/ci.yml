@@ -134,8 +134,8 @@ jobs:
           "$prefix/bin/ocbox" --help
           "$prefix/bin/opencloudbox" --version
           auth_root=$(mktemp -d)
-          XDG_CONFIG_HOME="$auth_root/config" XDG_STATE_HOME="$auth_root/state" \
-            "$prefix/bin/ocbox" auth status | grep -Fx 'Not logged in'
+          { XDG_CONFIG_HOME="$auth_root/config" XDG_STATE_HOME="$auth_root/state" \
+            "$prefix/bin/ocbox" ls 2>&1 || true; } | grep -F 'You are not signed in'
 
   install:
     name: Install script (${{ matrix.os }})

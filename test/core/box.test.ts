@@ -12,9 +12,11 @@ import {
   accessToken,
   apiAddress,
   readSignIn,
+  requestTokens,
   saveSignIn,
   signInPath,
 } from '../../src/account/sign-in.js'
+import { INSTALL_LINE, olderThan } from '../../src/account/version.js'
 import { hashOf } from '../../src/project/scan.js'
 import { openBox, sshConfig } from '../../src/targets/box.js'
 import type { Changes, RunOutcome } from '../../src/targets/contract.js'
@@ -331,6 +333,29 @@ describe('the account', () => {
     await expect(new Api(environment).call('GET', 'x')).rejects.toThrow(
       'The box is stopped. Start it.',
     )
+  })
+
+  it('says how to update when this version is too old, for a call and for a sign-in', async () => {
+    let minimum = '99.0.0'
+    answer = ({ line }) =>
+      line === 'GET /v1/meta'
+        ? [200, { minCliVersion: minimum }]
+        : [400, { error: { code: 'INVALID', message: 'Unknown field.' } }]
+    const call = () => new Api(environment).call('POST', 'x')
+    const old = `needs 99.0.0 or newer. Update it with:\n  ${INSTALL_LINE}`
+    await expect(call()).rejects.toThrow(old)
+    await expect(requestTokens(apiAddress(environment), {})).rejects.toThrow(old)
+    minimum = '0.0.1'
+    await expect(call()).rejects.toThrow('Unknown field.')
+    expect(await requestTokens(apiAddress(environment), {})).toBeUndefined()
+    expect(readFileSync('README.md', 'utf8')).toContain(`\n${INSTALL_LINE}\n`)
+  })
+
+  it('compares versions by number', () => {
+    expect(olderThan('0.9.9', '0.10.0')).toBe(true)
+    expect(olderThan('1.0.0', '0.10.0')).toBe(false)
+    expect(olderThan('0.1.2', '0.1.2')).toBe(false)
+    expect(olderThan('0.1.2', 'soon')).toBe(false)
   })
 
   describe('with a saved sign-in', () => {
