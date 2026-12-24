@@ -8,6 +8,14 @@
 
 const FROM_HOME = String.raw`case $work in "~") work=$HOME ;; "~/"*) work=$HOME/${'$'}{work#??} ;; esac`
 
+/**
+ * People set up their tools in what a login shell reads, so commands run in one. That can also
+ * drop what the machine itself put in the path, so `$path` adds it again at the end.
+ */
+const LOGIN = String.raw`case ${'$'}{SHELL-} in */bash|*/zsh) shell=$SHELL ;; *) shell=$(command -v bash || echo sh) ;; esac
+export OCBOX_PATH="$PATH"
+path="PATH=\$PATH:\$OCBOX_PATH; unset OCBOX_PATH"`
+
 const PRELUDE = String.raw`
 set -u
 say() { echo "$mark $1"; }
@@ -61,12 +69,13 @@ folder=$(cat "$temp/folder")
 if [ -n "$folder" ]; then mkdir -p "$folder" && cd "$folder" || fail; fi
 rm -rf "$temp"
 trap - EXIT HUP INT TERM
-case ${'$'}{SHELL-} in */bash|*/zsh) shell=$SHELL ;; *) shell=$(command -v bash || echo sh) ;; esac
+${LOGIN}
 say ready
 exec 5<&0
 (cat <&5 >/dev/null; trap "" TERM; kill -TERM 0; sleep 5; kill -KILL 0) >/dev/null 2>&1 &
 watch=$!
-"$shell" -lc "$command" </dev/null 5<&-
+"$shell" -lc "$path
+$command" </dev/null 5<&-
 code=$?
 # Some shells say that a job was stopped; that is not for the person who ran the command.
 exec 2>/dev/null
@@ -110,6 +119,7 @@ export const CONNECT_SCRIPT = String.raw`
 work=$1
 ${FROM_HOME}
 mkdir -p "$work" && cd "$work" || exit 125
-if [ -n "$2" ]; then exec sh -c "$2"; fi
-exec "${'$'}{SHELL:-sh}" -l
+${LOGIN}
+exec "$shell" -lc "$path
+${'$'}{2:-exec ${'$'}{SHELL:-sh}}"
 `

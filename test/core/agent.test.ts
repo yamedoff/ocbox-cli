@@ -74,6 +74,9 @@ describe.skipIf(process.platform === 'win32')('an agent on the machine', () => {
       `#!/bin/sh\nfor line; do :; done\nHOME='${base}/there' exec sh -c "$line"\n`,
     )
     mkdirSync(join(base, 'there'))
+    // What some machines do: a login forgets where Node is.
+    for (const name of ['.profile', '.bash_profile', '.zprofile'])
+      writeFileSync(join(base, 'there', name), 'PATH=/usr/bin:/bin\n')
     for (const name of ['claude', 'codex'])
       program(join(base, 'there', '.local', 'bin', name), AGENT)
   })

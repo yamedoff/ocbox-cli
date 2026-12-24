@@ -27,6 +27,7 @@ back here and leave from here. With tmux on the machine, a lost connection does 
 
 /** What \`ssh\` returns when the connection was lost, not when the program ended. */
 const LOST = 255
+const SETTLED_MS = 5_000
 
 export async function agent(
   name: AgentName,
@@ -81,14 +82,18 @@ export async function agent(
       subscription,
       ends,
     )
-    for (let wait = 1_000; ; wait = Math.min(wait * 2, 30_000)) {
+    for (let wait = 1_000, worked = false; ; wait = Math.min(wait * 2, 30_000)) {
       const started = Date.now()
       const exitCode = await runAttached(
         await connect(agentLine(name, rest, file, tmux), { terminal, signal }),
         signal,
       )
-      if (!tmux || exitCode !== LOST) return exitCode
-      if (Date.now() - started > 60_000) wait = 1_000
+      if (Date.now() - started > SETTLED_MS) {
+        worked = true
+        wait = 1_000
+      }
+      // One that never worked is not lost: trying again would only hide the reason.
+      if (!tmux || exitCode !== LOST || !worked) return exitCode
       note('the connection was lost; connecting again')
       await sleep(wait, undefined, { signal })
     }
