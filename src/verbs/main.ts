@@ -45,6 +45,10 @@ const VERBS: Readonly<Record<VerbName, () => Promise<Verb>>> = {
     const { LOGOUT_HELP, logout } = await import('./account.js')
     return { help: LOGOUT_HELP, run: logout }
   },
+  mcp: async () => {
+    const { HELP, mcp } = await import('./mcp.js')
+    return { help: HELP, run: mcp }
+  },
 }
 
 /** `ocbox`'s own failure, apart from every exit code a command is likely to have. */
