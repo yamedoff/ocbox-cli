@@ -4,13 +4,15 @@ import { gunzipSync, gzipSync } from 'node:zlib'
 import { shellQuote } from '../platform/shell-quote.js'
 import {
   type Changes,
+  type ConnectOptions,
   type Machine,
   type MachineFile,
+  type Program,
   type RunOutcome,
   type RunRequest,
   TargetError,
 } from './contract.js'
-import { READ_SCRIPT, RUN_SCRIPT } from './remote-script.js'
+import { CONNECT_SCRIPT, READ_SCRIPT, RUN_SCRIPT } from './remote-script.js'
 import { readTar, writeTar } from './tar.js'
 
 /**
@@ -18,10 +20,10 @@ import { readTar, writeTar } from './tar.js'
  * line must get a process group of its own there, as `sshd` and `docker exec` give it, because
  * stopping the command stops that whole group.
  */
-export type ShellStart = (shellLine: string) => {
-  readonly program: string
-  readonly args: readonly string[]
-  readonly environment?: NodeJS.ProcessEnv
+export type ShellStart = (
+  shellLine: string,
+  terminal: boolean,
+) => Program & {
   /** For a program that runs the line on this computer: gives it the group of its own. */
   readonly detached?: boolean
 }
@@ -254,6 +256,13 @@ export class ShellMachine implements Machine {
     return new Map([...readTar(gunzipSync(packed))].map(([path, data]) => [plain(path), data]))
   }
 
+  async connect(command: string | undefined, { terminal }: ConnectOptions): Promise<Program> {
+    return this.#options.start(
+      line(CONNECT_SCRIPT, [this.#options.folder, command ?? '']),
+      terminal,
+    )
+  }
+
   async close(): Promise<void> {}
 
   #failure(what: string, said: readonly Buffer[]): TargetError {
@@ -271,7 +280,7 @@ export class ShellMachine implements Machine {
     },
   ): Promise<number> {
     signal.throwIfAborted()
-    const { program, args, environment, detached = false } = this.#options.start(shellLine)
+    const { program, args, environment, detached = false } = this.#options.start(shellLine, false)
     return new Promise((resolve, reject) => {
       const child = spawn(program, args, {
         stdio: ['pipe', 'pipe', 'pipe'],

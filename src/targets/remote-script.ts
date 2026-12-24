@@ -6,11 +6,13 @@
  * no single quote and no backslash before a quote or a backslash.
  */
 
+const FROM_HOME = String.raw`case $work in "~") work=$HOME ;; "~/"*) work=$HOME/${'$'}{work#??} ;; esac`
+
 const PRELUDE = String.raw`
 set -u
 say() { echo "$mark $1"; }
 fail() { say failed; exit 1; }
-case $work in "~") work=$HOME ;; "~/"*) work=$HOME/${'$'}{work#??} ;; esac
+${FROM_HOME}
 if command -v sha256sum >/dev/null 2>&1; then sum=sha256sum; else sum="shasum -a 256"; fi
 hashes() { tr "\n" "\0" | xargs -0 $sum; }
 `
@@ -101,4 +103,13 @@ say archive
 if [ -s "$temp/wanted" ]; then
   tr "\n" "\0" <"$temp/wanted" | COPYFILE_DISABLE=1 xargs -0 tar -cf - | gzip
 fi
+`
+
+/** Arguments: folder, and the line to run there; empty for a login shell. */
+export const CONNECT_SCRIPT = String.raw`
+work=$1
+${FROM_HOME}
+mkdir -p "$work" && cd "$work" || exit 125
+if [ -n "$2" ]; then exec sh -c "$2"; fi
+exec "${'$'}{SHELL:-sh}" -l
 `

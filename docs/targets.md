@@ -12,6 +12,7 @@ The whole contract is [`src/targets/contract.ts`](../src/targets/contract.ts):
 | `machine.id` | A stable name for the machine and folder. What was sent is remembered under it. |
 | `machine.run(request)` | Puts the changes in place, runs the command, passes its output on, returns the exit code. |
 | `machine.read(choose)` | Lists the files on the machine with their hashes and returns the ones the core chooses. |
+| `machine.connect(command, how)` | Optional. How to start a shell there, for `ocbox ssh`, `claude` and `codex`. |
 | `machine.close()` | Lets go of connections. |
 
 Two rules keep people's work safe:
@@ -38,9 +39,9 @@ export const openPod: OpenTarget = async (pod, { root }) => {
     id: `pod:${pod}:${folder}`,
     label: `Pod ${pod}`,
     folder,
-    start: (shellLine) => ({
+    start: (shellLine, terminal) => ({
       program: 'kubectl',
-      args: ['exec', '-i', pod, '--', 'sh', '-c', shellLine],
+      args: ['exec', terminal ? '-it' : '-i', pod, '--', 'sh', '-c', shellLine],
     }),
   })
 }

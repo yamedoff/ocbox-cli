@@ -46,9 +46,9 @@ export const openSsh: OpenTarget = async (address, { root }) => {
     id: `ssh:${destination}:${folder}`,
     label: destination,
     folder,
-    start: (shellLine) => ({
+    start: (shellLine, terminal) => ({
       program: 'ssh',
-      args: ['-T', '-o', 'ServerAliveInterval=30', '--', destination, shellLine],
+      args: [terminal ? '-tt' : '-T', '-o', 'ServerAliveInterval=30', '--', destination, shellLine],
     }),
   })
 }
