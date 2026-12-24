@@ -14,7 +14,7 @@ import { ProjectError } from '../project/scan.js'
 import { TargetError } from '../targets/contract.js'
 import { openTarget } from '../targets/open.js'
 import { parseOptions, UsageError } from './options.js'
-import { count, currentProject, openPlace } from './project.js'
+import { count, currentProject, openPlace, type Project } from './project.js'
 
 export const HELP = `Give an AI agent the same commands, over MCP
 
@@ -31,8 +31,21 @@ Files that a command makes there stay there until you call pull.`
 const on = z
   .string()
   .optional()
-  .describe('Machine for this call only: ssh:user@host, docker:container or box:id')
+  .describe('Machine for this call only: box:id, docker:container, or the ssh: one in use')
 const force = z.boolean().default(false)
+
+/**
+ * What an agent reads can talk it into things, so it may not name a new address to send the code
+ * to. Boxes are in the person's own account and containers are theirs already; an ssh address has
+ * to be the one the person chose in a terminal.
+ */
+function allowed(project: Project, name: string | undefined): string | undefined {
+  if (name === undefined || /^(?:box|docker):/u.test(name)) return name
+  if (name === process.env['OCBOX_ON'] || name === chosenMachine(project.state)) return name
+  throw new UsageError(
+    `An agent cannot choose \`${name}\` by itself. If it is yours, run this in a terminal, in the project's folder:\n  ocbox use ${name}`,
+  )
+}
 
 interface Answer {
   [extra: string]: unknown
@@ -115,7 +128,7 @@ function buildServer(): McpServer {
     ({ command, folder, force, on }, { mcpReq }) =>
       told(async () => {
         const project = currentProject()
-        const { machine } = await openPlace(project, on)
+        const { machine } = await openPlace(project, allowed(project, on))
         const output = new Output()
         const notes: string[] = []
         try {
@@ -163,7 +176,7 @@ function buildServer(): McpServer {
     ({ force, on }, { mcpReq }) =>
       told(async () => {
         const project = currentProject()
-        const { machine } = await openPlace(project, on)
+        const { machine } = await openPlace(project, allowed(project, on))
         try {
           const { written, removed, conflicts, skipped } = await pullFromMachine({
             ...project,
@@ -193,18 +206,19 @@ function buildServer(): McpServer {
   server.registerTool(
     'use',
     {
-      description: 'Choose the machine this project runs on, or say which one it is.',
+      description:
+        'Choose the box or container this project runs on, or say which machine it is. Only the ' +
+        'person can choose an ssh machine, with `ocbox use` in a terminal.',
       inputSchema: z.object({
-        machine: z
-          .string()
-          .optional()
-          .describe('ssh:user@host, docker:container or box:id; leave out to ask'),
+        machine: z.string().optional().describe('box:id or docker:container; leave out to ask'),
       }),
     },
     ({ machine }) =>
       told(async () => {
-        const { root, state } = currentProject()
+        const project = currentProject()
+        const { root, state } = project
         if (machine === undefined) return answer(chosenMachine(state) ?? 'none')
+        allowed(project, machine)
         await (await openTarget(machine, { root, environment: process.env })).close()
         chooseMachine(state, machine)
         return answer(`This project now runs on ${machine}`)

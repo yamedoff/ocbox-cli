@@ -1,5 +1,13 @@
-import { lstatSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import {
+  lstatSync,
+  mkdirSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
+import { dirname, join, relative, sep } from 'node:path'
 import type { Machine, MachineFile } from '../targets/contract.js'
 import { ProjectRules } from './ignore.js'
 import { hashOf, type LocalFile, type SentFile, scanProject } from './scan.js'
@@ -24,6 +32,8 @@ export interface PullResult {
 }
 
 const WINDOWS_NAME = /[<>:"|?*]|[. ]$|^(?:con|prn|aux|nul|com\d|lpt\d)(?:\..*)?$/iu
+/** The second, short name Windows gives a file: `GIT~1` opens `.git`. */
+const WINDOWS_SHORT_NAME = /^[^.]{0,7}~\d+(?:\.[^.]{0,3})?$/u
 // biome-ignore lint/suspicious/noControlCharactersInRegex: a path with one is what this refuses.
 const UNSAFE_NAME = /^(?:|\.|\.\.)$|[\\\u0000-\u001f\u007f]/u
 
@@ -31,7 +41,11 @@ const UNSAFE_NAME = /^(?:|\.|\.\.)$|[\\\u0000-\u001f\u007f]/u
 export function canHold(path: string, windows = process.platform === 'win32'): boolean {
   return path
     .split('/')
-    .every((name) => !UNSAFE_NAME.test(name) && !(windows && WINDOWS_NAME.test(name)))
+    .every(
+      (name) =>
+        !UNSAFE_NAME.test(name) &&
+        !(windows && (WINDOWS_NAME.test(name) || WINDOWS_SHORT_NAME.test(name))),
+    )
 }
 
 /** Brings back what changed on the machine since it was last sent or pulled. */
@@ -53,7 +67,7 @@ export async function pullFromMachine(options: PullOptions): Promise<PullResult>
       const before = record.files.get(file.path)
       if (here?.hash === file.hash) settled.set(file.path, here)
       else if (before?.hash === file.hash) continue
-      else if (!canHold(file.path) || behindLink(root, file.path)) skipped.push(file.path)
+      else if (!canHold(file.path) || leadsElsewhere(root, file.path)) skipped.push(file.path)
       else if (replace || here?.hash === before?.hash) wanted.set(file.path, file)
       else conflicts.push(file.path)
     }
@@ -83,13 +97,32 @@ export async function pullFromMachine(options: PullOptions): Promise<PullResult>
   return { written: [...wanted.keys()], removed: deleted, conflicts, skipped }
 }
 
-function behindLink(root: string, path: string): boolean {
+/**
+ * Whether writing here would land on something with another name: behind a link, or where the disk
+ * takes two spellings for one file. The rules about `.git` and secrets only saw the spelling.
+ */
+function leadsElsewhere(root: string, path: string): boolean {
+  let known = ''
   for (let at = path.indexOf('/'); at !== -1; at = path.indexOf('/', at + 1)) {
-    const stats = lstatSync(join(root, path.slice(0, at)), { throwIfNoEntry: false })
-    if (stats === undefined) return false
+    const folder = path.slice(0, at)
+    const stats = lstatSync(join(root, folder), { throwIfNoEntry: false })
+    if (stats === undefined) return isOtherName(root, known)
     if (!stats.isDirectory()) return true
+    known = folder
   }
-  return false
+  // A link in the file's own place is replaced, not followed.
+  const file = lstatSync(join(root, path), { throwIfNoEntry: false })
+  return isOtherName(root, file?.isFile() === true ? path : known)
+}
+
+function isOtherName(root: string, path: string): boolean {
+  if (path === '') return false
+  const real = relative(realpathSync.native(root), realpathSync.native(join(root, path)))
+  return sameCase(real.replaceAll(sep, '/')) !== sameCase(path)
+}
+
+function sameCase(path: string): string {
+  return path.normalize('NFC').toLowerCase()
 }
 
 /** Renamed into place, so an editor or a watcher never sees half a file. */

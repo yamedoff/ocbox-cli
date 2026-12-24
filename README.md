@@ -35,7 +35,7 @@ Run the same line again to update. The script checks the download against the re
 it instead:
 
 ```sh
-npm install -g https://github.com/yamedoff/ocbox-cli/releases/download/v0.2.0/ocbox-0.2.0.tgz
+npm install -g https://github.com/yamedoff/ocbox-cli/releases/download/v0.2.1/ocbox-0.2.1.tgz
 ```
 
 ## Use it
@@ -70,7 +70,8 @@ The project gets a folder of its own under `~/ocbox` on the machine, or the one 
 ### What is sent, and what never is
 
 Only files that changed since the last run are sent. Files your `.gitignore` names, `node_modules`,
-and secrets such as `.env` files and private keys stay on your computer.
+and secrets such as `.env` and `.dev.vars` files, private keys and Terraform state stay on your
+computer.
 
 If a file you changed also changed on the machine, nothing is replaced and the command does not
 run. `ocbox pull` brings the machine's changes to you; `--force` takes your side.
@@ -82,6 +83,9 @@ An agent on your computer can run things on the machine. For Claude Code:
 ```sh
 claude mcp add ocbox -- ocbox mcp
 ```
+
+The agent can use your boxes and containers. It cannot send your project to a new SSH address: you
+choose that one yourself, with `ocbox use`.
 
 Or let the agent itself work on the machine, close to the code and the tests:
 

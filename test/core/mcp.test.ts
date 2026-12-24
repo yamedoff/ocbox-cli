@@ -1,4 +1,4 @@
-import { type ChildProcess, spawn } from 'node:child_process'
+import { type ChildProcess, execFileSync, spawn } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -29,6 +29,7 @@ describe('a long output', () => {
 describe.skipIf(process.platform === 'win32')('ocbox mcp', () => {
   let base: string
   let server: ChildProcess
+  let environment: NodeJS.ProcessEnv
   let next = 0
   const waiting = new Map<number, (message: Record<string, never>) => void>()
 
@@ -58,9 +59,14 @@ describe.skipIf(process.platform === 'win32')('ocbox mcp', () => {
       { mode: 0o755 },
     )
     mkdirSync(join(base, 'there'))
+    environment = {
+      ...process.env,
+      PATH: `${join(base, 'bin')}:${process.env['PATH']}`,
+      HOME: base,
+    }
     server = spawn(process.execPath, [resolve('dist/index.js'), 'mcp'], {
       cwd: join(base, 'project'),
-      env: { ...process.env, PATH: `${join(base, 'bin')}:${process.env['PATH']}`, HOME: base },
+      env: environment,
       stdio: ['pipe', 'pipe', 'inherit'],
     })
     createInterface({ input: server.stdout as NodeJS.ReadableStream }).on('line', (line) => {
@@ -80,7 +86,27 @@ describe.skipIf(process.platform === 'win32')('ocbox mcp', () => {
     rmSync(base, { recursive: true, force: true })
   })
 
-  it('edits, runs and pulls on the machine it is told to use', async () => {
+  /** What the person types in a terminal. */
+  const choose = (machine: string): Buffer =>
+    execFileSync(process.execPath, [resolve('dist/index.js'), 'use', machine], {
+      cwd: join(base, 'project'),
+      env: environment,
+    })
+
+  it('does not let the agent name a new address to send the project to', async () => {
+    const refused = { text: expect.stringContaining('ocbox use ssh:'), bad: true }
+    expect(await call('use', { machine: 'ssh:other@example.net' })).toEqual(refused)
+    expect(await call('run', { command: 'true', on: 'ssh:other@example.net' })).toEqual(refused)
+    choose('ssh:me@example.com')
+    expect(await call('run', { command: 'true', on: 'ssh:me@example.com' })).toMatchObject({
+      bad: false,
+    })
+    expect(await call('run', { command: 'true', on: 'ssh:other@example.net' })).toEqual(refused)
+    expect(await call('pull', { on: 'ssh:other@example.net' })).toEqual(refused)
+    expect(await call('use')).toEqual({ text: 'ssh:me@example.com', bad: false })
+  }, 20_000)
+
+  it('edits, runs and pulls on the machine the person chose', async () => {
     const { tools } = await ask('tools/list', {})
     expect((tools as unknown as { name: string }[]).map(({ name }) => name)).toEqual([
       'run',
@@ -91,7 +117,7 @@ describe.skipIf(process.platform === 'win32')('ocbox mcp', () => {
       'delete_box',
     ])
     expect(await call('run', { command: 'true' })).toMatchObject({ bad: true })
-    expect(await call('use', { machine: 'ssh:me@example.com' })).toMatchObject({ bad: false })
+    choose('ssh:me@example.com')
     expect(await call('run', { command: 'cat a.txt; echo made > b.txt' })).toEqual({
       text: 'exit code 0\none\n',
       bad: false,

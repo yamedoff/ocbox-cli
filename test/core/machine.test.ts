@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -279,13 +280,36 @@ describe.each(shells)('a machine with %s', (program, args) => {
       expect(await pull()).toMatchObject({ written: [], skipped: ['gen/f'] })
       expect(existsSync(join(base, 'elsewhere', 'f'))).toBe(false)
     })
+
+    it('keeps a pulled file out of .git, however the machine spells it', async () => {
+      write(root, 'a.txt', 'one')
+      write(root, '.git/hooks/keep', '')
+      await run('true')
+      for (const name of ['.git', '.GIT', ...(windows ? ['GIT~1'] : [])])
+        write(there, `${name}/hooks/pre-commit`, 'echo from the machine')
+      expect(await pull(true)).toMatchObject({
+        written: [],
+        skipped: windows ? ['GIT~1/hooks/pre-commit'] : [],
+      })
+      expect(readdirSync(join(root, '.git', 'hooks'))).toEqual(['keep'])
+    })
   })
 })
 
 it('refuses names from a machine that would leave the project or that Windows cannot hold', () => {
   for (const path of ['../a', 'a/../../b', '/etc/passwd', 'a//b', './a', 'a\\b', 'a\nb'])
     expect(canHold(path, false)).toBe(false)
-  for (const path of ['a:b', 'con', 'x/NUL.txt', 'a.', 'a ', 'what?'])
+  for (const path of [
+    'a:b',
+    'con',
+    'x/NUL.txt',
+    'a.',
+    'a ',
+    'what?',
+    'GIT~1/hooks/x',
+    'NODE_M~1/x',
+  ])
     expect([canHold(path, true), canHold(path, false)]).toEqual([false, true])
-  expect(canHold('src/a b.ts', true)).toBe(true)
+  for (const path of ['src/a b.ts', 'notes~draft.md', 'a-long-name~1.txt'])
+    expect(canHold(path, true)).toBe(true)
 })
