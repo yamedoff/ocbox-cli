@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { connectEarly, send } from './http.js'
 import { AccountError, accessToken, apiAddress, type Environment } from './sign-in.js'
+import { tooOld, USER_AGENT } from './version.js'
 
 /** The service answered with a refusal. */
 export class ApiError extends AccountError {
@@ -60,7 +61,7 @@ export class Api {
         headers: {
           accept: 'application/json',
           authorization: `Bearer ${token}`,
-          'user-agent': 'ocbox',
+          'user-agent': USER_AGENT,
           ...(method === 'GET' ? {} : { 'idempotency-key': key }),
           ...(options.body === undefined ? {} : { 'content-type': 'application/json' }),
         },
@@ -80,6 +81,8 @@ export class Api {
         await sleep(wait * 1000, undefined, { signal })
         continue
       }
+      const old = await tooOld(this.#base, answer.status, signal)
+      if (old !== undefined) throw new AccountError(old)
       throw refusal(answer.status, answer.text)
     }
   }

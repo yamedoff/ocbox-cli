@@ -4,6 +4,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { tryLock, unlock } from '../platform/file-lock.js'
 import { resolveCurrentPlatformPaths } from '../platform/paths.js'
 import { send } from './http.js'
+import { tooOld } from './version.js'
 
 export const CLIENT_ID = 'ocb_cli'
 const DEFAULT_API = 'https://api.opencloudbox.dev'
@@ -82,7 +83,11 @@ export async function requestTokens(
     body: new URLSearchParams({ client_id: CLIENT_ID, ...fields }).toString(),
     signal,
   })
-  if (answer.status === 400 || answer.status === 401) return undefined
+  if (answer.status === 400 || answer.status === 401) {
+    const old = await tooOld(api, answer.status, signal)
+    if (old !== undefined) throw new AccountError(old)
+    return undefined
+  }
   if (answer.status !== 200)
     throw new AccountError(`Signing in failed: the service answered ${answer.status}.`)
   const tokens = JSON.parse(answer.text) as {

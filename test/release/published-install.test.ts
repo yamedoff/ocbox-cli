@@ -17,7 +17,7 @@ import {
   RELEASES_API_URL,
   REPOSITORY_URL,
   releaseTarballName,
-} from '../../src/release/source.js'
+} from './assets.js'
 
 const repoRoot = fileURLToPath(new URL('../..', import.meta.url))
 const workflowPath = join(repoRoot, '.github', 'workflows', 'published-install.yml')

@@ -4,7 +4,7 @@ Open a focused branch and pull request against `main`. Keep changes within the
 approved issue or milestone; architecture, dependencies, public behavior, and
 security promises require maintainer approval before implementation.
 
-Use the exact toolchain documented in the README. Before requesting review, run:
+Use Node.js 24.20.0 and pnpm 11.24.0, as `package.json` pins them. Before requesting review, run:
 
 ```sh
 pnpm install --frozen-lockfile
@@ -30,20 +30,9 @@ scripts, not a published GitHub asset. It then asserts that the `ocbox` on
 pass on a stale or foreign install. A green run of this workflow does **not**
 publish anything.
 
-`scripts/staging-smoke.mjs` then drives the installed command against staging in
-throwaway directories: it verifies the stored login with
-`ocbox auth status --verify` before `init` creates or reuses the project, then
-lists sizes, starts a box, runs one `exec` command in it, lists the Sessions
-with `ls`, and destroys the box. The destroy runs in a `finally` step even after
-a failure.
-
-The journey runs `ocbox auth logout` after the destroy — and after a failed
-verify, `init` or lifecycle step — only when the injected setup reports a truly
-dedicated per-run login. The legacy `OCB_STAGING_CLI_TOKEN` seed is one shared
-credential used by all three OS jobs and is not dedicated, so it is never logged
-out: revoking it in one job would break the others. A logout the CLI does not
-confirm as revoked is surfaced with the CLI's own reason — a warning on a
-passing run, part of the error on a failing one — never hidden.
+`scripts/staging-smoke.mjs` then uses the installed command once against staging, in a throwaway
+folder: it creates a box, runs a command, edits a file, runs again, brings a file back, and deletes
+the box. The deletion happens even after a failure.
 
 The smoke needs the repository secrets `OCB_STAGING_API_URL` and
 `OCB_STAGING_CLI_TOKEN`. It fails on its first step when either is missing and
@@ -60,12 +49,8 @@ verifying the staging evidence by hand.
 Before dispatching, the maintainer must confirm, for the exact commit being
 released, that all three OS staging jobs passed with:
 
-- a real headless staging OAuth login for each job, not a reused or static
-  bearer token;
-- the installed-command journeys (`auth status --verify`, `init`, `sizes`,
-  box `start`, `exec`, `ls`, `destroy`) run against the packed release;
-- cleanup performed, including box `destroy` even after a failed step and the
-  documented login-logout behavior.
+- the journey above, run against the packed release;
+- its box deleted, also after a failed step.
 
 The dispatch takes three inputs:
 

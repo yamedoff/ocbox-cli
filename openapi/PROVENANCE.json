@@ -9,6 +9,5 @@
   "title": "OpenCloudBox hosted API",
   "version": "0.1.0",
   "consumedAs": "published-contract-artifact-only",
-  "generated": ["src/api/generated/client.ts"],
   "note": "Public API description exported by the hosted product from its private contract (scripts/contract/export-public-contract.mjs). Vendored at product commit 316c519ece88a70f6cf7e06826407d63d1e9406d (OCB-S32), adding files and the inline result to createExecution. Server-only operations and vendor/deployment names are removed by the exporter. The artifact is pinned by SHA-256 and byte length."
 }

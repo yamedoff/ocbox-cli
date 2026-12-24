@@ -51,8 +51,6 @@ describe('CI OS matrix', () => {
       'pnpm install --frozen-lockfile',
       'pnpm run typecheck',
       'pnpm run build',
-      // `pnpm run test` runs api:check, the unit suite, the image verifier,
-      // the build and the CLI lifecycle scripts in that order.
       'pnpm run test',
     ]) {
       expect(validate).toContain(command)
@@ -75,12 +73,8 @@ describe('CI OS matrix', () => {
   })
 
   it('runs the packed installed-CLI journey self-test in the validate job', () => {
-    // This real pack/install/CLI execution uses local HTTP/browser fixtures,
-    // not live staging. Keep it in the OS matrix rather than reporting a local
-    // Linux-only invocation as installed-CLI coverage on macOS and Windows.
-    expect(packageJson.scripts['accept:installed']).toBe(
-      'node scripts/accept-installed.mjs --self-test',
-    )
+    // It installs the packed program and starts every command, on every OS.
+    expect(packageJson.scripts['accept:installed']).toBe('node scripts/accept-installed.mjs')
     expect(validate).toContain('pnpm run accept:installed')
     expect(validate.indexOf('pnpm run cli:smoke')).toBeLessThan(
       validate.indexOf('pnpm run accept:installed'),
@@ -99,18 +93,12 @@ describe('CI OS matrix', () => {
   })
 
   it('keeps the contract gate secret-free and network-free', () => {
-    // The canonical public contract lives in a private product repository, so
-    // this public repository cannot read it. The contract gate is the
-    // zero-secret, zero-network `api:check` in `validate` on every OS: it
-    // verifies the pinned artifact and the committed surface snapshot. A
-    // cross-repository comparison belongs on the private product side, not
-    // here, so no job in this workflow may depend on a secret or a token.
+    // `api:check` compares the requests in the source with the vendored contract, so no job here
+    // needs a secret, a token or the network.
     expect(workflow).not.toMatch(/secrets\./)
     expect(workflow).not.toMatch(/OCB_PRODUCT_REPO/)
     expect(validate).toContain('pnpm run api:check')
-    expect(packageJson.scripts['api:check']).toBe(
-      'node scripts/check-api-contract.mjs && node scripts/check-openapi-drift.mjs',
-    )
+    expect(packageJson.scripts['api:check']).toBe('node scripts/check-api-contract.mjs')
   })
 
   it('keeps the install-script job runnable with the contributor scripts', () => {
