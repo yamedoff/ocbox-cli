@@ -28,7 +28,7 @@ const SECRET_FOLDERS = new Set([
 ])
 const KEY_FILE =
   /^(?:id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?|identity|.+\.(?:asc|gpg|jks|kdbx|key|keystore|p12|p8|pem|pfx|pgp|pkcs12|ppk))$/iu
-/** Cloudflare's local secrets, Terraform's values and state, and Google's downloaded keys. */
+/** Local values of a web project, Terraform's values and state, and downloaded cloud keys. */
 const CLOUD_SECRET =
   /^(?:\.dev\.vars(?:\..+)?|.+\.(?:tfvars|tfvars\.json|tfstate|tfstate\..*backup)|credentials\.json|application_default_credentials\.json|client_secrets?(?:_.+)?\.json|service[-_]?account[-_]?(?:key|credentials)?\.json)$/iu
 const BROWSER_STORE =
