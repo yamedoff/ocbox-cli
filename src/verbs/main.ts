@@ -1,4 +1,5 @@
 import { constants } from 'node:os'
+import { AccountError } from '../account/sign-in.js'
 import { ProjectError } from '../project/scan.js'
 import { TargetError } from '../targets/contract.js'
 import type { VerbName } from './names.js'
@@ -26,7 +27,10 @@ export async function runVerb(name: VerbName, args: readonly string[]): Promise<
   } catch (error) {
     if (received !== undefined) return 128 + constants.signals[received]
     const known =
-      error instanceof UsageError || error instanceof TargetError || error instanceof ProjectError
+      error instanceof UsageError ||
+      error instanceof TargetError ||
+      error instanceof ProjectError ||
+      error instanceof AccountError
     note(
       known
         ? error.message

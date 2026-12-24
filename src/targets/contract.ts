@@ -1,5 +1,6 @@
 /**
- * What a place to run code must do. An SSH machine is one.
+ * What a place to run code must do. SSH machines and OpenCloudBox boxes are
+ * implementations of it.
  *
  * The core finds what changed in the project, a target carries it. A target never reads the
  * project folder and never decides what to send.

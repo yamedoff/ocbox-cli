@@ -1,0 +1,286 @@
+import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { createServer, type Server } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { Api } from '../../src/account/api.js'
+import {
+  accessToken,
+  apiAddress,
+  readSignIn,
+  saveSignIn,
+  signInPath,
+} from '../../src/account/sign-in.js'
+import { hashOf } from '../../src/project/scan.js'
+import { openBox, sshConfig } from '../../src/targets/box.js'
+import type { Changes, RunOutcome } from '../../src/targets/contract.js'
+
+interface Call {
+  readonly line: string
+  readonly token: string
+  readonly key: string | undefined
+  readonly body: Record<string, unknown>
+}
+type Answer = readonly [status: number, body: unknown] | 'silence'
+
+let server: Server
+let calls: Call[]
+let answer: (call: Call) => Answer
+let home: string
+let environment: Record<string, string>
+
+beforeEach(async () => {
+  home = realpathSync(mkdtempSync(join(tmpdir(), 'ocbox-box-')))
+  calls = []
+  server = createServer((request, response) => {
+    let text = ''
+    request.on('data', (chunk) => {
+      text += chunk
+    })
+    request.on('end', () => {
+      const form = request.headers['content-type'] === 'application/x-www-form-urlencoded'
+      const call: Call = {
+        line: `${request.method} ${request.url}`,
+        token: request.headers.authorization ?? '',
+        key: request.headers['idempotency-key'] as string | undefined,
+        body: form ? Object.fromEntries(new URLSearchParams(text)) : JSON.parse(text || '{}'),
+      }
+      calls.push(call)
+      const said = answer(call)
+      if (said === 'silence') return
+      response.writeHead(said[0], { 'content-type': 'application/json', 'retry-after': '0' })
+      response.end(JSON.stringify(said[1]))
+    })
+  })
+  await new Promise<void>((resolve) => void server.listen(0, '127.0.0.1', resolve))
+  environment = {
+    HOME: home,
+    USERPROFILE: home,
+    LOCALAPPDATA: home,
+    XDG_STATE_HOME: home,
+    OCBOX_API_URL: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    OCBOX_TOKEN: 'given',
+  }
+})
+afterEach(() => {
+  server.closeAllConnections()
+  server.close()
+  rmSync(home, { recursive: true, force: true })
+})
+
+const ended = (exitCode: number, stdout: string, stderr = ''): Answer => [
+  202,
+  { id: 'exe_1', result: { kind: 'command', exitCode, stdout, stderr, truncated: false } },
+]
+
+async function run(
+  changes: Partial<Changes> = {},
+  options: { folder?: string; signal?: AbortSignal; onOutput?: () => void } = {},
+): Promise<{ outcome: RunOutcome; out: string; err: string; applied: number }> {
+  const box = await openBox('ses_1', { root: '/project', environment })
+  const seen = { out: '', err: '', applied: 0 }
+  const outcome = await box.run({
+    changes: { write: [], remove: [], ...changes },
+    command: 'npm test',
+    folder: options.folder ?? '',
+    known: true,
+    signal: options.signal ?? new AbortController().signal,
+    applied: () => {
+      seen.applied += 1
+    },
+    stdout: (chunk) => {
+      seen.out += Buffer.from(chunk)
+      options.onOutput?.()
+    },
+    stderr: (chunk) => {
+      seen.err += Buffer.from(chunk)
+    },
+  })
+  return { outcome, ...seen }
+}
+const file = (path: string, base: string | null) => {
+  const content = Buffer.from(path)
+  return { path, content, hash: hashOf(content), executable: path.endsWith('.sh'), base }
+}
+
+describe('a hosted box', () => {
+  it('sends small edits and the command in one request', async () => {
+    answer = () => ended(3, 'out', 'err')
+    const base = 'b'.repeat(64)
+    const result = await run(
+      { write: [file('a.txt', base), file('b.sh', null), file('c.txt', 'any')] },
+      { folder: 'my app' },
+    )
+    expect(result).toEqual({
+      outcome: { kind: 'finished', exitCode: 3 },
+      out: 'out',
+      err: 'err',
+      applied: 1,
+    })
+    expect(calls).toHaveLength(1)
+    expect(calls[0]).toMatchObject({
+      line: 'POST /v1/sessions/ses_1/executions',
+      token: 'Bearer given',
+      body: {
+        command: "cd 'my app' || exit\nnpm test",
+        wait: true,
+        files: [
+          { path: 'a.txt', content: Buffer.from('a.txt').toString('base64'), mode: 420, base },
+          { path: 'b.sh', mode: 493, base: null },
+          { path: 'c.txt', mode: 420 },
+        ],
+      },
+    })
+    const files = calls[0]?.body['files'] as readonly object[] | undefined
+    expect(files?.[2]).toBeDefined()
+    expect(files?.[2]).not.toHaveProperty('base')
+  })
+
+  it('names the files that also changed in the box', async () => {
+    answer = () => ended(97, '', 'ocb: the command did not run: box_edited: ["a.txt"]\n')
+    const result = await run({ write: [file('a.txt', null)] })
+    expect(result).toMatchObject({ outcome: { kind: 'refused', paths: ['a.txt'] }, applied: 0 })
+  })
+
+  it('passes on an exit code of 97 that is the command’s own', async () => {
+    answer = () => ended(97, '', 'mine')
+    expect((await run()).outcome).toEqual({ kind: 'finished', exitCode: 97 })
+  })
+
+  it('shows the output of a longer command while it runs', async () => {
+    let pages = 0
+    answer = ({ line }) => {
+      if (line.startsWith('POST')) return [202, { id: 'exe_1' }]
+      if (line.endsWith('/result'))
+        return [200, { kind: 'command', exitCode: 0, stdout: 'all', stderr: '', truncated: false }]
+      if (!line.includes('/events')) return [200, { id: 'exe_1' }]
+      pages += 1
+      const all = [
+        { sequence: 1, kind: 'started', message: '' },
+        { sequence: 2, kind: 'stdout', message: 'one\n' },
+        { sequence: 3, kind: 'stdout', message: 'two\n' },
+        { sequence: 4, kind: 'completed', message: '' },
+      ]
+      return [200, { data: all.slice(0, pages * 2), nextCursor: null }]
+    }
+    expect(await run()).toEqual({
+      outcome: { kind: 'finished', exitCode: 0 },
+      out: 'one\ntwo\n',
+      err: '',
+      applied: 1,
+    })
+  })
+
+  it('stops the command in the box when the caller stops', async () => {
+    const stop = new AbortController()
+    answer = ({ line }) => {
+      if (line === 'POST /v1/sessions/ses_1/executions') return [202, { id: 'exe_1' }]
+      if (line.includes('/events'))
+        return [200, { data: [{ sequence: 1, kind: 'stdout', message: 'on' }], nextCursor: null }]
+      return [200, {}]
+    }
+    await expect(run({}, { signal: stop.signal, onOutput: () => stop.abort() })).rejects.toThrow()
+    expect(calls.at(-1)?.line).toBe('POST /v1/executions/exe_1/cancel')
+  })
+
+  it('stops a command whose start was not answered yet', async () => {
+    const stop = new AbortController()
+    answer = ({ line, body }) => {
+      if (line.endsWith('/cancel')) return [200, {}]
+      if (body['wait'] !== true) return [202, { id: 'exe_1' }]
+      stop.abort()
+      return 'silence'
+    }
+    await expect(run({}, { signal: stop.signal })).rejects.toThrow()
+    expect(calls.map(({ line }) => line)).toEqual([
+      'POST /v1/sessions/ses_1/executions',
+      'POST /v1/sessions/ses_1/executions',
+      'POST /v1/executions/exe_1/cancel',
+    ])
+    expect(calls[1]?.key).toBe(calls[0]?.key)
+  })
+
+  it('keeps the SSH token out of the arguments and refuses one that could add settings', () => {
+    const access = { host: 'h', port: 22, user: 'u', token: 't' }
+    expect(sshConfig(access)).toContain('User u#t\n')
+    expect(() => sshConfig({ ...access, token: 't\nProxyCommand x' })).toThrow()
+  })
+})
+
+describe('the account', () => {
+  it('tries again when the service is busy, with the same key', async () => {
+    answer = () => (calls.length < 3 ? [503, {}] : [200, { ok: true }])
+    expect(await new Api(environment).call('POST', 'x')).toEqual({ ok: true })
+    expect(new Set(calls.map(({ key }) => key)).size).toBe(1)
+  })
+
+  it('repeats what the service says about a refusal', async () => {
+    answer = () => [
+      409,
+      { error: { code: 'CONFLICT', message: 'The box is stopped.', nextStep: 'Start it.' } },
+    ]
+    await expect(new Api(environment).call('GET', 'x')).rejects.toThrow(
+      'The box is stopped. Start it.',
+    )
+  })
+
+  describe('with a saved sign-in', () => {
+    const save = (expiresAt: number): void =>
+      saveSignIn(environment, {
+        api: apiAddress(environment).href,
+        accessToken: 'old',
+        refreshToken: 'refresh-1',
+        expiresAt,
+      })
+    beforeEach(() => {
+      environment['OCBOX_TOKEN'] = ''
+      answer = ({ line, token }) => {
+        if (line === 'POST /v1/auth/oauth2/token')
+          return [200, { access_token: 'new', refresh_token: 'refresh-2', expires_in: 3600 }]
+        return token === 'Bearer new' ? [200, {}] : [401, {}]
+      }
+    })
+
+    it('renews it once when several commands need it', async () => {
+      save(Date.now() - 1)
+      const tokens = await Promise.all([1, 2, 3].map(() => accessToken(environment)))
+      expect(tokens).toEqual(['new', 'new', 'new'])
+      expect(calls.map(({ body }) => body)).toEqual([
+        { client_id: 'ocb_cli', grant_type: 'refresh_token', refresh_token: 'refresh-1' },
+      ])
+      expect(readSignIn(environment)?.refreshToken).toBe('refresh-2')
+      if (process.platform !== 'win32')
+        expect(statSync(signInPath(environment)).mode & 0o777).toBe(0o600)
+    })
+
+    it('renews it when the service refuses it early', async () => {
+      save(Date.now() + 3_600_000)
+      await new Api(environment).call('GET', 'x')
+      expect(calls.map(({ token }) => token)).toEqual(['Bearer old', '', 'Bearer new'])
+    })
+
+    it('never sends it to another service', async () => {
+      save(Date.now() + 3_600_000)
+      await expect(
+        accessToken({ ...environment, OCBOX_API_URL: 'https://other.example' }),
+      ).rejects.toThrow('ocbox login')
+    })
+
+    it('asks for a new one when it has ended or is damaged', async () => {
+      save(Date.now() - 1)
+      answer = () => [400, { error: 'invalid_grant' }]
+      await expect(accessToken(environment)).rejects.toThrow('Your sign-in has ended')
+      writeFileSync(signInPath(environment), '{')
+      await expect(accessToken(environment)).rejects.toThrow('not signed in')
+      expect(readFileSync(signInPath(environment), 'utf8')).toBe('{')
+    })
+  })
+
+  it('sends a token only over https', () => {
+    expect(() => apiAddress({ OCBOX_API_URL: 'http://example.com' })).toThrow('https')
+    expect(apiAddress({ OCBOX_API_URL: 'https://example.com/sub/v1/' }).href).toBe(
+      'https://example.com/sub/v1/',
+    )
+  })
+})
