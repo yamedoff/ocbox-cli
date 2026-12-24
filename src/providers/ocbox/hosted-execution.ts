@@ -23,7 +23,13 @@ import {
 } from '../../lifecycle/cancellation.js'
 import { shellJoinArgv } from '../../platform/shell-quote.js'
 import type { CancelExecutionRequest } from '../contract/provider.js'
-import { collectExecutionEvents, ExecEventRenumberer, toExecResult } from './executions.js'
+import {
+  type CollectedExecution,
+  collectExecutionEvents,
+  collectStartedResult,
+  ExecEventRenumberer,
+  toExecResult,
+} from './executions.js'
 import type { HostedSessions } from './hosted-sessions.js'
 import { HOSTED_CAPABILITIES } from './hosted-specification.js'
 import { resolvePrimaryBinding } from './mapping.js'
@@ -59,6 +65,62 @@ export function executionWaitDeadlineMilliseconds(
 function commandString(request: ExecRequest): string {
   if (request.command.mode === 'shell') return request.command.shell
   return shellJoinArgv(request.command.argv)
+}
+
+/**
+ * How long a start waits for the command's end before it asks for the running command instead.
+ * Most commands end sooner and are then one request; a longer one shows its output from here on.
+ */
+export const START_PATIENCE_MILLISECONDS = 2_000
+
+/**
+ * Starts a command and waits for its end; when that takes long, repeats the start under the same
+ * key without the wait. The key makes it the same command, so the repeat answers with the running
+ * one and never starts a second. Whichever answers first is used.
+ */
+export async function startOrFollow<Result>(
+  start: (wait: boolean) => Promise<Result>,
+  patienceMilliseconds: number = START_PATIENCE_MILLISECONDS,
+): Promise<Result> {
+  const waiting = start(true)
+  let timer: NodeJS.Timeout | undefined
+  const patience = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), patienceMilliseconds)
+  })
+  try {
+    const first = await Promise.race([waiting.then((result) => ({ result })), patience])
+    if (first !== null) return first.result
+  } finally {
+    clearTimeout(timer)
+  }
+  try {
+    return await Promise.any([waiting, start(false)])
+  } catch (error) {
+    throw error instanceof AggregateError ? error.errors[0] : error
+  }
+}
+
+const FILES_REFUSAL = 'ocb: the command did not run: '
+
+/** The box's reason for not writing the files, from the one line it prints instead of running. */
+function filesRefusal(finished: CollectedExecution): string | null {
+  const { result } = finished
+  if (result.kind !== 'command' || result.exitCode !== 97) return null
+  return result.stderr.startsWith(FILES_REFUSAL)
+    ? result.stderr.slice(FILES_REFUSAL.length).trim()
+    : null
+}
+
+function commandFilesRefused(requestId: OperationContext['requestId'], reason: string): OcboxError {
+  return new OcboxError({
+    code: 'SYNC_CONFLICT',
+    message: `The files sent with the command were refused, so it did not run: ${reason}`.slice(
+      0,
+      500,
+    ),
+    providerCode: 'COMMAND_FILES_REFUSED',
+    requestId,
+  })
 }
 
 /** Minimal single-consumer async channel for renumbered hosted events. */
@@ -236,14 +298,31 @@ export class HostedExecution {
       request.timeoutMilliseconds === null
         ? undefined
         : Math.min(3600, Math.max(1, Math.ceil(request.timeoutMilliseconds / 1000)))
-    const started = await sessions.api.generated.createExecution({
-      path: { sessionId: record.hostedSessionId },
-      body: {
-        command: commandString(request),
-        ...(timeoutSeconds === undefined ? {} : { timeoutSeconds }),
-      },
-      idempotencyKey: context.idempotencyKey,
-    })
+    const body = {
+      command: commandString(request),
+      ...(timeoutSeconds === undefined ? {} : { timeoutSeconds }),
+      ...(request.files === undefined
+        ? {}
+        : {
+            files: request.files.map((file) => ({
+              path: file.path,
+              content: Buffer.from(file.content).toString('base64'),
+              encoding: 'base64' as const,
+              mode: file.mode,
+              base: file.base,
+            })),
+          }),
+    }
+    const started = await startOrFollow((wait) =>
+      sessions.api.generated.createExecution({
+        path: { sessionId: record.hostedSessionId },
+        body: { ...body, ...(wait ? { wait } : {}) },
+        idempotencyKey: context.idempotencyKey,
+      }),
+    )
+    // A service that does not know files, or finds them too large, refuses before it runs anything.
+    if (request.files !== undefined && [400, 413, 422].includes(started.status))
+      throw commandFilesRefused(context.requestId, 'the service did not accept them')
     if (started.status === 404) {
       await sessions.saveRecord({ ...record, stale: true, updatedAt: sessions.now() })
       throw sessions.staleMapping(context.requestId)
@@ -268,6 +347,11 @@ export class HostedExecution {
       })
     }
     const localExecutionId: ExecutionId = ExecutionIdSchema.parse(sessions.createId())
+    const finished = collectStartedResult(created.body)
+    if (request.files !== undefined && finished !== null) {
+      const refusal = filesRefusal(finished)
+      if (refusal !== null) throw commandFilesRefused(context.requestId, refusal)
+    }
     await sessions.lastExecution(record, hosted.id, localExecutionId)
     const controller = new AbortController()
     this.#executions.set(localExecutionId, {
@@ -287,16 +371,23 @@ export class HostedExecution {
     })
     void resultPromise.catch(() => undefined)
 
-    void collectExecutionEvents(sessions.api, hosted.id, {
-      deadlineMilliseconds: executionWaitDeadlineMilliseconds(
-        request.timeoutMilliseconds,
-        HOSTED_CAPABILITIES.limits.maxExecutionMilliseconds,
-      ),
-      signal: controller.signal,
-      onEvent: (event: HostedExecutionEvent) => {
-        for (const mapped of renumberer.push(event)) queue.push(mapped)
-      },
-    }).then(
+    const onEvent = (event: HostedExecutionEvent): void => {
+      for (const mapped of renumberer.push(event)) queue.push(mapped)
+    }
+    if (finished !== null)
+      for (const event of finished.events) onEvent(event as unknown as HostedExecutionEvent)
+    const collecting =
+      finished === null
+        ? collectExecutionEvents(sessions.api, hosted.id, {
+            deadlineMilliseconds: executionWaitDeadlineMilliseconds(
+              request.timeoutMilliseconds,
+              HOSTED_CAPABILITIES.limits.maxExecutionMilliseconds,
+            ),
+            signal: controller.signal,
+            onEvent,
+          })
+        : Promise.resolve(finished)
+    void collecting.then(
       async (collected) => {
         try {
           await sessions.lastExecution(record, hosted.id, localExecutionId, true)
@@ -350,7 +441,7 @@ export class HostedExecution {
       },
       [Symbol.asyncIterator]: () => events,
     }
-    return { events, execution, result: resultPromise }
+    return { events, execution, providerExecutionId: hosted.id, result: resultPromise }
   }
 
   async cancel(context: OperationContext, request: CancelExecutionRequest): Promise<Operation> {

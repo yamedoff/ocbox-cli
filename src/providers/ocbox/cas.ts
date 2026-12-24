@@ -103,6 +103,11 @@ function responseRefusal(
   })
 }
 
+/** The key of one hosted Session's local sync state. */
+export function casScope(api: Pick<OcboxApiClient, 'issuer'>, sessionId: string): string {
+  return JSON.stringify([api.issuer, sessionId])
+}
+
 /** Control calls use the normal origin-bound credential/refresh boundary. */
 export function createCasTransport(
   api: OcboxApiClient,
@@ -171,7 +176,7 @@ export function createCasTransport(
   }
   return {
     sessionId,
-    scope: JSON.stringify([api.issuer, sessionId]),
+    scope: casScope(api, sessionId),
     check(fingerprint, changedPaths, idempotencyKey) {
       return fastCall(
         () =>

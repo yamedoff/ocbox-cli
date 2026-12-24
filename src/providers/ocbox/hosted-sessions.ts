@@ -29,7 +29,7 @@ import type {
   GetSandboxRequest,
   ListSandboxesRequest,
 } from '../contract/provider.js'
-import { createCasTransport } from './cas.js'
+import { casScope, createCasTransport } from './cas.js'
 import { hostedSpecification, recordFor, type SandboxRecord } from './hosted-specification.js'
 import { assertOwnedSession, resolvePrimaryBinding } from './mapping.js'
 import {
@@ -473,6 +473,14 @@ export class HostedSessions {
   }
 
   /** Resolve source sync v2 through the owned running mapping. */
+  /** The sync state key from the local mapping alone; `sourceCasTransport` checks the Session. */
+  async sourceCasScope(sandboxId: string): Promise<string> {
+    const requestId = toRequestId(null)
+    const record = await this.record(sandboxId, requestId)
+    if (record === undefined || record.deleted) throw notFoundSandbox(requestId)
+    return casScope(this.api, record.hostedSessionId)
+  }
+
   async sourceCasTransport(sandboxId: string, signal?: AbortSignal) {
     const requestId = toRequestId(null)
     const record = await this.record(sandboxId, requestId)

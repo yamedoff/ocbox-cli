@@ -24,6 +24,8 @@ export interface ParsedExecArguments {
   readonly timeoutMilliseconds: number | null
   readonly environment: ExecEnvironment
   readonly outputMode: ExecutionOutputMode
+  /** Present when `--sync` asked for local edits to be in the box before the command runs. */
+  readonly sync?: true
   /** Human diagnostics for flags that still work but are deprecated. */
   readonly deprecationWarnings: readonly string[]
 }
@@ -125,6 +127,7 @@ export function parseExecArguments(input: readonly string[]): ParsedExecArgument
   let timeoutMilliseconds: number | null = null
   let timeoutUnit: 'milliseconds' | 'seconds' | null = null
   let outputMode: ExecutionOutputMode = 'human'
+  let sync = false
   let shell: string | undefined
   let argv: readonly string[] | undefined
   const environment: Record<string, string> = {}
@@ -172,6 +175,8 @@ export function parseExecArguments(input: readonly string[]): ParsedExecArgument
     } else if (name === '--shell') {
       shell = takeOptionValue(input, index, name, inline)
       if (inline === null) index++
+    } else if (name === '--sync') {
+      sync = parseBooleanOutputMode(inline, name)
     } else if (item === '--json' || item === '--jsonl') {
       const requested = item.slice(2) as ExecutionOutputMode
       if (outputMode !== 'human')
@@ -209,6 +214,7 @@ export function parseExecArguments(input: readonly string[]): ParsedExecArgument
     timeoutMilliseconds,
     environment: ExecEnvironmentSchema.parse(environment),
     outputMode,
+    ...(sync ? { sync: true as const } : {}),
     deprecationWarnings,
   }
 }

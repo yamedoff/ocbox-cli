@@ -1,4 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises'
+import { z } from 'zod'
 import type { OcboxApiClient } from '../../api/client/client.js'
 import { envelopeOf, mapApiFailureToOcboxError, toRequestId } from '../../api/client/errors.js'
 import type {
@@ -146,6 +147,60 @@ function retryAfterOfError(error: unknown): number | null {
   const value = error.details?.['retryAfterSeconds']
   return typeof value === 'number' ? value : null
 }
+
+/** A command result's output as the events that would have carried it. */
+function* outputEvents(
+  result: { readonly stdout: string; readonly stderr: string },
+  at: string,
+  firstSequence: number,
+): Generator<HostedExecutionEvent> {
+  let sequence = firstSequence
+  for (const kind of ['stdout', 'stderr'] as const) {
+    const text = result[kind]
+    for (let offset = 0; offset < text.length; ) {
+      // Event messages are capped at 8 KiB of UTF-16 units; never split a
+      // surrogate pair across two events.
+      let end = Math.min(offset + 8_192, text.length)
+      const last = text.charCodeAt(end - 1)
+      if (end < text.length && last >= 0xd800 && last <= 0xdbff) end -= 1
+      yield { at, kind, message: text.slice(offset, end), sequence, stream: kind }
+      sequence += 1
+      offset = end
+    }
+  }
+}
+
+/**
+ * The finished command a waiting start already answered with (OCB-S32), or null when its events
+ * have to be read. The result keeps each stream whole but not their order, so a command that wrote
+ * to both is read from its events, and so is one whose output was cut or is not plain UTF-8.
+ */
+export function collectStartedResult(body: unknown): CollectedExecution | null {
+  const parsed = StartedResultSchema.safeParse(body)
+  if (!parsed.success) return null
+  const { id, state, updatedAt, result } = parsed.data
+  if (
+    (state !== 'completed' && state !== 'failed') ||
+    result.kind !== 'command' ||
+    result.truncated ||
+    result.encoding.stdout !== 'utf-8' ||
+    result.encoding.stderr !== 'utf-8' ||
+    (result.stdout !== '' && result.stderr !== '')
+  )
+    return null
+  return {
+    executionId: id,
+    events: [...outputEvents(result, updatedAt, 0)] as unknown as readonly HostedEvent[],
+    result: result as unknown as HostedResult,
+  }
+}
+
+const StartedResultSchema = z.object({
+  id: z.string().min(1),
+  state: z.string(),
+  updatedAt: z.string().min(1),
+  result: HostedExecutionResultSchema,
+})
 
 /**
  * Polls execution events with cursor resume. Duplicate server sequences are
@@ -444,26 +499,10 @@ export async function collectExecutionEvents(
     const streamedOutput = seen.some((event) => event.kind === 'stdout' || event.kind === 'stderr')
     if (!streamedOutput && result.kind === 'command') {
       const at = seen[seen.length - 1]?.at ?? new Date(now()).toISOString()
-      for (const kind of ['stdout', 'stderr'] as const) {
-        const text = result[kind]
-        for (let offset = 0; offset < text.length; ) {
-          // Event messages are capped at 8 KiB of UTF-16 units; never split a
-          // surrogate pair across two events.
-          let end = Math.min(offset + 8_192, text.length)
-          const last = text.charCodeAt(end - 1)
-          if (end < text.length && last >= 0xd800 && last <= 0xdbff) end -= 1
-          lastSequence += 1
-          const event: HostedExecutionEvent = {
-            at,
-            kind,
-            message: text.slice(offset, end),
-            sequence: lastSequence,
-            stream: kind,
-          }
-          offset = end
-          seen.push(event as unknown as HostedEvent)
-          options.onEvent?.(event)
-        }
+      for (const event of outputEvents(result, at, lastSequence + 1)) {
+        lastSequence = event.sequence
+        seen.push(event as unknown as HostedEvent)
+        options.onEvent?.(event)
       }
     }
     return { events: seen, executionId, result }

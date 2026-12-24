@@ -111,6 +111,10 @@ export class OcboxSandboxProvider implements SandboxProvider {
     this.#sessions.seedForTests(record)
   }
 
+  sourceCasScope(sandboxId: string): Promise<string> {
+    return this.#sessions.sourceCasScope(sandboxId)
+  }
+
   sourceCasTransport(sandboxId: string, signal?: AbortSignal) {
     return this.#sessions.sourceCasTransport(sandboxId, signal)
   }

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { newRequestId } from '../auth/errors.js'
+import type { ExecFile } from '../domain/execution.js'
 import { UtcTimestampSchema } from '../domain/timestamps.js'
 import { OcboxError, type RedactedDetails, RedactedDetailsSchema } from '../errors/index.js'
 import { shellQuote } from '../platform/shell-quote.js'
@@ -30,6 +31,14 @@ import {
   writeCasState,
 } from './cas-snapshot.js'
 import { fastApplyCasSnapshot, syncCasSnapshot } from './cas-transfer.js'
+import {
+  editsForCommand,
+  entriesSince,
+  readEdits,
+  readSentEntries,
+  withSentFiles,
+  writeSentEntries,
+} from './command-files.js'
 import { InvalidIgnoreRuleError } from './exclusions.js'
 import { loadIgnoreRuleGroups, sourceExclusionForPath } from './ignore-rules.js'
 import {
@@ -68,6 +77,8 @@ export interface CasStatePaths {
   readonly pendingPath: string
   /** Paths a pull wrote that the box has not yet recorded; the next push resends them. */
   readonly resendPath: string
+  /** What went to the box with commands since the last push (see readSentEntries). */
+  readonly sentPath: string
   readonly cache: string
 }
 
@@ -89,6 +100,7 @@ export function casStatePaths(context: SyncContext, scope: string): CasStatePath
     statePath: join(directory, 'state.json'),
     pendingPath: join(directory, 'pending.json'),
     resendPath: join(directory, 'resend.json'),
+    sentPath: join(directory, 'sent.json'),
     cache: join(directory, 'blobs'),
   }
 }
@@ -396,16 +408,16 @@ function unchangedView(context: SyncContext, firstSync: boolean): SyncApplyView 
   }
 }
 
-/** Workspace/root/API scoped unsigned state; the outer service owns the Session lock. */
-export async function runCasPush(
+/** The local tree a push would send, with the ignore rules and refusals every push applies. */
+async function scanPushSource(
   context: SyncContext,
-  options: SyncApplyOptions,
-  readPlainLocalAdditions?: () => Promise<ReadonlySet<string>>,
-): Promise<SyncApplyView> {
-  const transport = context.casTransport
-  if (!transport) throw casError('CAPABILITY_UNSUPPORTED', 'Source sync v2 is unavailable')
-  const fast = fastTransportOf(transport)
-  const { statePath, pendingPath, resendPath, cache } = casStatePaths(context, transport.scope)
+  rules: SyncApplyOptions['cliRules'],
+): Promise<{
+  readonly groups: Awaited<ReturnType<typeof loadIgnoreRuleGroups>>
+  readonly source: SourceManifest
+  readonly current: ReadonlyMap<CasFile['path'], CasFile>
+  readonly excludedPaths: ReadonlySet<string>
+}> {
   // Exclude the state subtree before it is created or read. This is an exact path,
   // outside user-rule precedence, so --include cannot transfer source caches.
   const stateRelative = relative(context.localRoot, context.stateDirectory).split(sep).join('/')
@@ -422,10 +434,9 @@ export async function runCasPush(
   // error. It is reported as an always-excluded entry, which the scan records
   // for excluded files and the push summary lists.
   const excludePaths = [OCB_STATE_DIRECTORY_PATH, OCB_OWNED_MANIFEST_PATH, ...statePaths]
-  options.onProgress?.({ phase: 'scan' })
   let groups: Awaited<ReturnType<typeof loadIgnoreRuleGroups>>
   try {
-    groups = await loadIgnoreRuleGroups(context.localRoot, options.cliRules)
+    groups = await loadIgnoreRuleGroups(context.localRoot, rules)
   } catch (error) {
     if (error instanceof InvalidIgnoreRuleError)
       throw casError('CONFIG_INVALID', 'A source ignore file contains an invalid rule')
@@ -451,22 +462,89 @@ export async function runCasPush(
       'Source contains unsupported paths or exceeds sync limits; nothing was transferred',
     )
   }
+  return {
+    groups,
+    source,
+    current: new Map(sourceFiles(source).map((file) => [file.path, file])),
+    // An excluded path still present locally means "leave it alone", not "delete
+    // it from the box". That makes `--exclude <conflicting path>` a safe way out.
+    excludedPaths: new Set(
+      source.entries.filter((entry) => entry.exclusionReason !== null).map((entry) => entry.path),
+    ),
+  }
+}
+
+/**
+ * Plans `ocbox exec --sync` without a request (OCB-S32): small edits since the last push go with
+ * the command, and everything else asks for the ordinary push.
+ */
+export async function planCommandFiles(
+  context: SyncContext,
+  scope: string,
+): Promise<{
+  readonly action: 'none' | 'send' | 'push'
+  readonly files: readonly ExecFile[]
+  sent(): Promise<void>
+}> {
+  const push = { action: 'push' as const, files: [], sent: async () => undefined }
+  const { statePath, pendingPath, resendPath, sentPath } = casStatePaths(context, scope)
+  const previous = await readCasState(statePath)
+  // No known tree, an interrupted push, or a settled conflict: only a push resolves those.
+  if (previous === undefined || (await readCasState(pendingPath)) !== undefined) return push
+  if ((await readResendList(resendPath)).size > 0) return push
+  const [{ current, excludedPaths }, sent] = await Promise.all([
+    scanPushSource(context, []),
+    readSentEntries(sentPath),
+  ])
+  const pushed = new Map(previous.pages.flatMap((p) => p.files).map((f) => [f.path as string, f]))
+  const edits = editsForCommand({ pushed, sent, current, excluded: excludedPaths })
+  if (edits === null) return push
+  if (edits.length === 0) return { ...push, action: 'none' }
+  const files = await readEdits(context.localRoot, edits)
+  if (files === null) return push
+  return {
+    action: 'send',
+    files,
+    sent: async () =>
+      writeSentEntries(sentPath, withSentFiles(await readSentEntries(sentPath), files)),
+  }
+}
+
+/** Workspace/root/API scoped unsigned state; the outer service owns the Session lock. */
+export async function runCasPush(
+  context: SyncContext,
+  options: SyncApplyOptions,
+  readPlainLocalAdditions?: () => Promise<ReadonlySet<string>>,
+): Promise<SyncApplyView> {
+  const transport = context.casTransport
+  if (!transport) throw casError('CAPABILITY_UNSUPPORTED', 'Source sync v2 is unavailable')
+  const fast = fastTransportOf(transport)
+  const { statePath, pendingPath, resendPath, sentPath, cache } = casStatePaths(
+    context,
+    transport.scope,
+  )
+  options.onProgress?.({ phase: 'scan' })
+  const { groups, source, current, excludedPaths } = await scanPushSource(context, options.cliRules)
   const previous = await readCasState(statePath),
     pending = await readCasState(pendingPath)
   const old = new Map(previous?.pages.flatMap((p) => p.files).map((f) => [f.path, f]))
-  const currentFiles = sourceFiles(source)
-  const current = new Map(currentFiles.map((file) => [file.path, file]))
-  // An excluded path still present locally means "leave it alone", not "delete
-  // it from the box". That makes `--exclude <conflicting path>` a safe way out.
-  const excludedPaths = new Set(
-    source.entries.filter((entry) => entry.exclusionReason !== null).map((entry) => entry.path),
-  )
+  const currentFiles = [...current.values()]
   // Settled paths are sent again until the box has recorded them (see readResendList). Only
   // paths the local tree still holds are resent, as the tree's own (checked) paths.
   const resendList = await readResendList(resendPath)
   const resend = [...current.keys()].filter(
     (path) => resendList.has(path) && !excludedPaths.has(path),
   )
+  // What went with commands since the last push is in the box but not in the saved tree. The push
+  // records it: files still here are named in the delta, whatever they hold now, and one deleted
+  // since is a deletion like any other.
+  const sent = previous === undefined ? new Map() : await readSentEntries(sentPath)
+  const strays = [...sent]
+    .filter(
+      ([path, entry]) =>
+        entry !== null && !old.has(path) && !current.has(path) && !excludedPaths.has(path),
+    )
+    .map(([path]) => path as ManifestPath)
   const settled = new Set(
     resend.filter((path) => {
       const file = current.get(path)
@@ -479,6 +557,7 @@ export async function runCasPush(
         (path) => identity(old.get(path)) !== identity(current.get(path)),
       ),
       ...resend,
+      ...[...current.keys()].filter((path) => sent.has(path)),
     ]),
   ].sort()
   const deletedPaths: ManifestPath[] = []
@@ -524,6 +603,9 @@ export async function runCasPush(
       if (answer.state === 'unchanged') {
         await saveHostedBaseline(context, snapshotEntries(source), options.now)
         await rm(resendPath, { force: true })
+        // The box holds this very tree, though the saved one may be older.
+        if (previous !== undefined)
+          await writeSentEntries(sentPath, entriesSince(old, current, excludedPaths))
         options.onProgress?.({ phase: 'complete', uploadedBlobs: 0, uploadedBytes: 0 })
         return unchangedView(context, previous === undefined)
       }
@@ -556,7 +638,8 @@ export async function runCasPush(
     )
   }
 
-  const deletions = deletedPaths.map((path) => ({
+  const removedPaths = [...deletedPaths, ...strays].sort()
+  const deletions = removedPaths.map((path) => ({
     side: 'remote',
     kind: old.get(path)?.type ?? 'file',
     path,
@@ -566,9 +649,9 @@ export async function runCasPush(
     (!options.delete || (!options.yes && (!options.interactive || !(await options.confirm()))))
   ) {
     throw syncConflictError({
-      message: `Removing previously synced paths requires --delete and confirmation (or --yes): ${listConflictPaths(deletedPaths)}`,
-      paths: deletedPaths,
-      conflicts: deletedPaths.map((path) => ({
+      message: `Removing previously synced paths requires --delete and confirmation (or --yes): ${listConflictPaths(removedPaths)}`,
+      paths: removedPaths,
+      conflicts: removedPaths.map((path) => ({
         path,
         kind: 'deletion',
         sides: ['local'],
@@ -596,7 +679,13 @@ export async function runCasPush(
   // A local change that fits one v3 delta request takes the fast apply. A box
   // with no applied record refuses it with manifest_invalid, so fall back to
   // the full v2 cycle instead of failing the push.
-  if (fast !== undefined && previous !== undefined && changedPaths.length > 0) {
+  // Only the full cycle removes a file the box's record does not know.
+  if (
+    fast !== undefined &&
+    previous !== undefined &&
+    changedPaths.length > 0 &&
+    strays.length === 0
+  ) {
     const changedFiles = changedPaths
       .map((path) => currentSnapshot.get(path))
       .filter((file): file is CasFile => file !== undefined)
@@ -634,6 +723,7 @@ export async function runCasPush(
           { signal: context.signal, onProgress: options.onProgress },
         )
         await writeCasState(statePath, snapshot)
+        await rm(sentPath, { force: true })
         await rm(pendingPath, { force: true })
         await rm(resendPath, { force: true })
         await saveHostedBaseline(context, snapshotEntries(source), options.now)
@@ -699,6 +789,7 @@ export async function runCasPush(
     throw casError('SYNC_FAILED', 'Source sync was interrupted; rerun push to resume')
   }
   await writeCasState(statePath, snapshot)
+  await rm(sentPath, { force: true })
   await rm(pendingPath, { force: true })
   await rm(resendPath, { force: true })
   await saveHostedBaseline(context, snapshotEntries(source), options.now)

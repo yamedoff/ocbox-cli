@@ -135,6 +135,98 @@ function io() {
   return { stdout: new MemoryWritable(), stderr: new MemoryWritable() }
 }
 
+describe('exec --sync', () => {
+  const edit = { path: 'a.txt', content: Buffer.from('new'), mode: 420 as const, base: null }
+  const refused = () =>
+    new OcboxError({
+      code: 'SYNC_CONFLICT',
+      message: 'refused',
+      providerCode: 'COMMAND_FILES_REFUSED',
+      requestId: ids.request,
+    })
+
+  /** Runs `--sync` with a plan, and lists the steps in the order they happened. */
+  async function sync(
+    action: 'none' | 'send' | 'push',
+    over: { readonly refuse?: () => Error; readonly push?: () => Promise<void> } = {},
+  ) {
+    const steps: string[] = []
+    const fake = new FakeProviderExecution({ sessionIdForSandbox: () => ids.session })
+    const execution = {
+      execute: async (context: OperationContext, request: { files?: readonly unknown[] }) => {
+        const { files, ...rest } = request
+        steps.push(files === undefined ? 'start' : `start with ${files.length}`)
+        if (files !== undefined && over.refuse !== undefined) throw over.refuse()
+        return fake.execute(context, rest as never)
+      },
+      cancel: fake.cancel.bind(fake),
+    }
+    const output = io()
+    const exitCode = await runExecutionCommand(
+      ['--sync', '--', process.execPath, '-e', 'process.stdout.write("ran")'],
+      () => target(execution as never),
+      output,
+      {
+        planSync: async () => ({
+          action,
+          files: action === 'send' ? [edit] : [],
+          push: async () => {
+            steps.push('push')
+            await over.push?.()
+          },
+          sent: async () => {
+            steps.push('sent')
+          },
+        }),
+      },
+    )
+    return { steps, exitCode, stdout: output.stdout.text(), stderr: output.stderr.text() }
+  }
+
+  it('sends, pushes or does nothing before the command, as the plan says', async () => {
+    expect(await sync('send')).toMatchObject({ steps: ['start with 1', 'sent'], stdout: 'ran' })
+    expect(await sync('push')).toMatchObject({ steps: ['push', 'start'], stdout: 'ran' })
+    expect(await sync('none')).toMatchObject({ steps: ['start'], stdout: 'ran' })
+  })
+
+  it('pushes and runs the command once when the files are refused', async () => {
+    expect(await sync('send', { refuse: refused })).toMatchObject({
+      steps: ['start with 1', 'push', 'start'],
+      exitCode: 0,
+      stdout: 'ran',
+    })
+  })
+
+  it('does not run the command when the push finds a conflict', async () => {
+    const outcome = await sync('send', {
+      refuse: refused,
+      push: async () => {
+        throw new OcboxError({
+          code: 'SYNC_CONFLICT',
+          message: 'a.txt changed on both sides',
+          requestId: ids.request,
+        })
+      },
+    })
+    expect(outcome.steps).toEqual(['start with 1', 'push'])
+    expect(outcome.exitCode).toBe(125)
+    expect(outcome.stdout).toBe('')
+    expect(outcome.stderr).toContain('a.txt changed on both sides')
+  })
+
+  it('never repeats a start that failed for another reason', async () => {
+    const outcome = await sync('send', { refuse: () => new Error('connection lost') })
+    expect(outcome.steps).toEqual(['start with 1'])
+    expect(outcome.exitCode).toBe(125)
+  })
+
+  it('is refused where nothing can sync', async () => {
+    const output = io()
+    expect(await runExecutionCommand(['--sync', '--', 'true'], () => target(), output)).not.toBe(0)
+    expect(output.stderr.text()).toContain('--sync is not available here')
+  })
+})
+
 describe('execution command runner', () => {
   it('preserves a remote exit 125 and disambiguates it in JSON', async () => {
     const output = io()
