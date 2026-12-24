@@ -66,7 +66,9 @@ exec 5<&0
 watch=$!
 "$shell" -lc "$command" </dev/null 5<&-
 code=$?
-kill "$watch" 2>/dev/null
+# Some shells say that a job was stopped; that is not for the person who ran the command.
+exec 2>/dev/null
+kill "$watch"
 exit "$code"
 `
 
