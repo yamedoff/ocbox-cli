@@ -5,12 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { readExpectedChecksum } from '../../src/release/release.js'
-import {
-  CHECKSUM_FILE_NAME,
-  RELEASE_TARBALL_PREFIX,
-  releaseTarballName,
-} from '../../src/release/source.js'
+import { CHECKSUM_FILE_NAME, RELEASE_TARBALL_PREFIX, releaseTarballName } from './assets.js'
 
 const repoRoot = fileURLToPath(new URL('../..', import.meta.url))
 const workflowPath = join(repoRoot, '.github', 'workflows', 'release.yml')
@@ -285,7 +280,7 @@ describe('release workflow: publish started by hand', () => {
   it.skipIf(skipOnWindows)(
     'accepts a prerelease tag in the shape parseVersion supports',
     async () => {
-      // src/version/version.ts allows a -prerelease/+build suffix after the core.
+      // A version may have a -prerelease/+build suffix after the core.
       const run = await dispatchRun({ tag: 'v1.2.3-rc.1' })
 
       expect(run.status, run.text).toBe(0)
@@ -716,16 +711,6 @@ describe('release asset formats', () => {
 
     expect(pack).toContain("writeFileSync(join(dir, 'SHA256SUMS'), `${hash}  ${name}\\n`)")
     expect(pack).toContain("writeFileSync(join(dir, 'LATEST'), `${pkg.version}\\n`)")
-  })
-
-  it('reads the digest the workflow publishes', async () => {
-    const root = await makeTempDir('ocbox-release-sums-')
-    const digest = createHash('sha256').update('fixture release bytes\n').digest('hex')
-    const asset = releaseTarballName('1.2.3')
-    const sums = join(root, CHECKSUM_FILE_NAME)
-    await writeFile(sums, `${digest}  ${asset}\n`)
-
-    await expect(readExpectedChecksum(sums, asset)).resolves.toBe(digest)
   })
 
   it('keeps the install scripts on the same names and second checksum field', async () => {

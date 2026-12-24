@@ -1,7 +1,7 @@
 {
   "name": "opencloudbox",
   "version": "0.1.2",
-  "description": "Public command-line interface for OpenCloudBox",
+  "description": "Run your project on any machine: over SSH, in Docker, or on an OpenCloudBox box",
   "type": "module",
   "license": "MIT",
   "repository": {
@@ -14,24 +14,12 @@
   "homepage": "https://github.com/yamedoff/ocbox-cli#readme",
   "bin": {
     "ocbox": "./dist/index.js",
-    "ocbox-execution-helper": "./dist/execution-helper.js",
     "opencloudbox": "./dist/index.js"
   },
   "files": [
-    "dist/**/*.js",
-    "dist/**/*.d.ts",
-    "docs/sync.md",
-    "oclif.manifest.json"
+    "dist/*.js"
   ],
   "exports": {
-    "./contracts": {
-      "types": "./dist/contracts.d.ts",
-      "import": "./dist/contracts.js"
-    },
-    "./infrastructure": {
-      "types": "./dist/infrastructure.d.ts",
-      "import": "./dist/infrastructure.js"
-    },
     "./package.json": "./package.json"
   },
   "engines": {
@@ -50,67 +38,45 @@
     }
   },
   "packageManager": "pnpm@11.24.0",
-  "oclif": {
-    "bin": "ocbox",
-    "dirname": "opencloudbox",
-    "commands": "./dist/commands",
-    "topicSeparator": " ",
-    "additionalHelpFlags": [
-      "help"
-    ],
-    "additionalVersionFlags": [
-      "version",
-      "-v"
-    ]
-  },
   "scripts": {
-    "api:check": "node scripts/check-api-contract.mjs && node scripts/check-openapi-drift.mjs",
-    "api:drift": "node scripts/check-openapi-drift.mjs",
-    "api:generate": "node scripts/generate-api-client.mjs",
-    "api:surface": "node scripts/check-openapi-drift.mjs --write",
-    "bench:sync": "vitest bench bench/sync-manifest.bench.ts",
-    "build": "node scripts/build.mjs",
-    "cli:smoke": "node dist/index.js --version && node dist/index.js --help && node dist/index.js sync --help && pnpm run helper:smoke",
+    "accept:installed": "node scripts/accept-installed.mjs",
+    "api:check": "node scripts/check-api-contract.mjs",
+    "build": "tsup",
+    "cli:smoke": "node dist/index.js --version && node dist/index.js --help",
     "dependencies:check": "pnpm audit --audit-level=high",
     "format": "biome format . --write",
     "format:check": "biome format .",
-    "helper:smoke": "node scripts/verify-execution-helper.mjs",
     "imports:check": "node scripts/check-import-boundaries.mjs && node --test scripts/check-import-boundaries.test.mjs",
     "licenses:check": "node scripts/check-licenses.mjs",
-    "lint": "biome lint . && node scripts/check-source-hygiene.mjs && node --test scripts/check-source-hygiene.test.mjs",
-    "measure:cli-latency": "node scripts/measure-cli-latency.mjs",
+    "lint": "biome lint .",
     "pack:release": "pnpm run build && node scripts/pack-release.mjs",
-    "test": "pnpm run api:check && pnpm run build && pnpm run test:unit && pnpm run test:image-verifier && pnpm run test:cli",
-    "test:cli": "node scripts/test-cli-manifest.mjs && node scripts/test-cli-lifecycle.mjs && node scripts/test-cli-exec.mjs && node scripts/test-cli-sync.mjs && node scripts/test-cli-cas-sync.mjs && node scripts/test-cli-auth.mjs && node scripts/test-cli-metadata.mjs",
-    "test:cli:metadata": "node scripts/test-cli-metadata.mjs",
-    "test:image-verifier": "node scripts/test-image-verifier.mjs",
+    "test": "pnpm run api:check && pnpm run test:unit",
+    "test:cli": "node scripts/accept-installed.mjs",
     "test:unit": "vitest run",
     "typecheck": "tsc --noEmit",
-    "prepublishOnly": "pnpm run build && pnpm run typecheck && pnpm run test:unit",
-    "accept:installed": "node scripts/accept-installed.mjs --self-test"
-  },
-  "dependencies": {
-    "@oclif/core": "4.14.0",
-    "smol-toml": "1.8.0",
-    "zod": "4.6.7"
+    "prepublishOnly": "pnpm run build && pnpm run typecheck && pnpm run test:unit"
   },
   "devDependencies": {
     "@biomejs/biome": "2.5.11",
     "@modelcontextprotocol/server": "2.6.0",
     "@types/node": "24.13.3",
     "corepack": "0.36.0",
-    "fast-check": "4.9.0",
     "ignore": "7.0.16",
     "tsup": "8.5.1",
     "typescript": "5.9.3",
-    "vitest": "4.1.11"
+    "vitest": "4.1.11",
+    "zod": "4.6.7"
   },
   "keywords": [
-    "opencloudbox",
-    "ocbox",
-    "cli",
-    "cloud",
-    "sandbox"
+    "ssh",
+    "docker",
+    "sync",
+    "remote",
+    "mcp",
+    "sandbox",
+    "claude-code",
+    "codex",
+    "opencloudbox"
   ],
   "publishConfig": {
     "access": "public",
