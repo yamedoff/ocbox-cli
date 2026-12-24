@@ -46,11 +46,12 @@ push, and not when a staging smoke run finishes — so a green check alone can
 never publish. Only a maintainer starts it, with `workflow_dispatch`, after
 verifying the staging evidence by hand.
 
-Before dispatching, the maintainer must confirm, for the exact commit being
-released, that all three OS staging jobs passed with:
-
-- the journey above, run against the packed release;
-- its box deleted, also after a failed step.
+Before dispatching, the maintainer must confirm that the external staging check
+passed on Linux for the exact commit being released: it builds that commit,
+creates a box, runs commands, brings a file back and deletes the box, also after
+a failed step. macOS and Windows are not part of it. CI tests those against a
+stand-in for the service, and **Published install** tests the released files on
+all three systems.
 
 The dispatch takes three inputs:
 
