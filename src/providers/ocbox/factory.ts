@@ -107,10 +107,7 @@ export function createOcboxProvider(options: {
   // durability so a restarted process resumes instead of re-polling.
   return new OcboxSandboxProvider({
     api,
-    mappingScope: async () => {
-      await tokens.getValidCredential()
-      return authGate(readScope)
-    },
+    mappingScope: () => tokens.withValidCredential(readScope),
     checkpointDurability: 'durable',
     checkpointStore: new FileOperationCheckpointStore(stateDirectory),
     hostedProjectId,

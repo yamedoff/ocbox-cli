@@ -170,6 +170,22 @@ export class HostedTokenManager {
   }
 
   /**
+   * Proves the stored credential, then runs `read` before the auth-state gate
+   * is released, so both see the same login. One gate instead of two.
+   */
+  async withValidCredential<Result>(
+    read: () => Promise<Result>,
+    signal?: AbortSignal,
+  ): Promise<Result> {
+    let result: { readonly value: Result } | undefined
+    await this.#refresh({ signal }, async () => {
+      result = { value: await read() }
+    })
+    if (result === undefined) throw new TypeError('The credential read did not run')
+    return result.value
+  }
+
+  /**
    * Rotates the stored credential at most once per generation.
    *
    * Proactive callers (no `rejectedAccessToken`) re-read the store inside the
@@ -179,9 +195,18 @@ export class HostedTokenManager {
    * `AbortSignal` is accepted for convenience.
    */
   refresh(request: RefreshRequest | AbortSignal = {}): Promise<HostedOAuthCredential> {
-    const options: RefreshRequest = request instanceof AbortSignal ? { signal: request } : request
+    return this.#refresh(request instanceof AbortSignal ? { signal: request } : request)
+  }
+
+  #refresh(
+    options: RefreshRequest,
+    insideGate?: () => Promise<void>,
+  ): Promise<HostedOAuthCredential> {
     if (options.signal?.aborted === true) return Promise.reject(cancelledError())
-    const forced = options.rejectedAccessToken !== undefined
+    // A caller with its own read inside the gate neither adopts another
+    // caller's result nor lends its own: that read must run, and its failure
+    // belongs to this caller alone.
+    const forced = options.rejectedAccessToken !== undefined || insideGate !== undefined
     const previous = this.#inflight
     // Only proactive callers may adopt an in-flight rotation's result, and
     // only when it is itself proactive: a forced (401-triggered) caller must
@@ -209,7 +234,11 @@ export class HostedTokenManager {
         this.#options.refreshGate === undefined
           ? action()
           : this.#options.refreshGate(action, options.signal)
-      return gate(() => this.#performRefresh(options))
+      return gate(async () => {
+        const credential = await this.#performRefresh(options)
+        await insideGate?.()
+        return credential
+      })
     })()
     const registered = operation.finally(() => {
       if (this.#inflight?.promise === registered) this.#inflight = null
