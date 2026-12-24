@@ -46,7 +46,7 @@ const argv = process.argv.slice(2)
  * through to oclif below, which is the only implementation of flag parsing,
  * errors and exit codes.
  */
-const fastExitCode = await runFastEntry(argv)
+const fastExitCode = (await runNewVerb(argv)) ?? (await runFastEntry(argv))
 if (fastExitCode !== undefined) {
   // A normal completion, like oclif's own: pending I/O and process exit code
   // are honoured, and nothing else is loaded.
@@ -74,6 +74,15 @@ async function reuseCompiledCode(): Promise<void> {
   } catch {
     // Never a reason for a command to fail.
   }
+}
+
+/** The new command set. It shares nothing with the commands below, which it is replacing. */
+async function runNewVerb([verb, ...args]: readonly string[]): Promise<number | undefined> {
+  const { isVerb } = await import('./verbs/names.js')
+  if (!isVerb(verb)) return undefined
+  await reuseCompiledCode()
+  const { runVerb } = await import('./verbs/main.js')
+  return runVerb(verb, args)
 }
 
 async function runFastEntry(args: readonly string[]): Promise<number | undefined> {

@@ -1,0 +1,87 @@
+/**
+ * What a place to run code must do. An SSH machine is one.
+ *
+ * The core finds what changed in the project, a target carries it. A target never reads the
+ * project folder and never decides what to send.
+ */
+
+/** Lowercase hex SHA-256 of a file's bytes. */
+export type Hash = string
+
+export interface FileWrite {
+  /** Relative to the project, with forward slashes. */
+  readonly path: string
+  readonly content: Buffer
+  readonly hash: Hash
+  readonly executable: boolean
+  /**
+   * The version this replaces: its hash, `null` when the machine should not have the file yet,
+   * or `'any'` to replace whatever is there.
+   */
+  readonly base: Hash | null | 'any'
+}
+
+export interface FileRemoval {
+  readonly path: string
+  readonly base: Hash | 'any'
+}
+
+export interface Changes {
+  readonly write: readonly FileWrite[]
+  readonly remove: readonly FileRemoval[]
+}
+
+export interface RunRequest {
+  readonly changes: Changes
+  /** One shell line. */
+  readonly command: string
+  /** Folder inside the project to run in; `''` is the project itself. */
+  readonly folder: string
+  /** True when earlier runs already put this project on the machine. */
+  readonly known: boolean
+  readonly signal: AbortSignal
+  /** Called once, when the files are in place and before the command's first output. */
+  applied(): void
+  stdout(chunk: Uint8Array): void
+  stderr(chunk: Uint8Array): void
+}
+
+export type RunOutcome =
+  | { readonly kind: 'finished'; readonly exitCode: number }
+  /** A file holds something else than its `base`. Nothing was written and nothing ran. */
+  | { readonly kind: 'refused'; readonly paths: readonly string[] }
+  /** The machine no longer has the project (`known` was true). Nothing was written or ran. */
+  | { readonly kind: 'gone' }
+
+export interface MachineFile {
+  readonly path: string
+  readonly hash: Hash
+  readonly executable: boolean
+}
+
+export interface Machine {
+  /** Stable name of this machine and folder. What was sent is remembered under it. */
+  readonly id: string
+  /** Puts the changes in place and runs the command, in one trip where the target can. */
+  run(request: RunRequest): Promise<RunOutcome>
+  /** Lists the project's files on the machine, lets the core choose, returns the chosen ones. */
+  read(
+    choose: (files: readonly MachineFile[]) => readonly string[],
+    signal: AbortSignal,
+  ): Promise<ReadonlyMap<string, Buffer>>
+  close(): Promise<void>
+}
+
+export interface OpenContext {
+  /** Absolute path of the project on this computer. */
+  readonly root: string
+  readonly environment: Readonly<Record<string, string | undefined>>
+}
+
+/** Opens the machine an address names. It should not wait for the network. */
+export type OpenTarget = (address: string, context: OpenContext) => Promise<Machine>
+
+/** A failure the user can act on. The message is printed as it is. */
+export class TargetError extends Error {
+  override readonly name = 'TargetError'
+}
