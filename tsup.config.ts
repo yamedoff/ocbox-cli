@@ -82,7 +82,7 @@ export default defineConfig({
   // TypeScript stays external: oclif only loads it for dev-mode ts paths, and
   // inlining it would add ~10 MiB to the compiled CLI.
   external: ['typescript'],
-  noExternal: ['@oclif/core', 'smol-toml', 'zod'],
+  noExternal: ['@modelcontextprotocol/server', '@oclif/core', 'smol-toml', 'zod'],
   outDir: 'dist',
   platform: 'node',
   sourcemap: true,

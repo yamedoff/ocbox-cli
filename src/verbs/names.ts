@@ -1,4 +1,4 @@
-const NAMES = ['run', 'pull', 'use', 'create', 'ls', 'rm', 'login', 'logout'] as const
+const NAMES = ['run', 'pull', 'use', 'create', 'ls', 'rm', 'login', 'logout', 'mcp'] as const
 
 export type VerbName = (typeof NAMES)[number]
 
