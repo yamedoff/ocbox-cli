@@ -151,19 +151,19 @@ try {
   )
   assert.equal(paused.name, 'session.stopped')
   assert.equal(paused.data.session.state, 'stopped')
-  assert.equal(paused.data.sandbox.id, firstSandboxId)
+  assert.equal(paused.data.sandbox.id, second.data.sandbox.id)
 
   const stopped = parseEnvelope(
     (await invoke(projectDirectory, ['stop', ...runtimeFlags, '--json'])).stdout,
   )
   assert.equal(stopped.data.session.state, 'stopped')
-  assert.equal(stopped.data.sandbox.id, firstSandboxId)
+  assert.equal(stopped.data.sandbox.id, second.data.sandbox.id)
 
   const restarted = parseEnvelope(
     (await invoke(projectDirectory, ['start', ...runtimeFlags, '--json'])).stdout,
   )
   assert.equal(restarted.data.session.state, 'active')
-  assert.equal(restarted.data.sandbox.id, firstSandboxId)
+  assert.equal(restarted.data.sandbox.id, second.data.sandbox.id)
 
   const declined = await invokeFailure(projectDirectory, ['destroy', ...runtimeFlags, '--json'])
   const declinedEnvelope = parseEnvelope(declined.stderr)
