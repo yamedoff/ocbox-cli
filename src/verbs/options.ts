@@ -15,7 +15,12 @@ export interface Parsed {
  */
 export function parseOptions(
   args: readonly string[],
-  names: { readonly values?: readonly string[]; readonly switches?: readonly string[] },
+  names: {
+    readonly values?: readonly string[]
+    readonly switches?: readonly string[]
+    /** `rest`: an option we do not know is where the words for another program begin. */
+    readonly others?: 'rest'
+  },
 ): Parsed {
   const values: Record<string, string> = {}
   const switches = new Set<string>()
@@ -35,6 +40,7 @@ export function parseOptions(
       if (value === undefined || value === '') throw new UsageError(`--${name} needs a value`)
       values[name] = value
     } else if (names.switches?.includes(name) === true && equals === -1) switches.add(name)
+    else if (names.others === 'rest') break
     else throw new UsageError(`Unknown option ${arg}`)
   }
   return { values, switches, rest: args.slice(at) }

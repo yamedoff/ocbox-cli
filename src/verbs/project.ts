@@ -1,7 +1,7 @@
 import { chosenMachine } from '../project/chosen.js'
 import { projectRoot } from '../project/scan.js'
 import { projectStateFolder } from '../project/sent.js'
-import type { Machine } from '../targets/contract.js'
+import { type Machine, TargetError } from '../targets/contract.js'
 import { openTarget, TARGET_HELP } from '../targets/open.js'
 import { UsageError } from './options.js'
 
@@ -26,6 +26,27 @@ export async function openPlace(project: Project, on: string | undefined): Promi
   const name = on ?? (process.env['OCBOX_ON'] || chosenMachine(project.state))
   if (name === undefined) throw new UsageError(TARGET_HELP)
   return { name, machine: await openTarget(name, { ...project, environment: process.env }) }
+}
+
+export function connector(machine: Machine): NonNullable<Machine['connect']> {
+  if (machine.connect === undefined)
+    throw new TargetError('This kind of machine cannot be connected to, only run on.')
+  return machine.connect.bind(machine)
+}
+
+/** The command did not run; the same number Docker uses. */
+export const NOT_RUN = 125
+
+/** Says which files changed on both sides. */
+export function refused(paths: readonly string[]): number {
+  note(
+    [
+      'the command did not run. These files also changed on the machine since they were sent:',
+      ...paths.map((path) => `  ${path}`),
+      'Nothing was replaced. `ocbox pull` brings changes here; --force replaces them with yours.',
+    ].join('\n'),
+  )
+  return NOT_RUN
 }
 
 export function note(message: string): void {

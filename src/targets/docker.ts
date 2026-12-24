@@ -15,9 +15,9 @@ export function containerMachine(id: string, container: string, folder: string):
     id: `${id}:${folder}`,
     label: `Container ${container}`,
     folder,
-    start: (shellLine) => ({
+    start: (shellLine, terminal) => ({
       program: 'docker',
-      args: ['exec', '-i', container, 'sh', '-c', shellLine],
+      args: ['exec', terminal ? '-it' : '-i', container, 'sh', '-c', shellLine],
     }),
   })
 }

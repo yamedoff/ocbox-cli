@@ -49,6 +49,17 @@ const VERBS: Readonly<Record<VerbName, () => Promise<Verb>>> = {
     const { HELP, mcp } = await import('./mcp.js')
     return { help: HELP, run: mcp }
   },
+  ssh: async () => {
+    const { HELP, ssh } = await import('./ssh.js')
+    return { help: HELP, run: ssh }
+  },
+  claude: () => agentVerb('claude'),
+  codex: () => agentVerb('codex'),
+}
+
+async function agentVerb(name: 'claude' | 'codex'): Promise<Verb> {
+  const { agent, help } = await import('./agent.js')
+  return { help: help(name), run: (args, signal) => agent(name, args, signal) }
 }
 
 /** `ocbox`'s own failure, apart from every exit code a command is likely to have. */

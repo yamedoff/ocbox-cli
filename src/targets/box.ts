@@ -9,10 +9,12 @@ import { startBox, stopped } from '../account/boxes.js'
 import { closeConnections } from '../account/http.js'
 import { shellQuote } from '../platform/shell-quote.js'
 import {
+  type ConnectOptions,
   type FileWrite,
   type Machine,
   type MachineFile,
   type OpenTarget,
+  type Program,
   type RunOutcome,
   type RunRequest,
   TargetError,
@@ -92,6 +94,8 @@ class Box implements Machine {
   readonly id: string
   readonly #box: string
   readonly #api: Api
+  /** Folders with the settings of the SSH connections opened so far. */
+  readonly #settings: string[] = []
 
   constructor(api: Api, box: string) {
     this.id = `box:${api.host}:${box}`
@@ -142,7 +146,12 @@ class Box implements Machine {
     return this.#overSsh((machine) => machine.read(choose, signal), signal)
   }
 
+  connect(command: string | undefined, how: ConnectOptions): Promise<Program> {
+    return this.#overSsh((machine) => machine.connect(command, how), how.signal)
+  }
+
   async close(): Promise<void> {
+    for (const settings of this.#settings) rmSync(settings, { recursive: true, force: true })
     closeConnections()
   }
 
@@ -229,25 +238,25 @@ class Box implements Machine {
   }
 
   async #overSsh<Answer>(
-    action: (machine: Machine) => Promise<Answer>,
+    action: (machine: ShellMachine) => Promise<Answer>,
     signal: AbortSignal,
   ): Promise<Answer> {
     const access = await this.#awake(() => sshAccess(this.#api, this.#box, signal), signal)
     const settings = mkdtempSync(join(tmpdir(), 'ocbox-ssh-'))
-    try {
-      const config = join(settings, 'config')
-      writeFileSync(config, sshConfig(access), { mode: 0o600 })
-      return await action(
-        new ShellMachine({
-          id: this.id,
-          label: 'The box',
-          folder: FOLDER,
-          start: (shellLine) => ({ program: 'ssh', args: ['-F', config, '-T', 'box', shellLine] }),
+    this.#settings.push(settings)
+    const config = join(settings, 'config')
+    writeFileSync(config, sshConfig(access), { mode: 0o600 })
+    return action(
+      new ShellMachine({
+        id: this.id,
+        label: 'The box',
+        folder: FOLDER,
+        start: (shellLine, terminal) => ({
+          program: 'ssh',
+          args: ['-F', config, terminal ? '-tt' : '-T', 'box', shellLine],
         }),
-      )
-    } finally {
-      rmSync(settings, { recursive: true, force: true })
-    }
+      }),
+    )
   }
 }
 
@@ -303,7 +312,9 @@ export function sshConfig({ host, port, user, token }: SshAccess): string {
     `  Port ${port}`,
     `  User ${user}#${token}`,
     '  StrictHostKeyChecking accept-new',
-    '  LogLevel ERROR',
+    // An error would name the user, and the user holds the token.
+    '  LogLevel QUIET',
+    '  NumberOfPasswordPrompts 0',
     '  ServerAliveInterval 30',
     '  ControlMaster no',
     '  ControlPath none',

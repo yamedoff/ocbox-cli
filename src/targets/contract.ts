@@ -70,7 +70,26 @@ export interface Machine {
     choose: (files: readonly MachineFile[]) => readonly string[],
     signal: AbortSignal,
   ): Promise<ReadonlyMap<string, Buffer>>
+  /**
+   * Optional: how to start a shell line in the project's folder there, on whatever input and
+   * output it is given. Without a line it is a login shell. `ocbox ssh`, `claude` and `codex`
+   * need it.
+   */
+  readonly connect?: (command: string | undefined, how: ConnectOptions) => Promise<Program>
   close(): Promise<void>
+}
+
+export interface ConnectOptions {
+  /** A person is typing: ask the machine for a terminal. */
+  readonly terminal: boolean
+  readonly signal: AbortSignal
+}
+
+/** A program on this computer. It is started as it is, without a shell. */
+export interface Program {
+  readonly program: string
+  readonly args: readonly string[]
+  readonly environment?: NodeJS.ProcessEnv
 }
 
 export interface OpenContext {
