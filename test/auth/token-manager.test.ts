@@ -470,6 +470,55 @@ describe('hosted token manager', () => {
     expect(maxActive).toBe(1)
   })
 
+  it('runs a read under the gate that proved the credential, and keeps its failure private', async () => {
+    const store = new MemoryCredentialStore()
+    await store.set(TEST_KEY, credentialFromTokenPair(tokenPair('a', 10), TEST_NOW))
+    let holding = false
+    let gates = 0
+    let chain: Promise<unknown> = Promise.resolve()
+    const refresh = vi.fn(() => Promise.resolve(tokenPair('b')))
+    const manager = new HostedTokenManager({
+      clock: fixedClock(TEST_NOW),
+      expirySkewMilliseconds: 30_000,
+      key: TEST_KEY,
+      refresh,
+      refreshGate: (action) => {
+        const turn = chain.then(async () => {
+          gates += 1
+          holding = true
+          try {
+            return await action()
+          } finally {
+            holding = false
+          }
+        })
+        chain = turn.catch(() => undefined)
+        return turn
+      },
+      store,
+    })
+
+    const seen: Array<string | undefined> = []
+    const read = async (): Promise<string> => {
+      expect(holding).toBe(true)
+      seen.push((await store.get(TEST_KEY))?.accessToken)
+      return 'scope'
+    }
+    const failing = manager.withValidCredential(() => Promise.reject(new Error('other account')))
+    const [failed, scoped, plain] = await Promise.allSettled([
+      failing,
+      manager.withValidCredential(read),
+      manager.getValidCredential(),
+    ])
+    expect(failed).toMatchObject({ status: 'rejected', reason: new Error('other account') })
+    expect(scoped).toEqual({ status: 'fulfilled', value: 'scope' })
+    expect(plain).toMatchObject({ value: { accessToken: 'b'.repeat(48) } })
+    // The read saw the rotated login, and each caller took the gate once.
+    expect(seen).toEqual(['b'.repeat(48)])
+    expect(refresh).toHaveBeenCalledTimes(1)
+    expect(gates).toBe(3)
+  })
+
   it('a 401-triggered refresh forces rotation only while acting on the current access token', async () => {
     const store = new MemoryCredentialStore()
     await store.set(TEST_KEY, credentialFromTokenPair(tokenPair('a', 10), TEST_NOW))

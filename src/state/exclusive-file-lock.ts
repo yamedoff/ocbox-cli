@@ -26,6 +26,37 @@ export interface ExclusiveFileLockOptions {
   readonly createCancelledError: () => Error
 }
 
+/** Waiters in this process, by lock path, to wake when this process releases that lock. */
+const localWaiters = new Map<string, Set<() => void>>()
+
+function wakeLocalWaiters(path: string): void {
+  for (const wake of [...(localWaiters.get(path) ?? [])]) wake()
+}
+
+/**
+ * Waits one poll interval, or less when this process releases the lock first.
+ * Another process gives no such signal, so its release is found by the poll.
+ */
+async function waitForRelease(
+  path: string,
+  milliseconds: number,
+  signal: AbortSignal | undefined,
+): Promise<void> {
+  const woken = new AbortController()
+  const wake = (): void => woken.abort()
+  const waiters = localWaiters.get(path) ?? new Set<() => void>()
+  localWaiters.set(path, waiters.add(wake))
+  try {
+    const either = signal === undefined ? woken.signal : AbortSignal.any([signal, woken.signal])
+    await delay(milliseconds, undefined, { signal: either })
+  } catch (error) {
+    if (signal?.aborted === true || !woken.signal.aborted) throw error
+  } finally {
+    waiters.delete(wake)
+    if (waiters.size === 0) localWaiters.delete(path)
+  }
+}
+
 function errorCode(error: unknown): string | undefined {
   return error !== null && typeof error === 'object' && 'code' in error
     ? String(error.code)
@@ -122,7 +153,11 @@ export class ExclusiveFileLock {
     try {
       return await action()
     } finally {
-      await this.#release(path, nonce)
+      try {
+        await this.#release(path, nonce)
+      } finally {
+        wakeLocalWaiters(path)
+      }
     }
   }
 
@@ -137,7 +172,7 @@ export class ExclusiveFileLock {
         throw this.#createTimeoutError()
       }
       try {
-        await delay(this.#pollIntervalMilliseconds, undefined, { signal })
+        await waitForRelease(path, this.#pollIntervalMilliseconds, signal)
       } catch {
         throw this.#createCancelledError()
       }

@@ -52,7 +52,28 @@ if (fastExitCode !== undefined) {
   // are honoured, and nothing else is loaded.
   process.exitCode = fastExitCode
 } else {
+  await reuseCompiledCode()
   await runOclif()
+}
+
+/**
+ * Lets Node keep the compiled form of the CLI's own modules in the CLI's cache
+ * directory, so the next command does not compile them again. It is the user's
+ * own directory rather than Node's default in the shared temporary directory,
+ * where another local user could write. An explicit `NODE_COMPILE_CACHE` wins.
+ * Best effort: a cache that cannot be used costs one normal start.
+ */
+async function reuseCompiledCode(): Promise<void> {
+  try {
+    const { enableCompileCache } = await import('node:module')
+    // Node 22.0 does not have it yet.
+    if (typeof enableCompileCache !== 'function') return
+    const { resolveCurrentPlatformPaths } = await import('./platform/paths.js')
+    const { cacheDirectory } = resolveCurrentPlatformPaths()
+    enableCompileCache(process.env['NODE_COMPILE_CACHE'] ?? `${cacheDirectory}/compiled`)
+  } catch {
+    // Never a reason for a command to fail.
+  }
 }
 
 async function runFastEntry(args: readonly string[]): Promise<number | undefined> {
