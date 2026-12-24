@@ -97,7 +97,7 @@ describe.skipIf(process.platform === 'win32')('an agent on the machine', () => {
     (name) => {
       const folder = installProxy()
       const first = ocbox(name, '-p', "it's a task")
-      expect(first.stderr).not.toContain('error')
+      expect(first.stderr).toBe('')
       expect(first.status).toBe(5)
       const [said = '', shown = ''] = first.stdout.trim().split('\n')
       expect(said).toBe('signing in')
