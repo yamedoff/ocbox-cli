@@ -293,9 +293,7 @@ it('keeps a pulled file out of .git, however the machine spells it', async () =>
   const offered = ['.git', '.GIT', 'GIT~1', 'Source Folder'].map((folder) => `${folder}/hooks/new`)
   const machine: Machine = {
     id: 'there',
-    label: 'a machine that names what it likes',
     run: () => Promise.reject(new Error('not used')),
-    write: () => Promise.reject(new Error('not used')),
     read: async (choose) =>
       new Map(
         choose(offered.map((path) => ({ path, hash, executable: true }))).map((path) => [
