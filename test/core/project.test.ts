@@ -166,7 +166,7 @@ it('reads back the archive it writes, with long names', () => {
     { path: `${'é'.repeat(80)}/b`, content: Buffer.alloc(512, 1) },
     { path: 'empty', content: Buffer.alloc(0) },
   ]
-  const back = readTar(Buffer.concat([...writeTar(files)]))
+  const back = readTar(Buffer.concat([...writeTar(files.slice(0, 1)), ...writeTar(files.slice(1))]))
   expect([...back]).toEqual(files.map(({ path, content }) => [path, content]))
   expect(() => readTar(Buffer.concat([...writeTar(files)]).subarray(0, 700))).toThrow(/damaged/u)
 })

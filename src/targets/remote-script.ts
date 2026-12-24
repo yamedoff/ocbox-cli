@@ -96,5 +96,7 @@ cat "$temp/run"
 say end
 while read -r p && [ "$p" != . ]; do echo "$p"; done >"$temp/wanted"
 say archive
-if [ -s "$temp/wanted" ]; then tar -czf - -T "$temp/wanted" || exit 1; fi
+if [ -s "$temp/wanted" ]; then
+  tr "\n" "\0" <"$temp/wanted" | COPYFILE_DISABLE=1 xargs -0 tar -cf - | gzip
+fi
 `

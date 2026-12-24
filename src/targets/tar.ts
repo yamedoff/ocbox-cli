@@ -68,13 +68,21 @@ function paxPath(content: Buffer): string | undefined {
   return undefined
 }
 
-/** The plain files of an archive; folders, links and anything else are left out. */
+/**
+ * The plain files of an archive; folders, links and anything else are left out. Several archives
+ * may follow each other, which is what `xargs tar` makes of a long list.
+ */
 export function readTar(archive: Buffer): Map<string, Buffer> {
   const files = new Map<string, Buffer>()
   let named: string | undefined
+  let ended = false
   for (let at = 0; at + BLOCK <= archive.length; ) {
     const block = archive.subarray(at, at + BLOCK)
-    if (block[0] === 0) return files
+    ended = block[0] === 0
+    if (ended) {
+      at += BLOCK
+      continue
+    }
     const size = Number.parseInt(text(block, 124, 136).trim(), 8)
     const content = archive.subarray(at + BLOCK, at + BLOCK + size)
     if (!Number.isSafeInteger(size) || size < 0 || content.length !== size)
@@ -92,5 +100,6 @@ export function readTar(archive: Buffer): Map<string, Buffer> {
       named = undefined
     }
   }
-  throw new Error('The archive from the machine is damaged')
+  if (!ended) throw new Error('The archive from the machine is damaged')
+  return files
 }
