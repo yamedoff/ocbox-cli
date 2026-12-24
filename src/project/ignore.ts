@@ -28,9 +28,12 @@ const SECRET_FOLDERS = new Set([
 ])
 const KEY_FILE =
   /^(?:id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?|identity|.+\.(?:asc|gpg|jks|kdbx|key|keystore|p12|p8|pem|pfx|pgp|pkcs12|ppk))$/iu
+/** Local values of a web project, Terraform's values and state, and downloaded cloud keys. */
+const CLOUD_SECRET =
+  /^(?:\.dev\.vars(?:\..+)?|.+\.(?:tfvars|tfvars\.json|tfstate|tfstate\..*backup)|credentials\.json|application_default_credentials\.json|client_secrets?(?:_.+)?\.json|service[-_]?account[-_]?(?:key|credentials)?\.json)$/iu
 const BROWSER_STORE =
   /^(?:cookies|login data|keychains?|local state|web data|key4\.db|logins(?:-backup)?\.json|signons.*\.sqlite)$/iu
-const ENVIRONMENT_SAMPLES = new Set(['.env.example', '.env.sample', '.env.template'])
+const SAMPLES = new Set(['.dev.vars.example', '.env.example', '.env.sample', '.env.template'])
 /** Not project files anywhere. */
 const NEVER = new Set(['.ds_store', '.git', '.hg', '.svn', 'node_modules', 'thumbs.db'])
 /** Folders to leave out of a project that has no `.gitignore` to say so itself. */
@@ -58,11 +61,13 @@ export const IGNORE_FILE = '.ocboxignore'
 
 export function isSecret(name: string): boolean {
   const lower = name.toLowerCase()
+  if (SAMPLES.has(lower)) return false
   return (
-    (lower.startsWith('.env') && !ENVIRONMENT_SAMPLES.has(lower)) ||
+    lower.startsWith('.env') ||
     SECRET_NAMES.has(lower) ||
     SECRET_FOLDERS.has(lower) ||
     KEY_FILE.test(name) ||
+    CLOUD_SECRET.test(name) ||
     BROWSER_STORE.test(name)
   )
 }

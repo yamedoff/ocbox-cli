@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -16,6 +17,8 @@ import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { canHold, pullFromMachine } from '../../src/project/pull.js'
 import { type RunOptions, type RunResult, runOnMachine } from '../../src/project/run.js'
+import { hashOf } from '../../src/project/scan.js'
+import type { Machine } from '../../src/targets/contract.js'
 import { ShellMachine } from '../../src/targets/shell-machine.js'
 
 const windows = process.platform === 'win32'
@@ -282,10 +285,51 @@ describe.each(shells)('a machine with %s', (program, args) => {
   })
 })
 
+it('keeps a pulled file out of .git, however the machine spells it', async () => {
+  write(root, '.git/hooks/keep', '')
+  write(root, 'Source Folder/old.txt', 'one')
+  const content = Buffer.from('from the machine')
+  const hash = hashOf(content)
+  const offered = ['.git', '.GIT', 'GIT~1', 'Source Folder'].map((folder) => `${folder}/hooks/new`)
+  const machine: Machine = {
+    id: 'there',
+    run: () => Promise.reject(new Error('not used')),
+    read: async (choose) =>
+      new Map(
+        choose(offered.map((path) => ({ path, hash, executable: true }))).map((path) => [
+          path,
+          content,
+        ]),
+      ),
+    close: () => Promise.resolve(),
+  }
+  const result = await pullFromMachine({
+    root,
+    machine,
+    state: join(base, 'state'),
+    replace: true,
+    signal: new AbortController().signal,
+  })
+  expect(readdirSync(join(root, '.git', 'hooks'))).toEqual(['keep'])
+  // Elsewhere `GIT~1` is a name like any other.
+  expect(result.skipped).toEqual(windows ? ['GIT~1/hooks/new'] : [])
+  expect(result.written).toContain('Source Folder/hooks/new')
+})
+
 it('refuses names from a machine that would leave the project or that Windows cannot hold', () => {
   for (const path of ['../a', 'a/../../b', '/etc/passwd', 'a//b', './a', 'a\\b', 'a\nb'])
     expect(canHold(path, false)).toBe(false)
-  for (const path of ['a:b', 'con', 'x/NUL.txt', 'a.', 'a ', 'what?'])
+  for (const path of [
+    'a:b',
+    'con',
+    'x/NUL.txt',
+    'a.',
+    'a ',
+    'what?',
+    'GIT~1/hooks/x',
+    'NODE_M~1/x',
+  ])
     expect([canHold(path, true), canHold(path, false)]).toEqual([false, true])
-  expect(canHold('src/a b.ts', true)).toBe(true)
+  for (const path of ['src/a b.ts', 'notes~draft.md', 'a-long-name~1.txt'])
+    expect(canHold(path, true)).toBe(true)
 })

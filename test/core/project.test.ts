@@ -43,6 +43,25 @@ describe('what belongs to the project', () => {
     expect(isSecret('ID_RSA')).toBe(true)
   })
 
+  it.each([
+    '.dev.vars',
+    '.dev.vars.production',
+    'prod.auto.tfvars',
+    'terraform.tfvars.json',
+    'terraform.tfstate',
+    'terraform.tfstate.backup',
+    'terraform.tfstate.1700000000.backup',
+    'credentials.json',
+    'client_secret_1234.json',
+    'service-account.json',
+    'serviceAccountKey.json',
+  ])('keeps %s here', (name) => expect(isSecret(name)).toBe(true))
+
+  it.each(['.dev.vars.example', 'main.tf', 'terraform.tfvars.example', 'credentials.ts'])(
+    'sends %s',
+    (name) => expect(isSecret(name)).toBe(false),
+  )
+
   it('leaves out usual build folders only when there is no .gitignore', () => {
     write('dist/a.js')
     write('node_modules/x/index.js')
