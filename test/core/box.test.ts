@@ -315,6 +315,7 @@ describe('signing in with the browser', () => {
   it('exchanges the code that comes back, with the secret only it knows', async () => {
     let shown = new URL('http://none')
     let status = 0
+    let page: Promise<string> | undefined
     await signInWithBrowser(environment, {
       ...options,
       show: (url) => {
@@ -322,15 +323,21 @@ describe('signing in with the browser', () => {
         const back = shown.searchParams.get('redirect_uri')
         const state = shown.searchParams.get('state')
         // A page that guesses the address but not the state changes nothing.
-        void fetch(`${back}?code=evil&state=wrong`)
-          .then((response) => {
+        page = fetch(`${back}?code=evil&state=wrong`)
+          .then(async (response) => {
             status = response.status
+            expect(await response.text()).toContain('Not this one')
             return fetch(`${back}?code=good&state=${state}`)
           })
-          .then((response) => response.text())
+          .then((response) => {
+            // The page may load nothing: this program stops as soon as it is shown.
+            expect(response.headers.get('content-security-policy')).toContain("default-src 'none'")
+            return response.text()
+          })
       },
     })
     expect(status).toBe(400)
+    expect(await page).toContain('You’re in')
     expect(calls[0]?.body).toMatchObject({ grant_type: 'authorization_code', code: 'good' })
     const secret = calls[0]?.body['code_verifier'] as string
     expect(createHash('sha256').update(secret).digest('base64url')).toBe(
@@ -348,14 +355,18 @@ describe('signing in with the browser', () => {
   })
 
   it('stops when the browser says no', async () => {
+    let page: Promise<string> | undefined
     const refused = signInWithBrowser(environment, {
       ...options,
       show: (url) => {
         const asked = new URL(url).searchParams
-        void fetch(`${asked.get('redirect_uri')}?error=access_denied&state=${asked.get('state')}`)
+        page = fetch(
+          `${asked.get('redirect_uri')}?error=access_denied&state=${asked.get('state')}`,
+        ).then((response) => response.text())
       },
     })
     await expect(refused).rejects.toThrow('refused in the browser')
+    expect(await page).toContain('Not signed in')
     expect(readSignIn(environment)).toBeUndefined()
   })
 })

@@ -13,12 +13,10 @@ import {
   requestTokens,
   saveSignIn,
 } from './sign-in.js'
+import { PAGE_POLICY, signInPage } from './sign-in-page.js'
 
 const SCOPES = 'source:read product:read product:edit product:run offline_access'
 const WAIT_MS = 5 * 60_000
-
-const page = (text: string): string =>
-  `<!doctype html><meta charset="utf-8"><title>ocbox</title><p>${text}</p>`
 
 /**
  * Signs in with the browser: the service sends it back to a one-time address on this computer
@@ -86,13 +84,14 @@ async function listenForCode(
     signal.addEventListener('abort', () => reject(signal.reason), { once: true })
     server.on('request', (request, response) => {
       const url = new URL(request.url ?? '/', `http://${host}`)
-      const answer = (status: number, text: string): void => {
+      const answer = (status: number, outcome: Parameters<typeof signInPage>[0]): void => {
         response.writeHead(status, {
           'content-type': 'text/html; charset=utf-8',
           'cache-control': 'no-store',
+          'content-security-policy': PAGE_POLICY,
           connection: 'close',
         })
-        response.end(page(text))
+        response.end(signInPage(outcome))
       }
       // The exact host, so a web page that points its own name at this computer gets nowhere.
       const ours =
@@ -100,13 +99,13 @@ async function listenForCode(
         request.headers.host === host &&
         url.pathname === '/callback' &&
         same(url.searchParams.get('state') ?? '', state)
-      if (!ours) return answer(400, 'This is not the sign-in that ocbox is waiting for.')
+      if (!ours) return answer(400, 'stranger')
       const given = url.searchParams.get('code')
       if (given === null) {
-        answer(200, 'You did not sign in. You can close this window.')
+        answer(200, 'refused')
         reject(new AccountError('The sign-in was refused in the browser.'))
       } else {
-        answer(200, 'You are signed in. You can close this window.')
+        answer(200, 'in')
         resolve(given)
       }
     })
