@@ -84,7 +84,8 @@ export async function restBox(
   how: 'stop' | 'pause',
   signal?: AbortSignal,
 ): Promise<void> {
-  await api.call('POST', `sessions/${box}/${how}`, { body: {}, signal })
+  if (how === 'stop') await api.call('POST', `sessions/${box}/stop`, { body: {}, signal })
+  else await api.call('POST', `sessions/${box}/pause`, { body: {}, signal })
   const [going, done] = how === 'stop' ? ['stopping', 'stopped'] : ['pausing', 'paused']
   const giveUp = Date.now() + STATE_LIMIT_MS
   for (let left = false; ; ) {
