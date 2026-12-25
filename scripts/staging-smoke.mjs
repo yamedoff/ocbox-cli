@@ -1,6 +1,6 @@
 /**
  * Uses the installed `ocbox` against the staging service once: create a box, run, edit, run again,
- * bring a file back, delete the box. Needs OCB_STAGING_API_URL and OCB_STAGING_CLI_TOKEN.
+ * bring a file back, pause, stop, delete the box. Needs OCB_STAGING_API_URL and OCB_STAGING_CLI_TOKEN.
  */
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
@@ -20,6 +20,11 @@ export function journey(ocbox, project) {
     ocbox('pull')
     assert.equal(readFileSync(join(project, 'b.txt'), 'utf8'), 'two\n')
     assert.ok(ocbox('ls').includes(box))
+    // The next command brings the box back, with its files.
+    for (const how of ['pause', 'stop']) {
+      ocbox(how)
+      assert.equal(ocbox('run', 'cat', 'a.txt'), 'two\n')
+    }
   } finally {
     ocbox('rm', box)
   }

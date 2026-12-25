@@ -4,7 +4,7 @@ import { serveStdio } from '@modelcontextprotocol/server/stdio'
 import * as z from 'zod'
 import manifest from '../../package.json' with { type: 'json' }
 import { Api } from '../account/api.js'
-import { createBox, deleteBox, listBoxes, listSizes } from '../account/boxes.js'
+import { createBox, deleteBox, listBoxes, listSizes, restBox } from '../account/boxes.js'
 import { closeConnections } from '../account/http.js'
 import { AccountError } from '../account/sign-in.js'
 import { chooseMachine, chosenMachine } from '../project/chosen.js'
@@ -13,6 +13,7 @@ import { runOnMachine } from '../project/run.js'
 import { ProjectError } from '../project/scan.js'
 import { TargetError } from '../targets/contract.js'
 import { openTarget } from '../targets/open.js'
+import { namedBox } from './boxes.js'
 import { parseOptions, UsageError } from './options.js'
 import { count, currentProject, openPlace, type Project } from './project.js'
 
@@ -277,6 +278,30 @@ function buildServer(): McpServer {
         )
       }),
   )
+
+  for (const [how, description] of [
+    ['stop', 'Stop an OpenCloudBox box. Its files are kept and its programs end.'],
+    ['pause', 'Pause an OpenCloudBox box. Its files and its running programs are kept.'],
+  ] as const)
+    server.registerTool(
+      `${how}_box`,
+      {
+        description: `${description} It starts again when it is used.`,
+        inputSchema: z.object({
+          box: z
+            .string()
+            .regex(/^(?:box:)?[A-Za-z0-9_-]+$/u)
+            .optional()
+            .describe('The box this project runs on, if left out'),
+        }),
+      },
+      ({ box }, { mcpReq }) =>
+        told(async () => {
+          const id = namedBox(box)
+          await restBox(new Api(process.env), id, how, mcpReq.signal)
+          return answer(how === 'stop' ? `Stopped ${id}` : `Paused ${id}`)
+        }),
+    )
 
   server.registerTool(
     'delete_box',

@@ -114,6 +114,8 @@ describe.skipIf(process.platform === 'win32')('ocbox mcp', () => {
       'use',
       'create_box',
       'list_boxes',
+      'stop_box',
+      'pause_box',
       'delete_box',
     ])
     expect(await call('run', { command: 'true' })).toMatchObject({ bad: true })
