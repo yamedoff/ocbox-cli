@@ -1,13 +1,13 @@
 {
   "artifact": "openapi.yaml",
   "source": "hosted-service",
-  "sourceCommit": "316c519ece88a70f6cf7e06826407d63d1e9406d",
+  "sourceCommit": "0b2b7f60c5cc362f02eaefe58c16e5c00b2b27fb",
   "sourcePath": "openapi/public/openapi.yaml",
-  "sha256": "9ad9d2df4a94dd17e22882a0aaee1fa58bcf3ce3af6a61594ab68265b28e7e2d",
-  "bytes": 182994,
+  "sha256": "721e6c86859287e7d83738fb71d3ebbddba4e929db3379bba9ea7074b0eb3cd7",
+  "bytes": 182971,
   "openapi": "3.1.0",
   "title": "OpenCloudBox hosted API",
   "version": "0.1.0",
   "consumedAs": "published-contract-artifact-only",
-  "note": "Public API description exported by the hosted product from its private contract (scripts/contract/export-public-contract.mjs). Vendored at product commit 316c519ece88a70f6cf7e06826407d63d1e9406d (OCB-S32), adding files and the inline result to createExecution. Server-only operations and vendor/deployment names are removed by the exporter. The artifact is pinned by SHA-256 and byte length."
+  "note": "Public API description exported by the hosted product from its private contract (scripts/contract/export-public-contract.mjs). Vendored at product commit 0b2b7f60c5cc362f02eaefe58c16e5c00b2b27fb, lowering the longest SSH access lifetime to one hour. Server-only operations and vendor/deployment names are removed by the exporter. The artifact is pinned by SHA-256 and byte length."
 }

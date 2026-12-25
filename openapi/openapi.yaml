@@ -524,7 +524,7 @@ paths:
       tags:
         - Sessions
       summary: Mint short-lived SSH access to one running v2 box.
-      description: Returns the regional gateway, the provider sandbox user, an SSH-only token and its absolute expiry. The token has no toolbox or preview-port grant and reaches no other box. The default lifetime is 60 minutes and the maximum is 24 hours. Deleting the box revokes the token. Repeat calls mint independent credentials and are not idempotent.
+      description: Returns the regional gateway, the provider sandbox user, an SSH-only token and its absolute expiry. The token has no toolbox or preview-port grant and reaches no other box. The default and the maximum lifetime are 60 minutes. Deleting the box revokes the token. Repeat calls mint independent credentials and are not idempotent.
       parameters:
         - $ref: "#/components/parameters/SessionId"
       requestBody:
@@ -4362,9 +4362,9 @@ components:
         ttlSeconds:
           type: integer
           minimum: 1
-          maximum: 86400
+          maximum: 3600
           default: 3600
-          description: Token lifetime in seconds. The default is 60 minutes and the maximum is 24 hours; expiresAt in the response is authoritative.
+          description: Token lifetime in seconds. The default and the maximum are 60 minutes; expiresAt in the response is authoritative.
     SessionSshAccess:
       type: object
       additionalProperties: false
