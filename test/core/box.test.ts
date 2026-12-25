@@ -273,21 +273,21 @@ describe('boxes', () => {
       409,
       { error: { code: 'X', reasonCode: 'api_box_cannot_pause', message: 'It cannot pause.' } },
     ]
-    await expect(restBox(new Api(environment), 'ses_1', 'pause')).rejects.toThrow('It cannot pause.')
+    await expect(restBox(new Api(environment), 'ses_1', 'pause')).rejects.toThrow(
+      'It cannot pause.',
+    )
   })
 
-  it.each([
-    'stopping',
-    'stopped',
-    'pausing',
-    'paused',
-  ])('starts a box that is %s', async (state) => {
-    const states = [state, 'running']
-    answer = ({ line }) =>
-      line.startsWith('POST') ? [202, {}] : [200, { normalizedState: states.shift() }]
-    await startBox(new Api(environment), 'ses_1')
-    expect(calls.map(({ line }) => line)).toContain('POST /v1/sessions/ses_1/start')
-  })
+  it.each(['stopping', 'stopped', 'pausing', 'paused'])(
+    'starts a box that is %s',
+    async (state) => {
+      const states = [state, 'running']
+      answer = ({ line }) =>
+        line.startsWith('POST') ? [202, {}] : [200, { normalizedState: states.shift() }]
+      await startBox(new Api(environment), 'ses_1')
+      expect(calls.map(({ line }) => line)).toContain('POST /v1/sessions/ses_1/start')
+    },
+  )
 
   it('says why one could not be made', async () => {
     answer = ({ line }) => {
