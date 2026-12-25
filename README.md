@@ -108,6 +108,8 @@ ocbox login
 ocbox create          # `ocbox create --sizes` lists sizes and prices
 ocbox run npm test
 ocbox ls
+ocbox stop            # keeps the files, ends the programs
+ocbox pause           # keeps the files and the running programs
 ocbox rm <box>
 ```
 

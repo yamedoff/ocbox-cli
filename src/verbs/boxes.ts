@@ -1,6 +1,13 @@
 import { basename } from 'node:path'
 import { Api } from '../account/api.js'
-import { type BoxSize, createBox, deleteBox, listBoxes, listSizes } from '../account/boxes.js'
+import {
+  type BoxSize,
+  createBox,
+  deleteBox,
+  listBoxes,
+  listSizes,
+  restBox,
+} from '../account/boxes.js'
 import { closeConnections } from '../account/http.js'
 import { chooseMachine, chosenMachine } from '../project/chosen.js'
 import { parseOptions, UsageError } from './options.js'
@@ -21,6 +28,21 @@ export const LS_HELP = `List your OpenCloudBox boxes
 Usage: ocbox ls
 
 The box this project uses is marked with a star.
+`
+
+export const STOP_HELP = `Stop an OpenCloudBox box: its files are kept, its programs end
+
+Usage: ocbox stop [<box>]
+
+The box this project uses, when you name none. It starts again when you use it.
+`
+
+export const PAUSE_HELP = `Pause an OpenCloudBox box: its files and its running programs are kept
+
+Usage: ocbox pause [<box>]
+
+The box this project uses, when you name none. Its programs go on when you use it again.
+A box with a GPU cannot pause.
 `
 
 export const RM_HELP = `Delete an OpenCloudBox box and everything in it
@@ -108,12 +130,43 @@ export async function ls(args: readonly string[], signal: AbortSignal): Promise<
   }
 }
 
+function boxId(name: string): string {
+  const box = name.replace(/^box:/u, '')
+  if (!/^[A-Za-z0-9_-]+$/u.test(box)) throw new UsageError(`\`${name}\` is not a box`)
+  return box
+}
+
+/** The box that was named, else the one this project runs on. */
+export function namedBox(name: string | undefined): string {
+  if (name !== undefined) return boxId(name)
+  const machine = chosenMachine(currentProject().state)
+  if (machine?.startsWith('box:') !== true)
+    throw new UsageError('This project does not run on a box. Name one; `ocbox ls` lists them')
+  return boxId(machine)
+}
+
+export async function rest(
+  how: 'stop' | 'pause',
+  args: readonly string[],
+  signal: AbortSignal,
+): Promise<number> {
+  const [name, ...more] = parseOptions(args, {}).rest
+  if (more.length > 0) throw new UsageError(`ocbox ${how} takes one box`)
+  const box = namedBox(name)
+  try {
+    await restBox(connect(), box, how, signal)
+    note(how === 'stop' ? `${box} is stopped` : `${box} is paused, with its programs`)
+    return 0
+  } finally {
+    closeConnections()
+  }
+}
+
 export async function rm(args: readonly string[], signal: AbortSignal): Promise<number> {
   const [name, ...more] = parseOptions(args, {}).rest
   // Deleting cannot be undone, so the box is always named, never guessed.
   if (name === undefined || more.length > 0) throw new UsageError('Name the box to delete')
-  const box = name.replace(/^box:/u, '')
-  if (!/^[A-Za-z0-9_-]+$/u.test(box)) throw new UsageError(`\`${name}\` is not a box`)
+  const box = boxId(name)
   try {
     await deleteBox(connect(), box, signal)
   } finally {

@@ -4,6 +4,8 @@ const NAMES = [
   'use',
   'create',
   'ls',
+  'stop',
+  'pause',
   'rm',
   'login',
   'logout',
