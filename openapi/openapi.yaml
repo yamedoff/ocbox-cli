@@ -451,6 +451,7 @@ paths:
       operationId: startSession
       tags:
         - Sessions
+      description: Brings back a stopped or a paused box. A paused box comes back with its programs still running, a stopped box with its files only.
       parameters:
         - $ref: "#/components/parameters/SessionId"
         - $ref: "#/components/parameters/IdempotencyKey"
@@ -474,6 +475,32 @@ paths:
       operationId: stopSession
       tags:
         - Sessions
+      description: Ends the programs of the box and keeps its files. A paused box can be stopped too. Use pauseSession to keep the programs.
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      responses:
+        "202":
+          $ref: "#/components/responses/Operation"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+  /sessions/{sessionId}/pause:
+    post:
+      operationId: pauseSession
+      tags:
+        - Sessions
+      summary: Pause a running box and keep its programs.
+      description: The box's files and its running programs are kept, and nothing runs until startSession or the next createExecution brings the box back. The box reads `pausing`, then `paused`. A stopped box is refused with api_box_state_conflict, and a box that cannot pause (every GPU box) with api_box_cannot_pause; both are left as they are.
       parameters:
         - $ref: "#/components/parameters/SessionId"
         - $ref: "#/components/parameters/IdempotencyKey"
@@ -714,7 +741,7 @@ paths:
   /sessions/{sessionId}/executions:
     post:
       operationId: createExecution
-      description: Accept a command and return its durable execution ID at acceptance. The default answer is the accepted execution with state pending; pass wait true to wait up to the server completion window for a short command to finish. Pending means launch is starting. Poll getExecution until running or terminal; replay with the same idempotency key returns the same execution without advancing launch. Command output is text and a final newline may be added.
+      description: "Accept a command and return its durable execution ID at acceptance. The default answer is the accepted execution with state pending; pass wait true to wait up to the server completion window for a short command to finish. Pending means launch is starting. Poll getExecution until running or terminal; replay with the same idempotency key returns the same execution without advancing launch. A stopped or paused box is started for the command when the credential may also call startSession (product:edit), with the same checks, and its running time is charged; without that permission the answer is 409 box_stopped. A box that was started but is not ready in time answers 503 activation_pending, and the same request with the same key runs the command once it is. A stop or destroy that arrives after the command wins. Command output is text and a final newline may be added."
       tags:
         - Executions
       parameters:
@@ -3684,6 +3711,25 @@ components:
         id:
           type: string
           minLength: 1
+    OperationNotice:
+      type: object
+      description: What a caller should know about an operation that succeeded. The reason pause_programs_ended says that a paused box started with its files, but without the programs it was paused with.
+      additionalProperties: false
+      required:
+        - reasonCode
+        - message
+        - nextStep
+      properties:
+        reasonCode:
+          type: string
+          minLength: 1
+          maxLength: 128
+        message:
+          type: string
+          minLength: 1
+        nextStep:
+          type: string
+          minLength: 1
     Operation:
       type: object
       additionalProperties: false
@@ -3743,6 +3789,8 @@ components:
           oneOf:
             - $ref: "#/components/schemas/SafeError"
             - type: "null"
+        notice:
+          $ref: "#/components/schemas/OperationNotice"
         resource:
           oneOf:
             - $ref: "#/components/schemas/ResourceLink"
