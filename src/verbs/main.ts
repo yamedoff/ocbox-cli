@@ -33,6 +33,14 @@ const VERBS: Readonly<Record<VerbName, () => Promise<Verb>>> = {
     const { LS_HELP, ls } = await import('./boxes.js')
     return { help: LS_HELP, run: ls }
   },
+  stop: async () => {
+    const { STOP_HELP, rest } = await import('./boxes.js')
+    return { help: STOP_HELP, run: (args, signal) => rest('stop', args, signal) }
+  },
+  pause: async () => {
+    const { PAUSE_HELP, rest } = await import('./boxes.js')
+    return { help: PAUSE_HELP, run: (args, signal) => rest('pause', args, signal) }
+  },
   rm: async () => {
     const { RM_HELP, rm } = await import('./boxes.js')
     return { help: RM_HELP, run: rm }

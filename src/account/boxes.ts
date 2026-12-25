@@ -77,6 +77,33 @@ export async function deleteBox(api: Api, box: string, signal?: AbortSignal): Pr
   await api.call('POST', `sessions/${box}/destroy`, { body: {}, signal })
 }
 
+/** `stop` keeps the box's files; `pause` keeps its running programs too. Returns once it is done. */
+export async function restBox(
+  api: Api,
+  box: string,
+  how: 'stop' | 'pause',
+  signal?: AbortSignal,
+): Promise<void> {
+  if (how === 'stop') await api.call('POST', `sessions/${box}/stop`, { body: {}, signal })
+  else await api.call('POST', `sessions/${box}/pause`, { body: {}, signal })
+  const [going, done] = how === 'stop' ? ['stopping', 'stopped'] : ['pausing', 'paused']
+  const giveUp = Date.now() + STATE_LIMIT_MS
+  for (let left = false; ; ) {
+    const { normalizedState, failure } = await api.call<BoxInfo>('GET', `sessions/${box}`, {
+      signal,
+    })
+    if (normalizedState === done) return
+    if (normalizedState === going) left = true
+    // Back to running, or gone another way: it will not get there any more.
+    else if (left || normalizedState !== 'running')
+      throw new AccountError(
+        failure?.message ?? `The box did not ${how}; it is ${normalizedState} now.`,
+      )
+    if (Date.now() > giveUp) throw new AccountError(`The box is still ${normalizedState}.`)
+    await sleep(300, undefined, { signal })
+  }
+}
+
 export function stopped(error: unknown): boolean {
   return (
     error instanceof ApiError &&
@@ -87,15 +114,15 @@ export function stopped(error: unknown): boolean {
 
 export async function startBox(api: Api, box: string, signal?: AbortSignal): Promise<void> {
   const { normalizedState } = await api.call<BoxInfo>('GET', `sessions/${box}`, { signal })
-  if (normalizedState === 'stopped' || normalizedState === 'paused')
+  if (['stopping', 'stopped', 'pausing', 'paused'].includes(normalizedState))
     await api.call('POST', `sessions/${box}/start`, { body: {}, signal })
   await untilRunning(api, box, signal)
 }
 
-const START_LIMIT_MS = 120_000
+const STATE_LIMIT_MS = 120_000
 
 async function untilRunning(api: Api, box: string, signal?: AbortSignal): Promise<void> {
-  const giveUp = Date.now() + START_LIMIT_MS
+  const giveUp = Date.now() + STATE_LIMIT_MS
   for (;;) {
     const { normalizedState, failure } = await api.call<BoxInfo>('GET', `sessions/${box}`, {
       signal,
