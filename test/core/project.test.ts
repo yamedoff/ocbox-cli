@@ -25,7 +25,8 @@ const write = (path: string, text = path): void => {
   mkdirSync(dirname(join(root, path)), { recursive: true })
   writeFileSync(join(root, path), text)
 }
-const names = (): readonly string[] => [...scanProject(root, new Map()).files.keys()].toSorted()
+const names = async (): Promise<readonly string[]> =>
+  [...(await scanProject(root, new Map())).files.keys()].toSorted()
 
 beforeEach(() => {
   root = realpathSync(mkdtempSync(join(tmpdir(), 'ocbox-scan-')))
@@ -33,13 +34,13 @@ beforeEach(() => {
 afterEach(() => rmSync(root, { recursive: true, force: true }))
 
 describe('what belongs to the project', () => {
-  it('keeps secrets here, also when the project asks for them', () => {
+  it('keeps secrets here, also when the project asks for them', async () => {
     for (const path of ['.env', '.env.local', 'a/id_ed25519', 'cert.pem', '.aws/config', '.npmrc'])
       write(path)
     write('.env.example')
     write('src/keys.ts')
     write('.ocboxignore', '!.env\n!*.pem\n')
-    expect(names()).toEqual(['.env.example', '.ocboxignore', 'src/keys.ts'])
+    expect(await names()).toEqual(['.env.example', '.ocboxignore', 'src/keys.ts'])
     expect(isSecret('ID_RSA')).toBe(true)
   })
 
@@ -62,17 +63,17 @@ describe('what belongs to the project', () => {
     (name) => expect(isSecret(name)).toBe(false),
   )
 
-  it('leaves out usual build folders only when there is no .gitignore', () => {
+  it('leaves out usual build folders only when there is no .gitignore', async () => {
     write('dist/a.js')
     write('node_modules/x/index.js')
     write('vendor/lib.go')
     write('main.go')
-    expect(names()).toEqual(['main.go'])
+    expect(await names()).toEqual(['main.go'])
     write('.gitignore', 'dist/\n')
-    expect(names()).toEqual(['.gitignore', 'main.go', 'vendor/lib.go'])
+    expect(await names()).toEqual(['.gitignore', 'main.go', 'vendor/lib.go'])
   })
 
-  it('follows nested .gitignore files, info/exclude and .ocboxignore, in that order', () => {
+  it('follows nested .gitignore files, info/exclude and .ocboxignore, in that order', async () => {
     write('.gitignore', '*.log\n/only-root.txt\n')
     write('.git/info/exclude', 'private.txt\n')
     write('.ocboxignore', 'big/\n!important.log\n')
@@ -88,7 +89,7 @@ describe('what belongs to the project', () => {
       'sub/only-root.txt',
     ])
       write(path)
-    expect(names()).toEqual([
+    expect(await names()).toEqual([
       '.gitignore',
       '.ocboxignore',
       'important.log',
@@ -98,18 +99,25 @@ describe('what belongs to the project', () => {
     ])
   })
 
-  it.skipIf(windows)('sends a link inside the project as a file, and reports the others', () => {
-    write('AGENTS.md', 'rules')
-    write('folder/a.txt')
-    write('.env', 'secret')
-    symlinkSync('AGENTS.md', join(root, 'CLAUDE.md'))
-    symlinkSync('/etc/hosts', join(root, 'hosts'))
-    symlinkSync('folder', join(root, 'linked'))
-    symlinkSync('.env', join(root, 'settings.txt'))
-    const { files, skipped } = scanProject(root, new Map())
-    expect(files.get('CLAUDE.md')?.hash).toBe(hashOf(Buffer.from('rules')))
-    expect(skipped.map(({ path }) => path).toSorted()).toEqual(['hosts', 'linked', 'settings.txt'])
-  })
+  it.skipIf(windows)(
+    'sends a link inside the project as a file, and reports the others',
+    async () => {
+      write('AGENTS.md', 'rules')
+      write('folder/a.txt')
+      write('.env', 'secret')
+      symlinkSync('AGENTS.md', join(root, 'CLAUDE.md'))
+      symlinkSync('/etc/hosts', join(root, 'hosts'))
+      symlinkSync('folder', join(root, 'linked'))
+      symlinkSync('.env', join(root, 'settings.txt'))
+      const { files, skipped } = await scanProject(root, new Map())
+      expect(files.get('CLAUDE.md')?.hash).toBe(hashOf(Buffer.from('rules')))
+      expect(skipped.map(({ path }) => path).toSorted()).toEqual([
+        'hosts',
+        'linked',
+        'settings.txt',
+      ])
+    },
+  )
 
   it('refuses a home folder or a whole disk', () => {
     expect(() => projectRoot(homedir())).toThrow(/not a project folder/u)
@@ -121,28 +129,28 @@ describe('what belongs to the project', () => {
 })
 
 describe('what changed', () => {
-  it('reads only files whose size or time changed, and never trusts a very recent time', () => {
+  it('reads only files whose size or time changed, and never trusts a very recent time', async () => {
     write('old.txt', 'one')
     write('new.txt', 'one')
     const past = new Date(Date.now() - 60_000)
     utimesSync(join(root, 'old.txt'), past, past)
-    const first = scanProject(root, new Map())
+    const first = await scanProject(root, new Map())
     expect(first.files.get('new.txt')?.modified).toBe(0)
-    const second = scanProject(root, first.files)
+    const second = await scanProject(root, first.files)
     expect(second.files.get('old.txt')).toBe(first.files.get('old.txt'))
     expect(second.files.get('new.txt')).not.toBe(first.files.get('new.txt'))
     expect(changesToSend(second, first.files)).toEqual({ write: [], remove: [] })
   })
 
-  it('names the version each write and removal replaces', () => {
+  it('names the version each write and removal replaces', async () => {
     write('a.txt', 'one')
     write('b.txt', 'one')
-    const { files } = scanProject(root, new Map())
+    const { files } = await scanProject(root, new Map())
     write('a.txt', 'two!')
     write('c.txt', 'new')
     rmSync(join(root, 'b.txt'))
     const one = hashOf(Buffer.from('one'))
-    const { write: writes, remove } = changesToSend(scanProject(root, files), files)
+    const { write: writes, remove } = changesToSend(await scanProject(root, files), files)
     expect(writes.map(({ path, base }) => [path, base])).toEqual([
       ['a.txt', one],
       ['c.txt', null],
@@ -150,13 +158,13 @@ describe('what changed', () => {
     expect(remove).toEqual([{ path: 'b.txt', base: one }])
   })
 
-  it.skipIf(windows)('notices a changed executable bit', () => {
+  it.skipIf(windows)('notices a changed executable bit', async () => {
     write('run.sh', 'x')
     const past = new Date(Date.now() - 60_000)
     utimesSync(join(root, 'run.sh'), past, past)
-    const { files } = scanProject(root, new Map())
+    const { files } = await scanProject(root, new Map())
     chmodSync(join(root, 'run.sh'), 0o755)
-    expect(changesToSend(scanProject(root, files), files).write).toMatchObject([
+    expect(changesToSend(await scanProject(root, files), files).write).toMatchObject([
       { path: 'run.sh', executable: true },
     ])
   })

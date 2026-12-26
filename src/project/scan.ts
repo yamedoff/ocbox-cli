@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
-import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, type Stats } from 'node:fs'
+import { existsSync, lstatSync, readdirSync, realpathSync, type Stats } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join, parse, relative, resolve, sep } from 'node:path'
 import type { Hash } from '../targets/contract.js'
@@ -56,15 +57,22 @@ function refuseWide(folder: string): string {
 // biome-ignore lint/suspicious/noControlCharactersInRegex: a path with one is what this refuses.
 const UNSENDABLE = /[\\\u0000-\u001f\u007f]|\s$/u
 
+/** Files read side by side. Opening one is the slow part, above all on Windows. */
+const READ_TOGETHER = 64
+
 /**
  * Reads the project folder. A file whose size and time match what was last sent is taken as
  * unchanged without opening it, so an ordinary edit costs one read.
  */
-export function scanProject(root: string, sent: ReadonlyMap<string, SentFile>): Scan {
+export async function scanProject(
+  root: string,
+  sent: ReadonlyMap<string, SentFile>,
+): Promise<Scan> {
   const started = Date.now()
   const rules = new ProjectRules(root)
   const files = new Map<string, LocalFile>()
   const skipped: { path: string; reason: string }[] = []
+  const changed: { path: string; modified: number; executable: boolean | undefined }[] = []
 
   const file = (path: string, stats: Stats): void => {
     if (stats.size > MAX_FILE_BYTES) {
@@ -82,15 +90,23 @@ export function scanProject(root: string, sent: ReadonlyMap<string, SentFile>): 
       files.set(path, before)
       return
     }
-    const content = readFileSync(join(root, path))
-    files.set(path, {
+    changed.push({ path, modified: stats.mtimeMs, executable })
+  }
+  const read = async ({
+    path,
+    modified,
+    executable,
+  }: (typeof changed)[number]): Promise<[string, LocalFile]> => {
+    const content = await readFile(join(root, path))
+    const file = {
       hash: hashOf(content),
       executable: executable ?? (content[0] === 0x23 && content[1] === 0x21),
       size: content.length,
       // An edit right after this read can leave both size and time as they are.
-      modified: stats.mtimeMs < started - 2_000 ? stats.mtimeMs : 0,
+      modified: modified < started - 2_000 ? modified : 0,
       content,
-    })
+    }
+    return [path, file]
   }
 
   const folder = (prefix: string): void => {
@@ -113,6 +129,9 @@ export function scanProject(root: string, sent: ReadonlyMap<string, SentFile>): 
     }
   }
   folder('')
+  for (let at = 0; at < changed.length; at += READ_TOGETHER)
+    for (const [path, file] of await Promise.all(changed.slice(at, at + READ_TOGETHER).map(read)))
+      files.set(path, file)
   return { files, skipped }
 }
 

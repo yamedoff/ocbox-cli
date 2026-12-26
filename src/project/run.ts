@@ -34,7 +34,7 @@ export async function runOnMachine(options: RunOptions): Promise<RunResult> {
   const record = new SentFiles(options.state, root, machine.id)
   for (;;) {
     const first = record.files.size === 0
-    const scan = scanProject(root, record.files)
+    const scan = await scanProject(root, record.files)
     if (first) options.skipped?.(scan.skipped)
     const changes = changesToSend(scan, record.files, options.replace)
     const outcome = await machine.run({
