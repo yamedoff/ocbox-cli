@@ -96,8 +96,13 @@ export async function scanProject(
     path,
     modified,
     executable,
-  }: (typeof changed)[number]): Promise<[string, LocalFile]> => {
-    const content = await readFile(join(root, path))
+  }: (typeof changed)[number]): Promise<[string, LocalFile] | undefined> => {
+    const content = await readFile(join(root, path)).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error
+      return undefined
+    })
+    // Deleted since it was listed, as an editor's temporary files are.
+    if (content === undefined) return undefined
     const file = {
       hash: hashOf(content),
       executable: executable ?? (content[0] === 0x23 && content[1] === 0x21),
@@ -130,8 +135,8 @@ export async function scanProject(
   }
   folder('')
   for (let at = 0; at < changed.length; at += READ_TOGETHER)
-    for (const [path, file] of await Promise.all(changed.slice(at, at + READ_TOGETHER).map(read)))
-      files.set(path, file)
+    for (const found of await Promise.all(changed.slice(at, at + READ_TOGETHER).map(read)))
+      if (found !== undefined) files.set(...found)
   return { files, skipped }
 }
 

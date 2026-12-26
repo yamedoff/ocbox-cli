@@ -58,7 +58,11 @@ export function connectEarly(base: URL): void {
 /** Whether no connection came about at all, so that nothing of the request was sent. */
 export function neverConnected(error: unknown): boolean {
   const [first] = error instanceof AggregateError ? error.errors : [error]
-  return first instanceof Error && 'syscall' in first && first.syscall === 'connect'
+  return (
+    first instanceof Error &&
+    'syscall' in first &&
+    (first.syscall === 'connect' || first.syscall === 'getaddrinfo')
+  )
 }
 
 /** One request. A connection that never came about gets one more try, with time for a slow network. */
