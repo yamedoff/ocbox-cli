@@ -741,7 +741,7 @@ paths:
   /sessions/{sessionId}/executions:
     post:
       operationId: createExecution
-      description: "Accept a command and return its durable execution ID at acceptance. The default answer is the accepted execution with state pending; pass wait true to wait up to the server completion window for a short command to finish. Pending means launch is starting. Poll getExecution until running or terminal; replay with the same idempotency key returns the same execution without advancing launch. A stopped or paused box is started for the command when the credential may also call startSession (product:edit), with the same checks, and its running time is charged; without that permission the answer is 409 box_stopped. A box that was started but is not ready in time answers 503 activation_pending, and the same request with the same key runs the command once it is. A stop or destroy that arrives after the command wins. Command output is text and a final newline may be added."
+      description: "Accept a command and return its durable execution ID at acceptance. The default answer is the accepted execution with state pending; pass wait true to wait up to the server completion window for a short command to finish. Pending means launch is starting. Poll getExecution until running or terminal; replay with the same idempotency key returns the same execution without advancing launch. A stopped or paused box is started for the command when the credential may also call startSession (product:edit), with the same checks, and its running time is charged; without that permission the answer is 409 box_stopped. A box that was started but is not ready in time answers 503 activation_pending, and the same request with the same key runs the command once it is. A stop or destroy that arrives after the command wins. Command output is text and a final newline may be added. When the Accept header prefers text/event-stream over application/json the answer is the command's live output, as streamExecution describes it, and wait is not used; when both count the same, the answer is JSON. A command that cannot be watched live is answered with the ordinary JSON execution, so read the content type of the answer. When the connection breaks before the execution event arrived, send the same request with the same idempotency key again and it joins the command instead of starting another."
       tags:
         - Executions
       parameters:
@@ -755,7 +755,7 @@ paths:
               $ref: "#/components/schemas/CreateExecutionRequest"
       responses:
         "202":
-          $ref: "#/components/responses/Execution"
+          $ref: "#/components/responses/ExecutionOrStream"
         "401":
           $ref: "#/components/responses/Unauthenticated"
         "404":
@@ -808,6 +808,30 @@ paths:
           $ref: "#/components/responses/Unauthenticated"
         "404":
           $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+  /executions/{executionId}/stream:
+    get:
+      operationId: streamExecution
+      description: Watch a command's output while it is printed, as server-sent events. Without Last-Event-ID the output starts from its beginning. A stream ends with an end event or an interrupted event. When it closes without either, or interrupted says resumable true, call this again with the id of the last event that had one as Last-Event-ID, and the output goes on without a repeated or missing piece. One stream lasts at most an hour. Closing it leaves the command running. While the box is stopped the answer can be 503; ask again once it runs. A Last-Event-ID that is not a position in this output answers 422, or an interrupted event with reason position_invalid when that shows later. A browser EventSource connects again by itself after a stream ends, so close it when the end event arrives, or an interrupted event with resumable false. A command whose output is not available live answers 409 api_execution_stream_unavailable; read listExecutionEvents then.
+      tags:
+        - Executions
+      parameters:
+        - $ref: "#/components/parameters/ExecutionId"
+        - $ref: "#/components/parameters/LastEventId"
+      responses:
+        "200":
+          $ref: "#/components/responses/ExecutionStream"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
         "422":
           $ref: "#/components/responses/ValidationError"
         "429":
@@ -1969,6 +1993,14 @@ components:
         type: integer
         minimum: 1
         maximum: 1024
+    LastEventId:
+      name: Last-Event-ID
+      in: header
+      required: false
+      description: The id of the last event received from an earlier stream of the same command. It is opaque. The answer starts after it.
+      schema:
+        type: string
+        maxLength: 64
     IdempotencyKey:
       name: Idempotency-Key
       in: header
@@ -2254,6 +2286,21 @@ components:
         application/json:
           schema:
             $ref: "#/components/schemas/Execution"
+    ExecutionOrStream:
+      description: Durable execution resource, or its live output when the request accepts text/event-stream and the command can be watched. Pending includes accepted commands whose launch is starting; running includes cancellation awaiting confirmation.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Execution"
+        text/event-stream:
+          schema:
+            $ref: "#/components/schemas/ExecutionStreamEvent"
+    ExecutionStream:
+      description: Server-sent events. Each event names its type in its event field and carries one JSON object in its data field. Lines that start with a colon keep the connection open and carry nothing.
+      content:
+        text/event-stream:
+          schema:
+            $ref: "#/components/schemas/ExecutionStreamEvent"
     ExecutionEventPage:
       description: Opaque cursor page of execution events.
       content:
@@ -3938,6 +3985,84 @@ components:
         outputLimitBytes:
           type: integer
           minimum: 1
+    ExecutionStreamEvent:
+      description: The data of one event of a live output. The event field says which one it is.
+      oneOf:
+        - $ref: "#/components/schemas/ExecutionStreamExecution"
+        - $ref: "#/components/schemas/ExecutionStreamOutput"
+        - $ref: "#/components/schemas/ExecutionStreamGap"
+        - $ref: "#/components/schemas/ExecutionStreamEnd"
+        - $ref: "#/components/schemas/ExecutionStreamInterrupted"
+    ExecutionStreamExecution:
+      description: Event execution, always the first one. The command as it was accepted.
+      type: object
+      additionalProperties: false
+      required:
+        - execution
+      properties:
+        execution:
+          $ref: "#/components/schemas/Execution"
+        replayed:
+          description: Only when the idempotency key had already started this command.
+          type: boolean
+    ExecutionStreamOutput:
+      description: Event output. One piece of what the command printed, cut where it arrived and not at line ends. It carries text, or base64 when the piece is not whole UTF-8 text. Joining the bytes of a stream's pieces gives its exact output. The id of this event is the position after the piece.
+      type: object
+      additionalProperties: false
+      required:
+        - stream
+      properties:
+        stream:
+          type: string
+          enum:
+            - stdout
+            - stderr
+        text:
+          type: string
+        base64:
+          type: string
+    ExecutionStreamGap:
+      description: Event gap. The command printed faster than its output could be sent, and some of it was dropped at this place.
+      type: object
+      additionalProperties: false
+      required:
+        - message
+      properties:
+        message:
+          type: string
+    ExecutionStreamEnd:
+      description: Event end, the last one. The command has ended and execution is what getExecution answers. getExecutionResult has its result.
+      type: object
+      additionalProperties: false
+      required:
+        - execution
+      properties:
+        execution:
+          $ref: "#/components/schemas/Execution"
+    ExecutionStreamInterrupted:
+      description: Event interrupted, the last one. The stream ended but the command may not have. With resumable true, streamExecution goes on from the last id.
+      type: object
+      additionalProperties: false
+      required:
+        - reason
+        - resumable
+        - message
+      properties:
+        reason:
+          type: string
+          enum:
+            - time_limit
+            - box_stopped
+            - unavailable
+            - access_ended
+            - gone
+            - position_invalid
+            - not_started
+            - key_conflict
+        resumable:
+          type: boolean
+        message:
+          type: string
     ExecutionEvent:
       type: object
       additionalProperties: false
