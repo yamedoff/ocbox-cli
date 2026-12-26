@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { connectEarly, send } from './http.js'
+import { connectEarly, neverConnected, send } from './http.js'
 import { AccountError, accessToken, apiAddress, type Environment } from './sign-in.js'
 import { tooOld, USER_AGENT } from './version.js'
 
@@ -70,6 +70,11 @@ export class Api {
         ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
       })
       if (answer.status >= 200 && answer.status < 300)
+      }).catch((error: unknown) => {
+        if (!neverConnected(error)) throw error
+        throw new AccountError(
+          `Could not connect to ${this.host}. Check your network and try again.`,
+        )
         return (answer.text === '' ? undefined : JSON.parse(answer.text)) as Answer
       if (answer.status === 401 && refused === undefined) {
         refused = token

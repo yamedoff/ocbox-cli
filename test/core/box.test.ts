@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { Api } from '../../src/account/api.js'
 import { createBox, hoursLeft, restBox, startBox } from '../../src/account/boxes.js'
 import { signInWithBrowser, signOut } from '../../src/account/browser-sign-in.js'
+import { neverConnected } from '../../src/account/http.js'
 import {
   accessToken,
   apiAddress,
@@ -484,3 +485,23 @@ describe('the account', () => {
     )
   })
 })
+  it.each(['127.0.0.1', 'localhost'])('tries once more when %s did not connect', async (host) => {
+    const { port } = server.address() as AddressInfo
+    const api = new Api({ ...environment, OCBOX_API_URL: `http://${host}:${port}` })
+    answer = () => [200, { ok: true }]
+    await new Promise((resolve) => server.close(resolve))
+    await expect(api.call('GET', 'x')).rejects.toThrow(
+      `Could not connect to ${host}:${port}. Check your network and try again.`,
+    )
+    const late = setTimeout(() => server.listen(port, '127.0.0.1'), 100)
+    await expect(api.call('GET', 'x')).resolves.toEqual({ ok: true })
+    clearTimeout(late)
+    expect(calls).toHaveLength(1)
+  })
+
+  it('tells a connection that failed at every address from one that broke later', () => {
+    const failed = (syscall: string) => Object.assign(new Error('ETIMEDOUT'), { syscall })
+    expect(neverConnected(new AggregateError([failed('connect'), failed('connect')]))).toBe(true)
+    expect(neverConnected(failed('read'))).toBe(false)
+  })
+
