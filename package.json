@@ -1,6 +1,6 @@
 {
   "name": "opencloudbox",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Run your project on any machine: over SSH, in Docker, or on an OpenCloudBox box",
   "type": "module",
   "license": "MIT",
