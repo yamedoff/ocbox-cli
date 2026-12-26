@@ -105,3 +105,6 @@ export type OpenTarget = (address: string, context: OpenContext) => Promise<Mach
 export class TargetError extends Error {
   override readonly name = 'TargetError'
 }
+
+/** The changes were sent and no answer came: the machine has all of them or none. */
+export class UnclearError extends TargetError {}

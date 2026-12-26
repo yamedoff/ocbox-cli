@@ -9,12 +9,14 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { changesToSend } from '../../src/project/changes.js'
 import { isSecret } from '../../src/project/ignore.js'
+import { runOnMachine } from '../../src/project/run.js'
 import { hashOf, projectRoot, scanProject } from '../../src/project/scan.js'
 import { SentFiles } from '../../src/project/sent.js'
+import { type Machine, UnclearError } from '../../src/targets/contract.js'
 import { parseSshAddress } from '../../src/targets/ssh.js'
 import { readTar, writeTar } from '../../src/targets/tar.js'
 import { parseOptions } from '../../src/verbs/options.js'
@@ -168,6 +170,103 @@ describe('what changed', () => {
       { path: 'run.sh', executable: true },
     ])
   })
+})
+
+describe('after a push without an answer', () => {
+  let there: Map<string, string>
+  let answers: ('arrived' | 'lost' | 'ok')[]
+  let state: string
+  beforeEach(() => {
+    there = new Map()
+    answers = []
+    state = join(root, '..', `${basename(root)}-state`)
+  })
+  afterEach(() => rmSync(state, { recursive: true, force: true }))
+  const now = (path: string) => {
+    const text = there.get(path)
+    return text === undefined ? null : hashOf(Buffer.from(text))
+  }
+  const machine = {
+    id: 'box:1',
+    run: async ({ changes: { write: files, remove }, applied }) => {
+      const answer = answers.shift() ?? 'ok'
+      if (answer === 'lost') throw new UnclearError('no answer')
+      const paths = [
+        ...files.filter(({ path, base, hash }) => ![base, hash, 'any'].includes(now(path))),
+        ...remove.filter(({ path, base }) => there.has(path) && ![now(path), 'any'].includes(base)),
+      ].map(({ path }) => path)
+      if (paths.length > 0) return { kind: 'refused', paths }
+      for (const { path, content } of files) there.set(path, content.toString())
+      for (const { path } of remove) there.delete(path)
+      if (answer === 'arrived') throw new UnclearError('no answer')
+      applied()
+      return { kind: 'finished', exitCode: 0 }
+    },
+  } as Pick<Machine, 'id' | 'run'> as Machine
+  const go = () =>
+    runOnMachine({
+      root,
+      machine,
+      state,
+      command: 'x',
+      folder: '',
+      replace: false,
+      signal: new AbortController().signal,
+      stdout: () => {},
+      stderr: () => {},
+    })
+  const start = async () => {
+    for (const path of ['same', 'edited', 'deleted', 'later', 'back']) write(path, 'one')
+    await go()
+    for (const path of ['same', 'edited', 'later', 'back', 'new', 'dropped']) write(path, 'two')
+    rmSync(join(root, 'deleted'))
+  }
+
+  it.each([
+    [['arrived']],
+    [['lost']],
+    [['arrived', 'lost', 'lost']],
+    [['lost', 'arrived']],
+  ] as const)('finds out what the machine has: %j', async (faults) => {
+    await start()
+    answers = [...faults]
+    for (const fault of faults) {
+      if (answers[0] !== fault) continue
+      await expect(go()).rejects.toThrow('no answer')
+      write('edited', `after ${answers.length}`)
+    }
+    // Back as it was, gone again, and made anew.
+    write('back', 'one')
+    for (const path of ['later', 'dropped']) rmSync(join(root, path))
+    write('deleted', 'three')
+    answers = []
+    expect(await go()).toEqual({ kind: 'finished', exitCode: 0 })
+    const { files } = await scanProject(root, new Map())
+    expect([...there.keys()].toSorted()).toEqual([...files.keys()].toSorted())
+    for (const [path, { hash }] of files) expect(now(path), path).toBe(hash)
+    const saved = new SentFiles(state, root, 'box:1')
+    expect(saved.unclear).toEqual([])
+    expect([...saved.files.keys()].toSorted()).toEqual([...files.keys()].toSorted())
+  })
+
+  it.each(['arrived', 'lost'] as const)('names only a real edit there: %s', async (fault) => {
+    await start()
+    answers = [fault]
+    await expect(go()).rejects.toThrow('no answer')
+    there.set('edited', 'mine')
+    write('later', 'three')
+    write('edited', 'three')
+    expect(await go()).toEqual({ kind: 'refused', paths: ['edited'] })
+    expect(there.get('edited')).toBe('mine')
+  })
+})
+
+it('goes on when files are deleted while the project is read', async () => {
+  // More than are opened at once, so the last ones are gone before their turn.
+  for (let at = 0; at < 200; at += 1) write(`f${at}`)
+  const scan = scanProject(root, new Map())
+  for (let at = 0; at < 200; at += 1) rmSync(join(root, `f${at}`))
+  expect((await scan).files.size).toBeLessThan(200)
 })
 
 it('remembers what each machine got, and keeps two savers apart', () => {

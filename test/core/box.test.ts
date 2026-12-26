@@ -20,7 +20,7 @@ import {
 import { INSTALL_LINE, olderThan } from '../../src/account/version.js'
 import { hashOf } from '../../src/project/scan.js'
 import { openBox, sshConfig } from '../../src/targets/box.js'
-import type { Changes, RunOutcome } from '../../src/targets/contract.js'
+import { type Changes, type RunOutcome, UnclearError } from '../../src/targets/contract.js'
 
 interface Call {
   readonly line: string
@@ -169,6 +169,30 @@ describe('a hosted box', () => {
       }
     }
     const taken = (): Answer => [200, { version: 2, state: 'succeeded' }]
+
+    it('sends them again under the same key when no answer came', async () => {
+      let lost = 1
+      service(() => (lost-- > 0 ? [502, 'not the service'] : taken()))
+      const result = await run({ write: many })
+      expect(result).toMatchObject({ outcome: { kind: 'finished' }, applied: 1 })
+      expect(lines()).toEqual([PUSH, PUSH, RUN])
+      expect(calls[1]).toEqual(calls[0])
+    })
+
+    it('says so in plain words when no answer comes at all', async () => {
+      server.removeAllListeners('request')
+      let asked = 0
+      server.on('request', (request) => {
+        asked += 1
+        request.socket.destroy()
+      })
+      await expect(run({ write: many })).rejects.toThrow(
+        new UnclearError(
+          'The box did not confirm that it took the files, so the command did not run. Run it again: ocbox then finds out what arrived.',
+        ),
+      )
+      expect(asked).toBe(3)
+    })
 
     it('sends only what changed, then runs the command', async () => {
       service(taken)
@@ -638,6 +662,7 @@ describe('the account', () => {
   it('tells a connection that failed at every address from one that broke later', () => {
     const failed = (syscall: string) => Object.assign(new Error('ETIMEDOUT'), { syscall })
     expect(neverConnected(new AggregateError([failed('connect'), failed('connect')]))).toBe(true)
+    expect(neverConnected(failed('getaddrinfo'))).toBe(true)
     expect(neverConnected(failed('read'))).toBe(false)
   })
 

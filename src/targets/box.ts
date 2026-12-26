@@ -7,6 +7,7 @@ import { deflateSync } from 'node:zlib'
 import { Api, ApiError } from '../account/api.js'
 import { startBox, stopped } from '../account/boxes.js'
 import { closeConnections } from '../account/http.js'
+import { AccountError } from '../account/sign-in.js'
 import { shellQuote } from '../platform/shell-quote.js'
 import {
   type Changes,
@@ -19,6 +20,7 @@ import {
   type RunOutcome,
   type RunRequest,
   TargetError,
+  UnclearError,
 } from './contract.js'
 import { ShellMachine } from './shell-machine.js'
 
@@ -33,6 +35,10 @@ const MAX_CHANGES = 200
 const MAX_CHANGES_BYTES = 2 * 1024 * 1024
 /** This box takes changes over SSH only. */
 const NOT_OFFERED = 'api_source_changes_unavailable'
+/** A newer push reached the box first, so it cannot say what became of this one. */
+const OUTCOME_UNKNOWN = 'source_push_outcome_unknown'
+/** How often changes are sent before ocbox gives up on an answer. */
+const PUSH_ATTEMPTS = 3
 /** Not a request the service knows, as with an older one, or one it finds too large. */
 const NOT_TAKEN = [400, 404, 413, 422]
 
@@ -193,19 +199,34 @@ class Box implements Machine {
         },
       )
     signal.throwIfAborted()
-    try {
-      const { state, reason } = await this.#awake(push, signal)
-      if (state === 'succeeded') return 'applied'
-      throw new TargetError(
-        `The box did not take the files: ${(reason ?? state).replaceAll('_', ' ')}`,
-      )
-    } catch (error) {
-      if (!(error instanceof ApiError)) throw error
-      if (error.reason === 'box_edited' && error.paths.length > 0)
-        return { kind: 'refused', paths: error.paths }
-      if (error.reason === NOT_OFFERED || NOT_TAKEN.includes(error.status)) return 'elsewhere'
-      throw error
+    let unsure = false
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        const { state, reason } = await this.#awake(push, signal)
+        if (state === 'succeeded') return 'applied'
+        throw new TargetError(
+          `The box did not take the files: ${(reason ?? state).replaceAll('_', ' ')}`,
+        )
+      } catch (error) {
+        if (error instanceof TargetError) throw error
+        if (error instanceof ApiError && error.status < 500 && error.reason !== OUTCOME_UNKNOWN) {
+          if (error.reason === 'box_edited' && error.paths.length > 0)
+            return { kind: 'refused', paths: error.paths }
+          if (error.reason === NOT_OFFERED || NOT_TAKEN.includes(error.status)) return 'elsewhere'
+          if (!unsure) throw error
+        } else if (error instanceof AccountError && !(error instanceof ApiError) && !unsure) {
+          // Not signed in, or never connected: nothing was sent.
+          throw error
+        }
+        unsure = true
+        // The same key again gives the first answer, or does what the lost request did not.
+        if (attempt === PUSH_ATTEMPTS || signal.aborted) break
+        await sleep(500 * attempt)
+      }
     }
+    throw new UnclearError(
+      'The box did not confirm that it took the files, so the command did not run. Run it again: ocbox then finds out what arrived.',
+    )
   }
 
   read(
