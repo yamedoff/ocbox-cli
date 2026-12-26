@@ -1508,8 +1508,8 @@ paths:
       operationId: createBillingCheckout
       tags:
         - Billing
-      summary: Start a billing-provider checkout for credit or Starter and answer its URL.
-      description: Nothing is granted here. The billing provider's webhook grants credit and sets the plan once the provider reports the order paid. Refused with api_billing_exempt for an account that is never billed and api_billing_already_subscribed for Starter on an account that has it; a provider that cannot be reached answers 503 billing_provider_unavailable.
+      summary: Start a billing-provider checkout for credit or the plan and answer its URL.
+      description: Nothing is granted here. The billing provider's webhook grants credit and sets the plan once the provider reports the order paid. Refused with api_billing_exempt for an account that is never billed and api_billing_already_subscribed for the plan on an account that has it; a provider that cannot be reached answers 503 billing_provider_unavailable.
       x-idempotency: none
       requestBody:
         required: true
@@ -1539,7 +1539,7 @@ paths:
       operationId: createBillingPortal
       tags:
         - Billing
-      summary: Open the billing provider's customer portal for this account (invoices, Starter changes and cancellation).
+      summary: Open the billing provider's customer portal for this account (invoices, plan changes and cancellation).
       description: Refused with api_billing_no_customer until the account has paid the billing provider once.
       x-idempotency: none
       responses:
@@ -5459,12 +5459,14 @@ components:
         - creditMicroUsd
         - boxHoursUsed
         - boxHoursCap
+        - hoursLeft
+        - hoursUntil
         - maxActiveBoxes
         - month
       properties:
         plan:
           type: string
-          description: The plan id, such as beta-free, payg or starter.
+          description: The plan id, such as beta-free, payg or starter (the paid plan).
         billing:
           type: string
           enum:
@@ -5476,16 +5478,28 @@ components:
         creditMicroUsd:
           type: string
           pattern: ^-?[0-9]{1,30}$
-          description: Credit in millionths of a US dollar. May be negative, because boxes keep running when it reaches zero.
+          description: Bought credit in millionths of a US dollar, used once the plan's hours run out. May be negative, because boxes keep running for a moment at zero.
         boxHoursUsed:
           type: number
           minimum: 0
-          description: Box-hours this UTC month, to one decimal.
+          description: Hours used, to one decimal. For the paid plan, one hour is an hour of a 4 CPU 8 GB box; bigger boxes use hours faster and smaller ones slower. Otherwise, box time this UTC month.
         boxHoursCap:
           type:
             - number
             - "null"
-          description: The plan's box-hours a month; null when it has no cap.
+          description: The hours the plan gives; null when it has no such limit.
+        hoursLeft:
+          type:
+            - number
+            - "null"
+          minimum: 0
+          description: The hours still there to use, to one decimal; null when there is no such limit.
+        hoursUntil:
+          type:
+            - string
+            - "null"
+          format: date-time
+          description: When the hours start over; null when there is no such limit.
         maxActiveBoxes:
           type: integer
           minimum: 0

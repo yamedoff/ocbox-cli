@@ -4,6 +4,7 @@ import {
   type BoxSize,
   createBox,
   deleteBox,
+  hoursLeft,
   listBoxes,
   listSizes,
   restBox,
@@ -27,7 +28,7 @@ export const LS_HELP = `List your OpenCloudBox boxes
 
 Usage: ocbox ls
 
-The box this project uses is marked with a star.
+The box this project uses is marked with a star. The hours left on your plan follow the list.
 `
 
 export const STOP_HELP = `Stop an OpenCloudBox box: its files are kept, its programs end
@@ -105,7 +106,11 @@ export async function ls(args: readonly string[], signal: AbortSignal): Promise<
   parseOptions(args, {})
   const api = connect()
   try {
-    const boxes = await listBoxes(api, signal)
+    // The hours are a courtesy: the list never waits on them failing.
+    const [boxes, hours] = await Promise.all([
+      listBoxes(api, signal),
+      hoursLeft(api, signal).catch(() => undefined),
+    ])
     let current: string | undefined
     try {
       current = chosenMachine(currentProject().state)
@@ -124,6 +129,7 @@ export async function ls(args: readonly string[], signal: AbortSignal): Promise<
         ]),
       ),
     )
+    if (hours !== undefined) note(hours)
     return 0
   } finally {
     closeConnections()

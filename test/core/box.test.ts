@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { Api } from '../../src/account/api.js'
-import { createBox, restBox, startBox } from '../../src/account/boxes.js'
+import { createBox, hoursLeft, restBox, startBox } from '../../src/account/boxes.js'
 import { signInWithBrowser, signOut } from '../../src/account/browser-sign-in.js'
 import {
   accessToken,
@@ -257,6 +257,20 @@ describe('boxes', () => {
     await restBox(new Api(environment), 'ses_1', how)
     expect(calls[0]?.line).toBe(`POST /v1/sessions/ses_1/${how}`)
     expect(states).toEqual([])
+  })
+
+  it.each([
+    [
+      { hoursLeft: 180.5, hoursUntil: '2027-01-15T09:00:00.000Z' },
+      '180.5 hours left until 15 January',
+    ],
+    [{ hoursLeft: 1, hoursUntil: null }, '1 hour left'],
+    [{ hoursLeft: null, hoursUntil: null }, undefined],
+    [{}, undefined],
+  ])('tells the hours left on the plan: %o', async (billing, said) => {
+    answer = () => [200, billing]
+    expect(await hoursLeft(new Api(environment))).toBe(said)
+    expect(calls[0]?.line).toBe('GET /v1/billing')
   })
 
   it('says so when a pause did not work and the box runs on', async () => {
