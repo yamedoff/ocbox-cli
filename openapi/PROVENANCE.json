@@ -1,13 +1,13 @@
 {
   "artifact": "openapi.yaml",
   "source": "hosted-service",
-  "sourceCommit": "5de7c5b2571832a6038536821dce22cf9cff9dc5",
+  "sourceCommit": "5c3483002733374fe9ba916aa2d75483e77eec2f",
   "sourcePath": "openapi/public/openapi.yaml",
-  "sha256": "c48c3ec9da8c79704417dc6860a543b69f33d9fbe83bba0bdd4e238b4e8e0c06",
-  "bytes": 185486,
+  "sha256": "de4fd8a6fd14372e3c599857508a2f9287c53cc87ac95d0acbfdcb97db894731",
+  "bytes": 186116,
   "openapi": "3.1.0",
   "title": "OpenCloudBox hosted API",
   "version": "0.1.0",
   "consumedAs": "published-contract-artifact-only",
-  "note": "Public API description exported by the hosted product from its private contract (scripts/contract/export-public-contract.mjs). Vendored at product commit 5de7c5b2571832a6038536821dce22cf9cff9dc5, adding pause, the states pausing and paused, and a command that starts a stopped or paused box. Server-only operations and vendor/deployment names are removed by the exporter. The artifact is pinned by SHA-256 and byte length."
+  "note": "Public API description exported by the hosted product from its private contract (scripts/contract/export-public-contract.mjs). Vendored at product commit 5c3483002733374fe9ba916aa2d75483e77eec2f, adding the hours left on the account's plan. Server-only operations and vendor/deployment names are removed by the exporter. The artifact is pinned by SHA-256 and byte length."
 }
