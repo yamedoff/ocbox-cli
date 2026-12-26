@@ -40,6 +40,20 @@ export function listBoxes(api: Api, signal?: AbortSignal): Promise<BoxInfo[]> {
   return all(api, 'sessions', signal)
 }
 
+/** The hours left on the account's plan, in words, or nothing for an account that has no limit. */
+export async function hoursLeft(api: Api, signal?: AbortSignal): Promise<string | undefined> {
+  const { hoursLeft: left, hoursUntil: until } = await api.call<{
+    hoursLeft?: number | null
+    hoursUntil?: string | null
+  }>('GET', 'billing', { signal })
+  if (typeof left !== 'number') return undefined
+  const day =
+    typeof until === 'string'
+      ? ` until ${new Date(until).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', timeZone: 'UTC' })}`
+      : ''
+  return `${left} ${left === 1 ? 'hour' : 'hours'} left${day}`
+}
+
 export async function listSizes(api: Api, signal?: AbortSignal): Promise<readonly BoxSize[]> {
   const { data } = await api.call<{ data: readonly BoxSize[] }>('GET', 'sizes', { signal })
   return data
