@@ -981,7 +981,7 @@ paths:
     post:
       operationId: pushSourceFiles
       summary: Push a small source tree in one call
-      description: "Requires a ses_ session. The files are the whole project tree; send every project file each time. Files an earlier push wrote that the request leaves out are removed from the box, while files created in the box by commands are kept. A tree that carries a .gitignore follows it with git's rules (root and nested files, negation, directory rules) and the built-in ignore list does not apply at all, so .env files and keys the .gitignore does not name ARE uploaded. A tree with none skips what the CLI's built-in ignore list covers (.git, dependency/build/cache directories, .env*, key material and credential stores), except .env.example, .env.sample and .env.template, which are sent. Skipped paths are counted in the OCB-Ignored-Paths response header, never as a body field; a browser reads that header because the API lists it in access-control-expose-headers. force: true sends everything except .git, .env files and keys included. The server builds the canonical CAS v2 manifest and pages, stores the blobs itself, applies the tree and returns the apply state. At most 200 files and 2 MiB decoded in total; use planSourceCas/applySourceCas for larger trees. Retry the identical request key and body after response loss."
+      description: "Requires a ses_ session. The files are the whole project tree; send every project file each time. Files an earlier push wrote that the request leaves out are removed from the box, while files created in the box by commands are kept. A push that would replace or remove a file the box changed or made is refused with SYNC_CONFLICT (box_edited, with the paths) and applies nothing. A tree that carries a .gitignore follows it with git's rules (root and nested files, negation, directory rules) and the built-in ignore list does not apply at all, so .env files and keys the .gitignore does not name ARE uploaded. A tree with none skips what the CLI's built-in ignore list covers (.git, dependency/build/cache directories, .env*, key material and credential stores), except .env.example, .env.sample and .env.template, which are sent. Skipped paths are counted in the OCB-Ignored-Paths response header, never as a body field; a browser reads that header because the API lists it in access-control-expose-headers. force: true sends everything except .git, .env files and keys included. The server builds the canonical CAS v2 manifest and pages, stores the blobs itself, applies the tree and returns the apply state. At most 200 files and 2 MiB decoded in total; use planSourceCas/applySourceCas for larger trees. Retry the identical request key and body after response loss."
       tags:
         - Source
       parameters:
@@ -1425,6 +1425,7 @@ paths:
       tags:
         - Secrets
       summary: Revoke a workload secret at the provider. Failed provider deletion stays delete_pending until reconciliation verifies removal.
+      description: "Deletes a workload secret: a successful answer means its value is cut off, and running boxes stop sending it within about 30 seconds; if a box still holds the secret, the answer reads `delete_pending` and the removal finishes by itself."
       parameters:
         - $ref: "#/components/parameters/SecretReferenceId"
         - $ref: "#/components/parameters/IdempotencyKey"
@@ -3553,6 +3554,7 @@ components:
             - delete_pending
             - deleted
             - failed
+          description: "`delete_pending` means the secret is being removed and the removal finishes by itself, but seeing it in a list or a read does not prove that the value is cut off: only a successful delete answer does."
         version:
           type: integer
           minimum: 1
