@@ -149,6 +149,149 @@ describe('a hosted box', () => {
     expect(result).toMatchObject({ outcome: { kind: 'refused', paths: ['a.txt'] }, applied: 0 })
   })
 
+  describe('with more changes than fit beside a command', () => {
+    const many = Array.from({ length: 60 }, (_, at) =>
+      file(`f${at}.txt`, at === 0 ? null : 'b'.repeat(64)),
+    )
+    const PUSH = 'POST /v1/sessions/ses_1/source/files'
+    const RUN = 'POST /v1/sessions/ses_1/executions'
+    const SSH = 'POST /v1/sessions/ses_1/ssh-access'
+    const lines = () => calls.map(({ line }) => line)
+    const refuse = (status: number, reasonCode: string, more: object = {}): Answer => [
+      status,
+      { error: { code: 'X', reasonCode, message: 'no', ...more } },
+    ]
+    const service = (push: () => Answer) => {
+      answer = ({ line }) => {
+        if (line === PUSH) return push()
+        // No box answers SSH here; that it was asked for is what a test looks at.
+        return line === SSH ? refuse(500, 'no_ssh') : ended(0, 'ran')
+      }
+    }
+    const taken = (): Answer => [200, { version: 2, state: 'succeeded' }]
+
+    it('sends only what changed, then runs the command', async () => {
+      service(taken)
+      const gone = 'c'.repeat(64)
+      const result = await run({
+        write: many,
+        remove: [
+          { path: 'old.txt', base: gone },
+          { path: 'any.txt', base: 'any' },
+        ],
+      })
+      expect(result).toMatchObject({
+        outcome: { kind: 'finished', exitCode: 0 },
+        out: 'ran',
+        applied: 1,
+      })
+      expect(lines()).toEqual([PUSH, RUN])
+      const [push, start] = calls
+      expect(push?.body['files']).toHaveLength(60)
+      expect((push?.body['files'] as unknown[] | undefined)?.slice(0, 2)).toEqual([
+        {
+          path: 'f0.txt',
+          content: Buffer.from('f0.txt').toString('base64'),
+          mode: 420,
+          base: null,
+        },
+        {
+          path: 'f1.txt',
+          content: Buffer.from('f1.txt').toString('base64'),
+          mode: 420,
+          base: 'b'.repeat(64),
+        },
+      ])
+      expect(push?.body['remove']).toEqual([{ path: 'old.txt', base: gone }, { path: 'any.txt' }])
+      expect(start?.body).toEqual({ command: 'npm test', wait: true })
+      expect(start?.key).not.toBe(push?.key)
+    })
+
+    it('sends a removal this way too, and an executable file with its mode', async () => {
+      service(taken)
+      await run({ write: [file('b.sh', 'any')], remove: [{ path: 'a', base: 'c'.repeat(64) }] })
+      expect(lines()).toEqual([PUSH, RUN])
+      expect(calls[0]?.body['files']).toEqual([
+        { path: 'b.sh', content: Buffer.from('b.sh').toString('base64'), mode: 493 },
+      ])
+    })
+
+    it('names the files that also changed in the box, and runs nothing', async () => {
+      service(() => refuse(409, 'box_edited', { conflictPaths: ['f1.txt', 'f2.txt'] }))
+      expect(await run({ write: many })).toMatchObject({
+        outcome: { kind: 'refused', paths: ['f1.txt', 'f2.txt'] },
+        applied: 0,
+      })
+      expect(lines()).toEqual([PUSH])
+    })
+
+    it('uses SSH when the box does not take changes, or the service does not know them', async () => {
+      for (const said of [
+        refuse(409, 'api_source_changes_unavailable'),
+        refuse(422, 'api_request_field_invalid'),
+        refuse(400, 'api_request_invalid'),
+        refuse(422, 'api_source_files_invalid'),
+        [413, 'too large'] as const,
+      ]) {
+        calls = []
+        service(() => said)
+        await expect(run({ write: many })).rejects.toThrow()
+        // Between the two it asks whether this version is still supported.
+        expect(lines().filter((line) => line !== 'GET /v1/meta')).toEqual([PUSH, SSH])
+      }
+    })
+
+    it('uses SSH at once for what is too large for a request', async () => {
+      service(taken)
+      const large = { ...file('large', null), content: Buffer.alloc(2 * 1024 * 1024 + 1) }
+      const lots = Array.from({ length: 201 }, (_, at) => file(`f${at}`, null))
+      for (const write of [[large], lots]) {
+        calls = []
+        await expect(run({ write })).rejects.toThrow()
+        expect(lines()).toEqual([SSH])
+      }
+    })
+
+    it('repeats a push that had no clear answer under the same key', async () => {
+      let asked = 0
+      service(() => (++asked === 1 ? refuse(503, 'provider_timeout') : taken()))
+      expect(await run({ write: many })).toMatchObject({ applied: 1, out: 'ran' })
+      expect(lines()).toEqual([PUSH, PUSH, RUN])
+      expect(calls[1]?.key).toBe(calls[0]?.key)
+    })
+
+    it('says that the box could not take the files', async () => {
+      service(() => [200, { version: 2, state: 'failed', reason: 'disk_full' }])
+      await expect(run({ write: many })).rejects.toThrow('did not take the files: disk full')
+      expect(lines()).toEqual([PUSH])
+    })
+
+    it('remembers what arrived when the caller stops meanwhile, and runs nothing', async () => {
+      const stop = new AbortController()
+      service(() => {
+        stop.abort()
+        return taken()
+      })
+      const box = await openBox('ses_1', { root: '/project', environment })
+      let applied = 0
+      const ran = box.run({
+        changes: { write: many, remove: [] },
+        command: 'npm test',
+        folder: '',
+        known: true,
+        signal: stop.signal,
+        applied: () => {
+          applied += 1
+        },
+        stdout: () => {},
+        stderr: () => {},
+      })
+      await expect(ran).rejects.toThrow()
+      expect(applied).toBe(1)
+      expect(lines()).toEqual([PUSH])
+    })
+  })
+
   it('starts a stopped box and runs then', async () => {
     let running = false
     answer = ({ line }) => {
@@ -478,13 +621,6 @@ describe('the account', () => {
     })
   })
 
-  it('sends a token only over https', () => {
-    expect(() => apiAddress({ OCBOX_API_URL: 'http://example.com' })).toThrow('https')
-    expect(apiAddress({ OCBOX_API_URL: 'https://example.com/sub/v1/' }).href).toBe(
-      'https://example.com/sub/v1/',
-    )
-  })
-})
   it.each(['127.0.0.1', 'localhost'])('tries once more when %s did not connect', async (host) => {
     const { port } = server.address() as AddressInfo
     const api = new Api({ ...environment, OCBOX_API_URL: `http://${host}:${port}` })
@@ -505,3 +641,10 @@ describe('the account', () => {
     expect(neverConnected(failed('read'))).toBe(false)
   })
 
+  it('sends a token only over https', () => {
+    expect(() => apiAddress({ OCBOX_API_URL: 'http://example.com' })).toThrow('https')
+    expect(apiAddress({ OCBOX_API_URL: 'https://example.com/sub/v1/' }).href).toBe(
+      'https://example.com/sub/v1/',
+    )
+  })
+})

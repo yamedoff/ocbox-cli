@@ -9,6 +9,7 @@ import { startBox, stopped } from '../account/boxes.js'
 import { closeConnections } from '../account/http.js'
 import { shellQuote } from '../platform/shell-quote.js'
 import {
+  type Changes,
   type ConnectOptions,
   type FileWrite,
   type Machine,
@@ -27,6 +28,13 @@ const MAX_FILES = 50
 const MAX_PACKED = 40 * 1024
 const MAX_PACKED_AND_COMMAND = 48 * 1024
 const MAX_COMMAND = 8192
+/** The service's own limits for changes sent before the command. */
+const MAX_CHANGES = 200
+const MAX_CHANGES_BYTES = 2 * 1024 * 1024
+/** This box takes changes over SSH only. */
+const NOT_OFFERED = 'api_source_changes_unavailable'
+/** Not a request the service knows, as with an older one, or one it finds too large. */
+const NOT_TAKEN = [400, 404, 413, 422]
 
 const REFUSED = 'ocb: the command did not run: '
 const REFUSED_EXIT = 97
@@ -66,15 +74,17 @@ interface SshAccess {
   readonly token: string
 }
 
-function sendable(files: readonly FileWrite[]): readonly object[] {
+function sendable(files: readonly FileWrite[]) {
   return files.map(({ path, content, executable, base }) => ({
     path,
     content: content.toString('base64'),
-    encoding: 'base64',
     mode: executable ? 0o755 : 0o644,
     ...(base === 'any' ? {} : { base }),
   }))
 }
+/** The same for files that go with a command, which may also be text there. */
+const withCommand = (files: readonly FileWrite[]) =>
+  sendable(files).map((file) => ({ ...file, encoding: 'base64' }))
 
 /** Whether the files and the command fit in one web request. */
 function fitsOneRequest({ changes }: RunRequest, command: string): boolean {
@@ -85,11 +95,21 @@ function fitsOneRequest({ changes }: RunRequest, command: string): boolean {
   if (size > MAX_COMMAND) return false
   if (write.length === 0) return true
   if (write.reduce((sum, { content }) => sum + content.length, 0) > 1024 * 1024) return false
-  const packed = Math.ceil(deflateSync(JSON.stringify(sendable(write))).length / 3) * 4
+  const packed = Math.ceil(deflateSync(JSON.stringify(withCommand(write))).length / 3) * 4
   return packed <= MAX_PACKED && packed + size <= MAX_PACKED_AND_COMMAND
 }
 
-/** An OpenCloudBox box. Small edits go with the command in one request; the rest over SSH. */
+/** Whether the service takes these changes in one request of their own, before the command. */
+function fitsOnePush({ write, remove }: Changes): boolean {
+  const count = write.length + remove.length
+  const size = write.reduce((sum, { content }) => sum + content.length, 0)
+  return count > 0 && count <= MAX_CHANGES && size <= MAX_CHANGES_BYTES
+}
+
+/**
+ * An OpenCloudBox box. Small edits go with the command in one request, larger ones in a request
+ * before it, and the rest over SSH.
+ */
 class Box implements Machine {
   readonly id: string
   readonly #box: string
@@ -109,8 +129,17 @@ class Box implements Machine {
       request.folder === ''
         ? request.command
         : `cd ${shellQuote(request.folder)} || exit\n${request.command}`
-    if (!fitsOneRequest(request, command))
-      return this.#overSsh((machine) => machine.run(request), request.signal)
+    if (!fitsOneRequest(request, command)) {
+      const sent =
+        Buffer.byteLength(command) > MAX_COMMAND ? 'elsewhere' : await this.#push(request)
+      if (sent === 'elsewhere')
+        return this.#overSsh((machine) => machine.run(request), request.signal)
+      if (sent !== 'applied') return sent
+      request.applied()
+      request.signal.throwIfAborted()
+      // What was sent is remembered now, so the rest is a run without changes.
+      return this.run({ ...request, changes: { write: [], remove: [] }, applied: () => {} })
+    }
 
     const { write } = request.changes
     const key = randomUUID()
@@ -119,7 +148,7 @@ class Box implements Machine {
         body: {
           command,
           ...(wait ? { wait } : {}),
-          ...(write.length === 0 ? {} : { files: sendable(write) }),
+          ...(write.length === 0 ? {} : { files: withCommand(write) }),
         },
         key,
         signal,
@@ -137,6 +166,46 @@ class Box implements Machine {
     }
     if (execution.result === undefined) return this.#follow(execution.id, request)
     return this.#finish(execution.result, request, false)
+  }
+
+  /**
+   * Sends the changes alone. The box takes all of them or none. `elsewhere`: it took none and SSH
+   * has to do it, because they are too large, or the box or the service does not offer this.
+   */
+  async #push({ changes, signal }: RunRequest): Promise<RunOutcome | 'applied' | 'elsewhere'> {
+    if (!fitsOnePush(changes)) return 'elsewhere'
+    const key = randomUUID()
+    const push = () =>
+      // Not stopped halfway: whether the files arrived must be known, or the next run would take
+      // them for files that somebody changed in the box.
+      this.#api.call<{ readonly state: string; readonly reason?: string }>(
+        'POST',
+        `sessions/${this.#box}/source/files`,
+        {
+          body: {
+            files: sendable(changes.write),
+            remove: changes.remove.map(({ path, base }) => ({
+              path,
+              ...(base === 'any' ? {} : { base }),
+            })),
+          },
+          key,
+        },
+      )
+    signal.throwIfAborted()
+    try {
+      const { state, reason } = await this.#awake(push, signal)
+      if (state === 'succeeded') return 'applied'
+      throw new TargetError(
+        `The box did not take the files: ${(reason ?? state).replaceAll('_', ' ')}`,
+      )
+    } catch (error) {
+      if (!(error instanceof ApiError)) throw error
+      if (error.reason === 'box_edited' && error.paths.length > 0)
+        return { kind: 'refused', paths: error.paths }
+      if (error.reason === NOT_OFFERED || NOT_TAKEN.includes(error.status)) return 'elsewhere'
+      throw error
+    }
   }
 
   read(
