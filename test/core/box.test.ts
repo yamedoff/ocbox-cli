@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { createServer, type Server } from 'node:http'
+import { createServer, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -25,9 +25,15 @@ interface Call {
   readonly line: string
   readonly token: string
   readonly key: string | undefined
+  readonly accept: string | undefined
+  /** The position a live answer goes on from. */
+  readonly after: string | undefined
   readonly body: Record<string, unknown>
 }
-type Answer = readonly [status: number, body: unknown] | 'silence'
+type Answer =
+  | readonly [status: number, body: unknown]
+  | 'silence'
+  | ((live: ServerResponse) => void)
 
 let server: Server
 let calls: Call[]
@@ -49,11 +55,18 @@ beforeEach(async () => {
         line: `${request.method} ${request.url}`,
         token: request.headers.authorization ?? '',
         key: request.headers['idempotency-key'] as string | undefined,
+        accept: request.headers.accept,
+        after: request.headers['last-event-id'] as string | undefined,
         body: form ? Object.fromEntries(new URLSearchParams(text)) : JSON.parse(text || '{}'),
       }
       calls.push(call)
       const said = answer(call)
       if (said === 'silence') return
+      if (typeof said === 'function') {
+        response.writeHead(202, { 'content-type': 'text/event-stream; charset=utf-8' })
+        said(response)
+        return
+      }
       response.writeHead(said[0], { 'content-type': 'application/json', 'retry-after': '0' })
       response.end(JSON.stringify(said[1]))
     })
@@ -81,7 +94,7 @@ const ended = (exitCode: number, stdout: string, stderr = ''): Answer => [
 
 async function run(
   changes: Partial<Changes> = {},
-  options: { folder?: string; signal?: AbortSignal; onOutput?: () => void } = {},
+  options: { folder?: string; signal?: AbortSignal; onOutput?: (out: string) => void } = {},
 ): Promise<{ outcome: RunOutcome; out: string; err: string; applied: number }> {
   const box = await openBox('ses_1', { root: '/project', environment })
   const seen = { out: '', err: '', applied: 0 }
@@ -96,7 +109,7 @@ async function run(
     },
     stdout: (chunk) => {
       seen.out += Buffer.from(chunk)
-      options.onOutput?.()
+      options.onOutput?.(seen.out)
     },
     stderr: (chunk) => {
       seen.err += Buffer.from(chunk)
@@ -219,6 +232,226 @@ describe('a hosted box', () => {
       'POST /v1/executions/exe_1/cancel',
     ])
     expect(calls[1]?.key).toBe(calls[0]?.key)
+  })
+
+  describe('with live output', () => {
+    const event = (name: string, data: unknown, position?: string): string =>
+      `${position === undefined ? '' : `id: ${position}\n`}event: ${name}\ndata: ${JSON.stringify(data)}\n\n`
+    const begun = event('execution', { execution: { id: 'exe_1', state: 'running' } })
+    const out = (text: string, position: string, stream = 'stdout'): string =>
+      event('output', { stream, text }, position)
+    const end = (over: object = {}): string =>
+      event('end', {
+        execution: { id: 'exe_1', state: 'completed', exitCode: 0, failureKind: null, ...over },
+      })
+    const interrupted = (reason: string, resumable: boolean): string =>
+      event('interrupted', { reason, resumable, message: `Because of ${reason}.` })
+    const START = 'POST /v1/sessions/ses_1/executions'
+    const WATCH = 'GET /v1/executions/exe_1/stream'
+
+    it('shows each piece as it is printed, to the byte', async () => {
+      let live: ServerResponse | undefined
+      answer = () => (response) => {
+        live = response
+        response.write(`:\n\n${begun}${out('one\n', '1.1')}`)
+      }
+      const result = await run(
+        {},
+        {
+          onOutput: (seen) => {
+            // The command prints more only once the first piece was shown.
+            if (seen !== 'one\n') return
+            const rest = Buffer.from(
+              `:\n\n${event('output', { stream: 'stdout', base64: '/wBB' }, '1.2')}${out('é', '1.3', 'stderr')}${end({ state: 'failed', exitCode: 3, failureKind: 'command' })}`,
+            )
+            // Cut anywhere, also inside a character.
+            for (const byte of rest) live?.write(Buffer.of(byte))
+          },
+        },
+      )
+      expect(result).toMatchObject({
+        outcome: { kind: 'finished', exitCode: 3 },
+        err: 'é',
+        applied: 1,
+      })
+      expect(result.out).toBe(`one\n${Buffer.from('/wBB', 'base64')}`)
+      expect(calls).toHaveLength(1)
+      expect(calls[0]).toMatchObject({ line: START, body: { wait: true } })
+      expect(calls[0]?.accept).toMatch(/^text\/event-stream,/u)
+    })
+
+    it('goes on after a broken connection without a gap or a repeat', async () => {
+      const live = [
+        (response: ServerResponse) =>
+          void response.write(begun + out('one\n', '1.1') + out('two\n', '1.2'), () =>
+            response.destroy(),
+          ),
+        // Closed in order, but with no word about the end.
+        (response: ServerResponse) => void response.end(begun),
+        (response: ServerResponse) =>
+          void response.end(begun + out('three\n', '1.3') + interrupted('time_limit', true)),
+        (response: ServerResponse) => void response.end(begun + out('four\n', '1.4') + end()),
+      ]
+      answer = () => live.shift() ?? 'silence'
+      expect(await run()).toEqual({
+        outcome: { kind: 'finished', exitCode: 0 },
+        out: 'one\ntwo\nthree\nfour\n',
+        err: '',
+        applied: 1,
+      })
+      expect(calls.map(({ line, after }) => [line, after])).toEqual([
+        [START, undefined],
+        [WATCH, '1.2'],
+        [WATCH, '1.2'],
+        [WATCH, '1.3'],
+      ])
+    })
+
+    it.each(['before', 'after'])(
+      'sends the start again with its key when the connection broke %s the answer began',
+      async (when) => {
+        answer = () => (response) => {
+          if (calls.length > 1) response.end(begun + out('a', '1.1') + end())
+          else if (when === 'before') response.destroy()
+          else response.write(':\n\n', () => response.destroy())
+        }
+        expect(await run({ write: [file('a.txt', null)] })).toMatchObject({ out: 'a', applied: 1 })
+        expect(calls.map(({ line }) => line)).toEqual([START, START])
+        expect(calls[1]?.key).toBe(calls[0]?.key)
+        expect(calls[1]?.body).toEqual(calls[0]?.body)
+      },
+    )
+
+    it('notices a connection that went silent', async () => {
+      answer = () => (response) => void response.write(begun)
+      const watched = await new Api(environment).live('GET', 'x', { timeoutMs: 100 })
+      const names: string[] = []
+      if ('events' in watched) for await (const said of watched.events) names.push(said.event)
+      expect(names).toEqual(['execution'])
+    })
+
+    it('names the files that also changed in the box, and shows other words at once', async () => {
+      const refused = 'ocb: the command did not run: box_edited: ["a.txt"]\n'
+      const said = (text: string, exitCode: number) => () => (response: ServerResponse) => {
+        const pieces = [text.slice(0, 7), text.slice(7, 40), text.slice(40)]
+        const words = pieces.map((piece, at) => out(piece, `1.${at + 1}`, 'stderr'))
+        response.end(begun + words.join('') + end({ state: 'failed', exitCode }))
+      }
+      answer = said(refused, 97)
+      const changes = { write: [file('a.txt', null)] }
+      expect(await run(changes)).toEqual({
+        outcome: { kind: 'refused', paths: ['a.txt'] },
+        out: '',
+        err: '',
+        applied: 0,
+      })
+      const own = 'ocb: the command did not exist, says somebody else\n'
+      answer = said(own, 97)
+      expect(await run(changes)).toEqual({
+        outcome: { kind: 'finished', exitCode: 97 },
+        out: '',
+        err: own,
+        applied: 1,
+      })
+    })
+
+    it.each([404, 409, 429])('asks again and again where watching answers %d', async (status) => {
+      // The first piece was shown live; the service then stops offering that.
+      answer = ({ line }) => {
+        if (line === START)
+          return (response) =>
+            void response.write(begun + out('one\ntw', '1.1'), () => response.destroy())
+        if (line === WATCH) return [status, { error: { code: 'X', message: 'no' } }]
+        if (line.endsWith('/result'))
+          return [200, { kind: 'command', exitCode: 4, stdout: '', stderr: '', truncated: false }]
+        const page = [
+          { sequence: 1, kind: 'started', message: '' },
+          { sequence: 2, kind: 'stdout', message: 'one\n' },
+          { sequence: 3, kind: 'stdout', message: 'two\n' },
+          { sequence: 4, kind: 'stderr', message: 'oh\n' },
+          { sequence: 5, kind: 'failed', message: '' },
+        ]
+        return [200, { data: page, nextCursor: null }]
+      }
+      expect(await run()).toEqual({
+        outcome: { kind: 'finished', exitCode: 4 },
+        out: 'one\ntwo\n',
+        err: 'oh\n',
+        applied: 1,
+      })
+    })
+
+    it('runs the command all the same when too many are watched', async () => {
+      answer = ({ accept }) =>
+        accept === 'application/json' ? ended(0, 'ran') : [429, { error: {} }]
+      expect(await run()).toMatchObject({ out: 'ran', applied: 1 })
+      expect(calls).toHaveLength(2)
+      expect(calls[1]?.key).toBe(calls[0]?.key)
+    })
+
+    it('watches a command whose start takes long, and leaves no second answer open', async () => {
+      let closed = false
+      answer = ({ line, body }) => {
+        if (line === WATCH) return (response) => void response.end(begun + out('a', '1.1') + end())
+        if (body['wait'] !== true) return [202, { id: 'exe_1' }]
+        return (response) => {
+          response.on('close', () => {
+            closed = true
+          })
+        }
+      }
+      expect(await run()).toMatchObject({ out: 'a' })
+      expect(calls.map(({ line }) => line)).toEqual([START, START, WATCH])
+      await expect.poll(() => closed).toBe(true)
+    })
+
+    it.each([
+      ['box_stopped', true, 'The box stopped or was paused while the command ran.'],
+      ['gone', false, 'Because of gone.'],
+    ])('says why the output ended: %s', async (reason, resumable, message) => {
+      answer = ({ line }) =>
+        line === START
+          ? (response) => void response.end(begun + interrupted(reason, resumable))
+          : [503, { error: { code: 'X', message: 'not now' } }]
+      await expect(run()).rejects.toThrow(message)
+    })
+
+    it('says how a command ended that has no exit code of its own', async () => {
+      const result = { kind: 'infrastructure', error: { message: 'The box broke.' } }
+      answer = ({ line }) =>
+        line === START
+          ? (response) =>
+              void response.end(
+                begun + end({ state: 'failed', exitCode: null, failureKind: 'infrastructure' }),
+              )
+          : [200, result]
+      await expect(run()).rejects.toThrow('The box broke.')
+      answer = () => (response) =>
+        void response.end(begun + end({ state: 'cancelled', exitCode: 137 }))
+      await expect(run()).rejects.toThrow('The command was cancelled.')
+    })
+
+    it('says where output is missing', async () => {
+      answer = () => (response) =>
+        void response.end(
+          begun +
+            out('a', '1.1') +
+            event('gap', { message: 'x' }, '1.9') +
+            out('z', '1.10') +
+            end(),
+        )
+      const result = await run()
+      expect(result.out).toBe('az')
+      expect(result.err).toMatch(/^ocbox: .*missing here\n$/u)
+    })
+
+    it('stops the command in the box when the caller stops', async () => {
+      const stop = new AbortController()
+      answer = ({ line }) =>
+        line === START ? (response) => void response.write(begun + out('on', '1.1')) : [200, {}]
+      await expect(run({}, { signal: stop.signal, onOutput: () => stop.abort() })).rejects.toThrow()
+      expect(calls.map(({ line }) => line)).toEqual([START, 'POST /v1/executions/exe_1/cancel'])
+    })
   })
 
   it('keeps the SSH token out of the arguments and refuses one that could add settings', () => {

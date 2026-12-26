@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { connectEarly, send } from './http.js'
+import { connectEarly, type HttpResponse, send } from './http.js'
+import { type LiveEvent, readEvents } from './live.js'
 import { AccountError, accessToken, apiAddress, type Environment } from './sign-in.js'
 import { tooOld, USER_AGENT } from './version.js'
 
@@ -47,6 +48,31 @@ export class Api {
   }
 
   async call<Answer>(method: string, path: string, options: CallOptions = {}): Promise<Answer> {
+    const { text } = await this.#ask(method, path, options)
+    return (text === '' ? undefined : JSON.parse(text)) as Answer
+  }
+
+  /** The same call, answered by events while they happen when the service offers that for it. */
+  async live<Answer>(
+    method: string,
+    path: string,
+    options: CallOptions & { readonly after?: string | undefined } = {},
+  ): Promise<{ readonly events: AsyncGenerator<LiveEvent> } | { readonly answer: Answer }> {
+    const { text, body } = await this.#ask(method, path, options, {
+      accept: 'text/event-stream, application/json;q=0.5',
+      ...(options.after === undefined ? {} : { 'last-event-id': options.after }),
+    })
+    if (body !== undefined) return { events: readEvents(body) }
+    return { answer: (text === '' ? undefined : JSON.parse(text)) as Answer }
+  }
+
+  /** `live`: the headers that ask for events. */
+  async #ask(
+    method: string,
+    path: string,
+    options: CallOptions,
+    live?: Readonly<Record<string, string>>,
+  ): Promise<HttpResponse> {
     const { signal } = options
     const key = options.key ?? randomUUID()
     let refused: string | undefined
@@ -64,19 +90,22 @@ export class Api {
           'user-agent': USER_AGENT,
           ...(method === 'GET' ? {} : { 'idempotency-key': key }),
           ...(options.body === undefined ? {} : { 'content-type': 'application/json' }),
+          ...live,
         },
+        ...(live === undefined ? {} : { live: true }),
         ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
         signal,
         ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
       })
-      if (answer.status >= 200 && answer.status < 300)
-        return (answer.text === '' ? undefined : JSON.parse(answer.text)) as Answer
+      if (answer.status >= 200 && answer.status < 300) return answer
       if (answer.status === 401 && refused === undefined) {
         refused = token
         continue
       }
-      // Busy or starting up: every call here can be repeated safely.
-      if ((answer.status === 429 || answer.status === 503) && attempt < ATTEMPTS) {
+      // Busy or starting up: every call here can be repeated safely. Too many live answers are
+      // open for longer than this would wait, and the caller has another way.
+      const busy = answer.status === 503 || (answer.status === 429 && live === undefined)
+      if (busy && attempt < ATTEMPTS) {
         const wait = Math.min(answer.retryAfterSeconds ?? 0.25 * 2 ** attempt, 10)
         await sleep(wait * 1000, undefined, { signal })
         continue

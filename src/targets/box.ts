@@ -7,6 +7,8 @@ import { deflateSync } from 'node:zlib'
 import { Api, ApiError } from '../account/api.js'
 import { startBox, stopped } from '../account/boxes.js'
 import { closeConnections } from '../account/http.js'
+import type { EndedExecution, Interruption, LiveEvent } from '../account/live.js'
+import { AccountError } from '../account/sign-in.js'
 import { shellQuote } from '../platform/shell-quote.js'
 import {
   type ConnectOptions,
@@ -30,9 +32,17 @@ const MAX_COMMAND = 8192
 
 const REFUSED = 'ocb: the command did not run: '
 const REFUSED_EXIT = 97
-/** Most commands end sooner; after this the output is shown while the command runs. */
+/** An answer that takes longer is asked for once more, without waiting for the command. */
 const PATIENCE_MS = 2_000
 const POLL_MS = 400
+/** A live connection is opened again after a short pause, and for this long while that fails. */
+const RECONNECT_MS = 100
+const RECONNECT_MOST_MS = 3_000
+const LOST_MS = 60_000
+/** One that lasted this long was a good one. */
+const GOOD_MS = 5_000
+/** An older service, a box whose commands cannot be watched, or too many watched at once. */
+const UNWATCHED = [404, 409, 429]
 
 type Result =
   | {
@@ -49,6 +59,9 @@ interface Execution {
   readonly id: string
   readonly result?: Result
 }
+
+/** What a start answers: the command, shown live where the service can. */
+type Started = { readonly events: AsyncGenerator<LiveEvent> } | { readonly answer: Execution }
 
 interface EventPage {
   readonly data: readonly {
@@ -114,29 +127,53 @@ class Box implements Machine {
 
     const { write } = request.changes
     const key = randomUUID()
-    const start = (wait: boolean, signal?: AbortSignal): Promise<Execution> =>
-      this.#api.call('POST', `sessions/${this.#box}/executions`, {
-        body: {
-          command,
-          ...(wait ? { wait } : {}),
-          ...(write.length === 0 ? {} : { files: sendable(write) }),
-        },
+    const body = { command, ...(write.length === 0 ? {} : { files: sendable(write) }) }
+    // One key, so it is one command however often it is sent.
+    const plain = async (signal?: AbortSignal): Promise<Started> => ({
+      answer: await this.#api.call<Execution>('POST', `sessions/${this.#box}/executions`, {
+        body,
         key,
         signal,
-      })
-    let execution: Execution
+      }),
+    })
+    const start: Start = async (live, signal) => {
+      if (!live) return plain(signal)
+      const ask = (): Promise<Started> =>
+        this.#api.live<Execution>('POST', `sessions/${this.#box}/executions`, {
+          body: { ...body, wait: true },
+          key,
+          signal,
+        })
+      try {
+        return await ask()
+      } catch (error) {
+        if (signal?.aborted) throw error
+        if (error instanceof ApiError && error.status === 429) return plain(signal)
+        // Broken on the way: whether the command runs is known by asking for it again.
+        if (error instanceof Error && 'code' in error && error.code === 'ECONNRESET') return ask()
+        throw error
+      }
+    }
+    const output = new Output(request, write.length > 0)
+    let id: string | undefined
     try {
-      execution = await this.#awake(
-        () => sooner((wait) => start(wait, request.signal)),
-        request.signal,
-      )
+      const started = await this.#awake(() => sooner(start, request.signal), request.signal)
+      if ('answer' in started) {
+        id = started.answer.id
+        if (started.answer.result !== undefined)
+          return this.#finish(started.answer.result, output, false)
+      }
+      return await this.#watch(started, start, output, request.signal, (named) => {
+        id = named
+      })
     } catch (error) {
-      // Stopped before the answer came: the same key says which command to stop.
-      if (request.signal.aborted) await this.#cancel((await start(false)).id)
+      // Stopped by the caller, perhaps before any answer: the same key says which command to stop.
+      if (request.signal.aborted) {
+        const asked = id === undefined ? await start(false) : undefined
+        await this.#cancel(id ?? (asked as { answer: Execution }).answer.id)
+      }
       throw error
     }
-    if (execution.result === undefined) return this.#follow(execution.id, request)
-    return this.#finish(execution.result, request, false)
   }
 
   read(
@@ -155,50 +192,129 @@ class Box implements Machine {
     closeConnections()
   }
 
-  /** Shows a longer command's output while it runs. */
-  async #follow(execution: string, request: RunRequest): Promise<RunOutcome> {
-    const { signal } = request
-    let applied = false
+  /**
+   * Shows the output while the command runs, from the service's live answer. A connection that
+   * breaks goes on after the last piece that came. Where there is no live answer, it asks again
+   * and again instead.
+   */
+  async #watch(
+    started: Started,
+    start: Start,
+    output: Output,
+    signal: AbortSignal,
+    named: (id: string) => void,
+  ): Promise<RunOutcome> {
+    let id = 'answer' in started ? started.answer.id : undefined
+    let events = 'events' in started ? started.events : undefined
+    let position: string | undefined
+    let interruption: Interruption | undefined
+    let pause = RECONNECT_MS
+    let good = Date.now()
+    for (;;) {
+      signal.throwIfAborted()
+      if (events === undefined) {
+        try {
+          const again: Started =
+            id === undefined
+              ? await start(true, signal)
+              : await this.#api.live('GET', `executions/${id}/stream`, { signal, after: position })
+          if ('answer' in again) {
+            if (id !== undefined) return await this.#poll(id, output, signal)
+            id = again.answer.id
+            named(id)
+            if (again.answer.result !== undefined)
+              return this.#finish(again.answer.result, output, false)
+            continue
+          }
+          events = again.events
+        } catch (error) {
+          signal.throwIfAborted()
+          if (error instanceof ApiError && id !== undefined && UNWATCHED.includes(error.status))
+            return this.#poll(id, output, signal)
+          if (error instanceof ApiError && interruption) throw lost(interruption)
+          if (error instanceof AccountError || Date.now() - good > LOST_MS) throw error
+        }
+      }
+      const opened = Date.now()
+      interruption = undefined
+      for await (const said of events ?? []) {
+        if (said.event === 'execution') {
+          id = said.data.execution.id
+          named(id)
+        } else if (said.event === 'output') {
+          position = said.position ?? position
+          const { data } = said
+          output.add(
+            data.stream,
+            'text' in data ? Buffer.from(data.text) : Buffer.from(data.base64, 'base64'),
+          )
+          good = Date.now()
+          pause = RECONNECT_MS
+        } else if (said.event === 'gap') {
+          position = said.position ?? position
+          output.gap()
+        } else if (said.event === 'end') return this.#ended(said.data.execution, output, signal)
+        else if (said.event === 'interrupted') interruption = said.data
+      }
+      signal.throwIfAborted()
+      if (interruption?.resumable === false) throw lost(interruption)
+      if (events !== undefined && Date.now() - opened > GOOD_MS) {
+        good = Date.now()
+        pause = RECONNECT_MS
+      }
+      if (Date.now() - good > LOST_MS) throw lost(interruption)
+      events = undefined
+      await sleep(pause, undefined, { signal })
+      pause = Math.min(pause * 2, RECONNECT_MOST_MS)
+    }
+  }
+
+  async #ended(
+    { id, state, exitCode, failureKind }: EndedExecution,
+    output: Output,
+    signal: AbortSignal,
+  ): Promise<RunOutcome> {
+    if (state === 'cancelled') return this.#finish({ kind: 'cancelled' }, output, true)
+    if (exitCode !== null && failureKind !== 'infrastructure') return output.finish(exitCode)
+    // No exit code of its own: the result says why.
+    const result: Result = await this.#api.call('GET', `executions/${id}/result`, { signal })
+    return this.#finish(result, output, true)
+  }
+
+  /** Shows the output of a command that cannot be watched live, in the steps the service keeps. */
+  async #poll(execution: string, output: Output, signal: AbortSignal): Promise<RunOutcome> {
+    // What a live answer already showed is not shown again.
+    const shown = { ...output.received }
     let seen = -1
     let cursor: string | null = null
-    try {
-      for (;;) {
-        let ended = false
-        for (let more = true; more; ) {
-          const page: EventPage = await this.#api.call(
-            'GET',
-            `executions/${execution}/events?limit=100${cursor === null ? '' : `&cursor=${encodeURIComponent(cursor)}`}`,
-            { signal },
-          )
-          for (const { sequence, kind, message } of page.data) {
-            if (sequence <= seen) continue
-            seen = sequence
-            if (kind === 'stderr' && !applied && message.startsWith(REFUSED))
-              return refusal(message)
-            if (!applied && kind !== 'progress') {
-              applied = true
-              request.applied()
-            }
-            if (kind === 'stdout') request.stdout(Buffer.from(message))
-            else if (kind === 'stderr') request.stderr(Buffer.from(message))
-            else ended ||= ['completed', 'failed', 'cancelled'].includes(kind)
-          }
-          more = page.nextCursor !== null
-          cursor = page.nextCursor ?? cursor
+    for (;;) {
+      let ended = false
+      for (let more = true; more; ) {
+        const page: EventPage = await this.#api.call(
+          'GET',
+          `executions/${execution}/events?limit=100${cursor === null ? '' : `&cursor=${encodeURIComponent(cursor)}`}`,
+          { signal },
+        )
+        for (const { sequence, kind, message } of page.data) {
+          if (sequence <= seen) continue
+          seen = sequence
+          if (kind === 'stdout' || kind === 'stderr') {
+            const piece = Buffer.from(message)
+            const skip = Math.min(shown[kind], piece.length)
+            shown[kind] -= skip
+            output.add(kind, piece.subarray(skip))
+          } else ended ||= ['completed', 'failed', 'cancelled'].includes(kind)
         }
-        if (ended) break
-        // Asking for the command is also what moves its bookkeeping on.
-        await this.#api.call('GET', `executions/${execution}`, { signal })
-        await sleep(POLL_MS, undefined, { signal })
+        more = page.nextCursor !== null
+        cursor = page.nextCursor ?? cursor
       }
-      const result: Result = await this.#api.call('GET', `executions/${execution}/result`, {
-        signal,
-      })
-      return this.#finish(result, request, applied)
-    } catch (error) {
-      if (signal.aborted) await this.#cancel(execution)
-      throw error
+      if (ended) break
+      // Asking for the command is also what moves its bookkeeping on.
+      await this.#api.call('GET', `executions/${execution}`, { signal })
+      await sleep(POLL_MS, undefined, { signal })
     }
+    const result: Result = await this.#api.call('GET', `executions/${execution}/result`, { signal })
+    return this.#finish(result, output, true)
   }
 
   async #cancel(execution: string): Promise<void> {
@@ -211,19 +327,17 @@ class Box implements Machine {
   }
 
   /** `shown`: the output was already passed on while the command ran. */
-  #finish(result: Result, request: RunRequest, shown: boolean): RunOutcome {
+  #finish(result: Result, output: Output, shown: boolean): RunOutcome {
     if (result.kind === 'infrastructure') throw new TargetError(result.error.message)
     if (result.kind === 'cancelled') throw new TargetError('The command was cancelled.')
     if (!shown) {
-      if (result.exitCode === REFUSED_EXIT && result.stderr.startsWith(REFUSED))
-        return refusal(result.stderr)
-      request.applied()
-      if (result.stdout !== '') request.stdout(Buffer.from(result.stdout))
-      if (result.stderr !== '') request.stderr(Buffer.from(result.stderr))
+      output.add('stdout', Buffer.from(result.stdout))
+      output.add('stderr', Buffer.from(result.stderr))
     }
-    if (result.truncated)
-      request.stderr(Buffer.from('ocbox: the output was longer; only part of it was kept\n'))
-    return { kind: 'finished', exitCode: result.exitCode }
+    const outcome = output.finish(result.exitCode)
+    if (result.truncated && outcome.kind === 'finished')
+      output.note('the output was longer; only part of it was kept')
+    return outcome
   }
 
   /** A box stops by itself when it is not used; asking for it starts it again. */
@@ -260,6 +374,75 @@ class Box implements Machine {
   }
 }
 
+/**
+ * What a command printed, on its way to the caller. A box that refuses the files says so in place
+ * of the command's own words, so words that may still be a refusal wait until that is known.
+ */
+class Output {
+  /** Bytes that came, shown or not. */
+  readonly received = { stdout: 0, stderr: 0 }
+  readonly #request: RunRequest
+  #applied = false
+  #mayRefuse: boolean
+  #held = Buffer.alloc(0)
+
+  constructor(request: RunRequest, mayRefuse: boolean) {
+    this.#request = request
+    this.#mayRefuse = mayRefuse
+  }
+
+  add(stream: 'stdout' | 'stderr', piece: Buffer): void {
+    if (piece.length === 0) return
+    this.received[stream] += piece.length
+    if (stream === 'stderr' && this.#mayRefuse) {
+      this.#held = Buffer.concat([this.#held, piece])
+      const said = this.#held.toString()
+      if (said.startsWith(REFUSED) || REFUSED.startsWith(said)) return
+      this.#ran()
+      return
+    }
+    this.#ran()
+    this.#request[stream](piece)
+  }
+
+  gap(): void {
+    this.note('the command printed faster than it could be sent; some output is missing here')
+  }
+
+  note(text: string): void {
+    this.#request.stderr(Buffer.from(`ocbox: ${text}\n`))
+  }
+
+  finish(exitCode: number): RunOutcome {
+    if (exitCode === REFUSED_EXIT && this.#held.toString().startsWith(REFUSED))
+      return refusal(this.#held.toString())
+    this.#ran()
+    return { kind: 'finished', exitCode }
+  }
+
+  /** The files are in place and the command runs, so nothing has to wait any more. */
+  #ran(): void {
+    this.#mayRefuse = false
+    if (!this.#applied) {
+      this.#applied = true
+      this.#request.applied()
+    }
+    if (this.#held.length === 0) return
+    this.#request.stderr(this.#held)
+    this.#held = Buffer.alloc(0)
+  }
+}
+
+function lost(interruption: Interruption | undefined): TargetError {
+  if (interruption === undefined)
+    return new TargetError('The connection was lost. The command may still be running in the box.')
+  return new TargetError(
+    interruption.reason === 'box_stopped'
+      ? 'The box stopped or was paused while the command ran.'
+      : interruption.message,
+  )
+}
+
 /** The service reports a file it did not write, and the paths as JSON. */
 function refusal(message: string): RunOutcome {
   const [, reason = '', list = ''] =
@@ -275,12 +458,16 @@ function refusal(message: string): RunOutcome {
   return { kind: 'refused', paths }
 }
 
+type Start = (live: boolean, signal?: AbortSignal) => Promise<Started>
+
 /**
- * Starts the command and waits for its end; when that takes long, repeats the start without the
- * wait. Both carry one key, so it is one command, and whichever answers first is used.
+ * Starts the command, to be shown live or answered once it ended; when neither comes soon, repeats
+ * the start without waiting. Both carry one key, so it is one command, and whichever answers first
+ * is used.
  */
-async function sooner(start: (wait: boolean) => Promise<Execution>): Promise<Execution> {
-  const waiting = start(true)
+async function sooner(start: Start, signal: AbortSignal): Promise<Started> {
+  const other = new AbortController()
+  const waiting = start(true, AbortSignal.any([signal, other.signal]))
   const timer = new AbortController()
   try {
     const first = await Promise.race([
@@ -292,7 +479,10 @@ async function sooner(start: (wait: boolean) => Promise<Execution>): Promise<Exe
     timer.abort()
   }
   try {
-    return await Promise.any([waiting, start(false)])
+    const first = await Promise.any([waiting, start(false, signal)])
+    // A live answer that comes now would stay open with nobody to read it.
+    if ('answer' in first) other.abort()
+    return first
   } catch (error) {
     throw error instanceof AggregateError ? error.errors[0] : error
   }

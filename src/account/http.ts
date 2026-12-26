@@ -10,11 +10,15 @@ export interface HttpRequest {
   readonly signal?: AbortSignal | undefined
   /** How long the server may stay silent. */
   readonly timeoutMs?: number
+  /** Take an answer of events as it comes, and not once it is whole. */
+  readonly live?: boolean
 }
 
 export interface HttpResponse {
   readonly status: number
   readonly text: string
+  /** Set instead of the text for a live answer. */
+  readonly body?: AsyncIterable<Buffer>
   readonly retryAfterSeconds: number | undefined
 }
 
@@ -76,6 +80,14 @@ export function send(request: HttpRequest): Promise<HttpResponse> {
         ? https.request(url, { ...options, agent })
         : http.request(url, options)
     call.on('response', (response) => {
+      const events = response.headers['content-type']?.startsWith('text/event-stream')
+      if (request.live && events) {
+        // Whoever reads it sees a broken connection; one that breaks unread is nobody's failure.
+        response.on('error', () => {})
+        const status = response.statusCode ?? 0
+        resolve({ status, text: '', body: response, retryAfterSeconds: undefined })
+        return
+      }
       const chunks: Buffer[] = []
       response.on('data', (chunk: Buffer) => void chunks.push(chunk))
       response.on('error', reject)
