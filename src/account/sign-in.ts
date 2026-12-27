@@ -19,6 +19,9 @@ export class AccountError extends Error {
   override readonly name = 'AccountError'
 }
 
+/** The service could not be asked at all just now, so nothing was sent. Later it may work. */
+export class NotReached extends AccountError {}
+
 export interface SignIn {
   /** The tokens belong to this service and are never sent to another. */
   readonly api: string
@@ -88,6 +91,8 @@ export async function requestTokens(
     if (old !== undefined) throw new AccountError(old)
     return undefined
   }
+  if (answer.status >= 500 || answer.status === 429)
+    throw new NotReached(`Signing in failed: the service answered ${answer.status}.`)
   if (answer.status !== 200)
     throw new AccountError(`Signing in failed: the service answered ${answer.status}.`)
   const tokens = JSON.parse(answer.text) as {

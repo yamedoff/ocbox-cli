@@ -8,7 +8,7 @@ import { Api, ApiError } from '../account/api.js'
 import { startBox, stopped } from '../account/boxes.js'
 import { closeConnections } from '../account/http.js'
 import type { EndedExecution, Interruption, LiveEvent } from '../account/live.js'
-import { AccountError } from '../account/sign-in.js'
+import { AccountError, NotReached } from '../account/sign-in.js'
 import { shellQuote } from '../platform/shell-quote.js'
 import {
   type ConnectOptions,
@@ -38,7 +38,11 @@ const POLL_MS = 400
 /** A live connection is opened again after a short pause, and for this long while that fails. */
 const RECONNECT_MS = 100
 const RECONNECT_MOST_MS = 3_000
-const LOST_MS = 60_000
+export const PATIENCE = {
+  lostMs: 60_000,
+  /** The same before the command has a name: nothing can be shown yet. */
+  startMs: 10_000,
+}
 /** One that lasted this long was a good one. */
 const GOOD_MS = 5_000
 /** An older service, a box whose commands cannot be watched, or too many watched at once. */
@@ -128,6 +132,19 @@ class Box implements Machine {
     const { write } = request.changes
     const key = randomUUID()
     const body = { command, ...(write.length === 0 ? {} : { files: sendable(write) }) }
+    /** Whether the service may have the command, although it gave no answer about it. */
+    let sent = false
+    const asked = async (ask: () => Promise<Started>, signal?: AbortSignal): Promise<Started> => {
+      try {
+        return await ask()
+      } catch (error) {
+        if (signal?.aborted || refused(error)) throw error
+        const busy = error instanceof ApiError && [429, 503].includes(error.status)
+        if (!sent && (busy || neverSent(error))) throw error
+        sent = true
+        throw new Unanswered(this.#lost().message)
+      }
+    }
     // One key, so it is one command however often it is sent.
     const plain = async (signal?: AbortSignal): Promise<Started> => ({
       answer: await this.#api.call<Execution>('POST', `sessions/${this.#box}/executions`, {
@@ -137,7 +154,7 @@ class Box implements Machine {
       }),
     })
     const start: Start = async (live, signal) => {
-      if (!live) return plain(signal)
+      if (!live) return asked(() => plain(signal), signal)
       const ask = (): Promise<Started> =>
         this.#api.live<Execution>('POST', `sessions/${this.#box}/executions`, {
           body: { ...body, wait: true },
@@ -145,13 +162,14 @@ class Box implements Machine {
           signal,
         })
       try {
-        return await ask()
+        return await asked(ask, signal)
       } catch (error) {
         if (signal?.aborted) throw error
-        if (error instanceof ApiError && error.status === 429) return plain(signal)
-        // Broken on the way: whether the command runs is known by asking for it again.
-        if (error instanceof Error && 'code' in error && error.code === 'ECONNRESET') return ask()
-        throw error
+        if (error instanceof ApiError && error.status === 429)
+          return asked(() => plain(signal), signal)
+        if (!(error instanceof Unanswered)) throw error
+        // Whether the command runs is known by asking for it again.
+        return this.#persist(() => asked(ask, signal), signal, PATIENCE.startMs)
       }
     }
     const output = new Output(request, write.length > 0)
@@ -169,8 +187,8 @@ class Box implements Machine {
     } catch (error) {
       // Stopped by the caller, perhaps before any answer: the same key says which command to stop.
       if (request.signal.aborted) {
-        const asked = id === undefined ? await start(false) : undefined
-        await this.#cancel(id ?? (asked as { answer: Execution }).answer.id)
+        const same = id === undefined ? await start(false) : undefined
+        await this.#cancel(id ?? (same as { answer: Execution }).answer.id)
       }
       throw error
     }
@@ -190,6 +208,36 @@ class Box implements Machine {
   async close(): Promise<void> {
     for (const settings of this.#settings) rmSync(settings, { recursive: true, force: true })
     closeConnections()
+  }
+
+  /** Asks again while the service cannot be reached or has trouble. A refusal is final. */
+  async #persist<Answer>(
+    ask: () => Promise<Answer>,
+    signal?: AbortSignal,
+    limitMs = PATIENCE.lostMs,
+  ): Promise<Answer> {
+    const since = Date.now()
+    for (let pause = RECONNECT_MS; ; pause = Math.min(pause * 2, RECONNECT_MOST_MS)) {
+      try {
+        return await ask()
+      } catch (error) {
+        signal?.throwIfAborted()
+        if (refused(error)) throw error
+        if (Date.now() - since > limitMs) throw this.#lost()
+      }
+      await sleep(pause, undefined, { signal })
+    }
+  }
+
+  /** What to say when the command can no longer be followed. */
+  #lost(interruption?: Interruption): TargetError {
+    if (interruption?.reason === 'box_stopped')
+      return new TargetError('The box stopped or was paused while the command ran.')
+    if (interruption?.resumable === false) return new TargetError(interruption.message)
+    return new TargetError(
+      'The connection was lost. The command may still be running in the box. ' +
+        `Before you run it again, look with:\n  ocbox ssh --on box:${this.#box} "ps -ef"`,
+    )
   }
 
   /**
@@ -231,13 +279,20 @@ class Box implements Machine {
           signal.throwIfAborted()
           if (error instanceof ApiError && id !== undefined && UNWATCHED.includes(error.status))
             return this.#poll(id, output, signal)
-          if (error instanceof ApiError && interruption) throw lost(interruption)
-          if (error instanceof AccountError || Date.now() - good > LOST_MS) throw error
+          // A stopped box answers 503 for as long as it is stopped.
+          const down = error instanceof ApiError && error.status === 503
+          if (down && interruption?.reason === 'box_stopped') throw this.#lost(interruption)
+          if (refused(error))
+            throw error instanceof ApiError && interruption ? this.#lost(interruption) : error
+          if (Date.now() - good > PATIENCE.lostMs) throw this.#lost(interruption)
+          await sleep(pause, undefined, { signal })
+          pause = Math.min(pause * 2, RECONNECT_MOST_MS)
+          continue
         }
       }
       const opened = Date.now()
       interruption = undefined
-      for await (const said of events ?? []) {
+      for await (const said of events) {
         if (said.event === 'execution') {
           id = said.data.execution.id
           named(id)
@@ -257,12 +312,12 @@ class Box implements Machine {
         else if (said.event === 'interrupted') interruption = said.data
       }
       signal.throwIfAborted()
-      if (interruption?.resumable === false) throw lost(interruption)
-      if (events !== undefined && Date.now() - opened > GOOD_MS) {
+      if (interruption?.resumable === false) throw this.#lost(interruption)
+      if (Date.now() - opened > GOOD_MS) {
         good = Date.now()
         pause = RECONNECT_MS
       }
-      if (Date.now() - good > LOST_MS) throw lost(interruption)
+      if (Date.now() - good > PATIENCE.lostMs) throw this.#lost(interruption)
       events = undefined
       await sleep(pause, undefined, { signal })
       pause = Math.min(pause * 2, RECONNECT_MOST_MS)
@@ -277,43 +332,52 @@ class Box implements Machine {
     if (state === 'cancelled') return this.#finish({ kind: 'cancelled' }, output, true)
     if (exitCode !== null && failureKind !== 'infrastructure') return output.finish(exitCode)
     // No exit code of its own: the result says why.
-    const result: Result = await this.#api.call('GET', `executions/${id}/result`, { signal })
+    const result = await this.#persist(
+      () => this.#api.call<Result>('GET', `executions/${id}/result`, { signal }),
+      signal,
+    )
     return this.#finish(result, output, true)
   }
 
   /** Shows the output of a command that cannot be watched live, in the steps the service keeps. */
   async #poll(execution: string, output: Output, signal: AbortSignal): Promise<RunOutcome> {
     // What a live answer already showed is not shown again.
-    const shown = { ...output.received }
+    const shown = { stdout: output.shown('stdout'), stderr: output.shown('stderr') }
     let seen = -1
     let cursor: string | null = null
     for (;;) {
       let ended = false
       for (let more = true; more; ) {
-        const page: EventPage = await this.#api.call(
-          'GET',
-          `executions/${execution}/events?limit=100${cursor === null ? '' : `&cursor=${encodeURIComponent(cursor)}`}`,
-          { signal },
+        const after: string = cursor === null ? '' : `&cursor=${encodeURIComponent(cursor)}`
+        const page = await this.#persist(
+          () =>
+            this.#api.call<EventPage>('GET', `executions/${execution}/events?limit=100${after}`, {
+              signal,
+            }),
+          signal,
         )
         for (const { sequence, kind, message } of page.data) {
           if (sequence <= seen) continue
           seen = sequence
-          if (kind === 'stdout' || kind === 'stderr') {
-            const piece = Buffer.from(message)
-            const skip = Math.min(shown[kind], piece.length)
-            shown[kind] -= skip
-            output.add(kind, piece.subarray(skip))
-          } else ended ||= ['completed', 'failed', 'cancelled'].includes(kind)
+          if (kind === 'stdout' || kind === 'stderr')
+            output.add(kind, shown[kind].rest(Buffer.from(message)))
+          else ended ||= ['completed', 'failed', 'cancelled'].includes(kind)
         }
         more = page.nextCursor !== null
         cursor = page.nextCursor ?? cursor
       }
       if (ended) break
       // Asking for the command is also what moves its bookkeeping on.
-      await this.#api.call('GET', `executions/${execution}`, { signal })
+      await this.#persist(
+        () => this.#api.call('GET', `executions/${execution}`, { signal }),
+        signal,
+      )
       await sleep(POLL_MS, undefined, { signal })
     }
-    const result: Result = await this.#api.call('GET', `executions/${execution}/result`, { signal })
+    const result = await this.#persist(
+      () => this.#api.call<Result>('GET', `executions/${execution}/result`, { signal }),
+      signal,
+    )
     return this.#finish(result, output, true)
   }
 
@@ -375,12 +439,56 @@ class Box implements Machine {
 }
 
 /**
+ * How much of a stream came live, as it counts in the text the service keeps of it. That text has
+ * a mark of its own length for every byte that is no text, so the bytes themselves do not tell.
+ */
+class Shown {
+  #length = 0
+  /** The start of a character whose other bytes did not come yet. */
+  #begun = Buffer.alloc(0)
+
+  copy(): Shown {
+    const same = new Shown()
+    same.#length = this.#length
+    same.#begun = this.#begun
+    return same
+  }
+
+  add(piece: Buffer): void {
+    const all = this.#begun.length === 0 ? piece : Buffer.concat([this.#begun, piece])
+    let whole = all.length
+    for (let back = 1; back <= Math.min(3, all.length); back += 1) {
+      const byte = all[all.length - back] as number
+      if ((byte & 0xc0) === 0x80) continue
+      const size = byte >= 0xf0 ? 4 : byte >= 0xe0 ? 3 : byte >= 0xc0 ? 2 : 1
+      if (size > back) whole -= back
+      break
+    }
+    this.#length += Buffer.byteLength(all.toString('utf8', 0, whole))
+    this.#begun = Buffer.from(all.subarray(whole))
+  }
+
+  /** What of the next piece of the kept text did not come live. */
+  rest(text: Buffer): Buffer {
+    const skip = Math.min(this.#length, text.length)
+    this.#length -= skip
+    const next = text.subarray(skip)
+    if (next.length === 0 || this.#begun.length === 0) return next
+    const begun = this.#begun
+    this.#begun = Buffer.alloc(0)
+    if (next.subarray(0, begun.length).equals(begun)) return next.subarray(begun.length)
+    // It never became a character, so the text has marks for it.
+    this.#length = Buffer.byteLength(begun.toString())
+    return this.rest(next)
+  }
+}
+
+/**
  * What a command printed, on its way to the caller. A box that refuses the files says so in place
  * of the command's own words, so words that may still be a refusal wait until that is known.
  */
 class Output {
-  /** Bytes that came, shown or not. */
-  readonly received = { stdout: 0, stderr: 0 }
+  readonly #received = { stdout: new Shown(), stderr: new Shown() }
   readonly #request: RunRequest
   #applied = false
   #mayRefuse: boolean
@@ -393,7 +501,7 @@ class Output {
 
   add(stream: 'stdout' | 'stderr', piece: Buffer): void {
     if (piece.length === 0) return
-    this.received[stream] += piece.length
+    this.#received[stream].add(piece)
     if (stream === 'stderr' && this.#mayRefuse) {
       this.#held = Buffer.concat([this.#held, piece])
       const said = this.#held.toString()
@@ -403,6 +511,11 @@ class Output {
     }
     this.#ran()
     this.#request[stream](piece)
+  }
+
+  /** What came of a stream so far, shown or held. */
+  shown(stream: 'stdout' | 'stderr'): Shown {
+    return this.#received[stream].copy()
   }
 
   gap(): void {
@@ -433,14 +546,20 @@ class Output {
   }
 }
 
-function lost(interruption: Interruption | undefined): TargetError {
-  if (interruption === undefined)
-    return new TargetError('The connection was lost. The command may still be running in the box.')
-  return new TargetError(
-    interruption.reason === 'box_stopped'
-      ? 'The box stopped or was paused while the command ran.'
-      : interruption.message,
-  )
+/** The start was sent, and no answer said what became of it. */
+class Unanswered extends TargetError {}
+
+/** The service said no, or this computer cannot ask: trying again would change nothing. */
+function refused(error: unknown): boolean {
+  if (error instanceof ApiError) return error.status < 500 && ![408, 429].includes(error.status)
+  return error instanceof AccountError && !(error instanceof NotReached)
+}
+
+/** Whether the request never left, so that nothing can have come of it. */
+function neverSent(error: unknown): boolean {
+  if (error instanceof NotReached) return true
+  const [first] = error instanceof AggregateError ? error.errors : [error]
+  return first instanceof Error && 'syscall' in first && first.syscall === 'connect'
 }
 
 /** The service reports a file it did not write, and the paths as JSON. */
@@ -484,7 +603,8 @@ async function sooner(start: Start, signal: AbortSignal): Promise<Started> {
     if ('answer' in first) other.abort()
     return first
   } catch (error) {
-    throw error instanceof AggregateError ? error.errors[0] : error
+    if (!(error instanceof AggregateError)) throw error
+    throw error.errors.find((one) => one instanceof Unanswered) ?? error.errors[0]
   }
 }
 

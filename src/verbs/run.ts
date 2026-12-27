@@ -18,7 +18,8 @@ One argument is taken as a shell line, more are taken as a program and its argum
   ocbox run npm test
   ocbox run "npm run build && npm test"
 
-The exit code is the command's. 125 means the command did not run.
+The exit code is the command's. 125 means ocbox failed: the command did not run, or the connection
+was lost and it may still be running. The message says which.
 `
 
 export async function run(args: readonly string[], signal: AbortSignal): Promise<number> {
