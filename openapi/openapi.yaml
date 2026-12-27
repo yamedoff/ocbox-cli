@@ -741,7 +741,7 @@ paths:
   /sessions/{sessionId}/executions:
     post:
       operationId: createExecution
-      description: "Accept a command and return its durable execution ID at acceptance. The default answer is the accepted execution with state pending; pass wait true to wait up to the server completion window for a short command to finish. Pending means launch is starting. Poll getExecution until running or terminal; replay with the same idempotency key returns the same execution without advancing launch. A stopped or paused box is started for the command when the credential may also call startSession (product:edit), with the same checks, and its running time is charged; without that permission the answer is 409 box_stopped. A box that was started but is not ready in time answers 503 activation_pending, and the same request with the same key runs the command once it is. A stop or destroy that arrives after the command wins. Command output is text and a final newline may be added. When the Accept header prefers text/event-stream over application/json the answer is the command's live output, as streamExecution describes it, and wait is not used; when both count the same, the answer is JSON. A command that cannot be watched live is answered with the ordinary JSON execution, so read the content type of the answer. When the connection breaks before the execution event arrived, send the same request with the same idempotency key again and it joins the command instead of starting another."
+      description: "Accept a command and return its durable execution ID at acceptance. The default answer is the accepted execution with state pending; pass wait true to wait up to the server completion window for a short command to finish. Pending means launch is starting. Poll getExecution until running or terminal; replay with the same idempotency key returns the same execution without advancing launch. A stopped or paused box is started for the command when the credential may also call startSession (product:edit), with the same checks, and its running time is charged; without that permission the answer is 409 box_stopped. A box that was started but is not ready in time answers 503 activation_pending, and the same request with the same key runs the command once it is. A stop or destroy that arrives after the command wins. Command output is text and a final newline may be added. When the Accept header prefers text/event-stream over application/json the answer is the command's live output, as streamExecution describes it; when both count the same, the answer is JSON. A command that cannot be watched live is answered with the ordinary JSON execution, so read the content type of the answer. wait is used only for that JSON answer: a live output never waits first. When the connection breaks before the execution event arrived, send the same request with the same idempotency key again and it joins the command instead of starting another."
       tags:
         - Executions
       parameters:
@@ -981,7 +981,7 @@ paths:
     post:
       operationId: pushSourceFiles
       summary: Push a small source tree in one call
-      description: "Requires a ses_ session. The files are the whole project tree; send every project file each time. Files an earlier push wrote that the request leaves out are removed from the box, while files created in the box by commands are kept. A push that would replace or remove a file the box changed or made is refused with SYNC_CONFLICT (box_edited, with the paths) and applies nothing. A tree that carries a .gitignore follows it with git's rules (root and nested files, negation, directory rules) and the built-in ignore list does not apply at all, so .env files and keys the .gitignore does not name ARE uploaded. A tree with none skips what the CLI's built-in ignore list covers (.git, dependency/build/cache directories, .env*, key material and credential stores), except .env.example, .env.sample and .env.template, which are sent. Skipped paths are counted in the OCB-Ignored-Paths response header, never as a body field; a browser reads that header because the API lists it in access-control-expose-headers. force: true sends everything except .git, .env files and keys included. The server builds the canonical CAS v2 manifest and pages, stores the blobs itself, applies the tree and returns the apply state. At most 200 files and 2 MiB decoded in total; use planSourceCas/applySourceCas for larger trees. Retry the identical request key and body after response loss."
+      description: "Requires a ses_ session. Without remove, the files are the whole project tree; send every project file each time. With remove, even an empty one, the request names only what changed; the last paragraph describes that. Files an earlier push wrote that the request leaves out are removed from the box, while files created in the box by commands are kept. A push that would replace or remove a file the box changed or made is refused with SYNC_CONFLICT (box_edited, with the paths) and applies nothing. A tree that carries a .gitignore follows it with git's rules (root and nested files, negation, directory rules) and the built-in ignore list does not apply at all, so .env files and keys the .gitignore does not name ARE uploaded. A tree with none skips what the CLI's built-in ignore list covers (.git, dependency/build/cache directories, .env*, key material and credential stores), except .env.example, .env.sample and .env.template, which are sent. Skipped paths are counted in the OCB-Ignored-Paths response header, never as a body field; a browser reads that header because the API lists it in access-control-expose-headers. force: true sends everything except .git, .env files and keys included. The server builds the canonical CAS v2 manifest and pages, stores the blobs itself, applies the tree and returns the apply state. At most 200 files and 2 MiB decoded in total; use planSourceCas/applySourceCas for larger trees. Retry the identical request key and body after response loss. When remove is present, files are the ones to write, remove the ones to delete, and every file named in neither stays as it is. Each may carry base, the SHA-256 of the version you believe the box has; the box refuses the whole request with SYNC_CONFLICT (box_edited, with the paths) when it holds anything else, and applies all of it or nothing. A file that already has the new content is accepted, and a folder or a link in the place of a file is always refused. No ignore list applies, nothing under .git may be named, force is not allowed, and the 200 files include the removed ones. A box that cannot take changes this way answers SESSION_STATE_CONFLICT (api_source_changes_unavailable). That request applied nothing, but an earlier send of the same one may have."
       tags:
         - Source
       parameters:
@@ -2658,6 +2658,30 @@ components:
                 enum:
                   - 420
                   - 493
+              base:
+                type:
+                  - string
+                  - "null"
+                pattern: ^[a-f0-9]{64}$
+                description: Only with remove. The SHA-256 of the version this file replaces, or null when the box should not have the file yet. Absent replaces any file that is there, but never a folder or a link. A file that already has the new content is accepted whatever base says.
+        remove:
+          type: array
+          maxItems: 200
+          description: Files to delete. Its presence, even empty, makes the request a list of changes; every file it does not name stays.
+          items:
+            type: object
+            additionalProperties: false
+            required:
+              - path
+            properties:
+              path:
+                type: string
+                minLength: 1
+                maxLength: 4096
+              base:
+                type: string
+                pattern: ^[a-f0-9]{64}$
+                description: The SHA-256 of the version that may be deleted. Absent deletes any file that is there, but never a folder or a link. A file that is already gone is no conflict.
         sessionId:
           type: string
           pattern: ^ses_[a-f0-9]{30}$

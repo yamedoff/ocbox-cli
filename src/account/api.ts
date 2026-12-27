@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { connectEarly, type HttpResponse, send } from './http.js'
+import { connectEarly, type HttpResponse, neverConnected, send } from './http.js'
 import { type LiveEvent, readEvents } from './live.js'
-import { AccountError, accessToken, apiAddress, type Environment } from './sign-in.js'
+import { AccountError, accessToken, apiAddress, type Environment, notConnected } from './sign-in.js'
 import { tooOld, USER_AGENT } from './version.js'
 
 /** The service answered with a refusal. */
@@ -12,6 +12,8 @@ export class ApiError extends AccountError {
     /** The service's name for the reason, such as `box_stopped`. */
     readonly reason: string,
     message: string,
+    /** The files the refusal is about, when it names some. */
+    readonly paths: readonly string[] = [],
   ) {
     super(message)
   }
@@ -96,6 +98,8 @@ export class Api {
         ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
         signal,
         ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+      }).catch((error: unknown) => {
+        throw neverConnected(error) ? notConnected(this.host) : error
       })
       if (answer.status >= 200 && answer.status < 300) return answer
       if (answer.status === 401 && refused === undefined) {
@@ -120,13 +124,20 @@ export class Api {
 function refusal(status: number, text: string): ApiError {
   try {
     const { error } = JSON.parse(text) as {
-      error: { code: string; reasonCode?: string; message: string; nextStep?: string }
+      error: {
+        code: string
+        reasonCode?: string
+        message: string
+        nextStep?: string
+        conflictPaths?: readonly string[]
+      }
     }
     if (typeof error.message === 'string')
       return new ApiError(
         status,
         error.reasonCode ?? error.code,
         [error.message, error.nextStep].filter(Boolean).join(' '),
+        error.conflictPaths,
       )
   } catch {
     // Not from the service itself; the status is all there is.

@@ -52,7 +52,7 @@ export function canHold(path: string, windows = process.platform === 'win32'): b
 export async function pullFromMachine(options: PullOptions): Promise<PullResult> {
   const { root, machine, replace } = options
   const record = new SentFiles(options.state, root, machine.id)
-  const { files: local } = scanProject(root, record.files)
+  const { files: local } = await scanProject(root, record.files)
   const rules = new ProjectRules(root)
   const conflicts: string[] = []
   const skipped: string[] = []
