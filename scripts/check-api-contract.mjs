@@ -20,7 +20,7 @@ const made = new Set()
 for (const name of readdirSync('src', { recursive: true })) {
   if (!name.endsWith('.ts')) continue
   const source = readFileSync(join('src', name), 'utf8')
-  const calls = source.matchAll(/\.call(?:<.+>)?\(\s*'([A-Z]+)',\s*['`]([^'`]+)['`]/gu)
+  const calls = source.matchAll(/\.(?:call|live)(?:<.+>)?\(\s*'([A-Z]+)',\s*['`]([^'`]+)['`]/gu)
   for (const [, method, address] of calls) made.add(`${method} ${shape(address)}`)
   for (const [, address] of source.matchAll(/\ball(?:<.+>)?\(api, '([^']+)'/gu))
     made.add(`GET ${shape(address)}`)

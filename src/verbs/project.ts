@@ -37,13 +37,14 @@ export function connector(machine: Machine): NonNullable<Machine['connect']> {
 /** The command did not run; the same number Docker uses. */
 export const NOT_RUN = 125
 
-/** Says which files changed on both sides. */
+/** Says which files are not as they were sent. */
 export function refused(paths: readonly string[]): number {
   note(
     [
-      'the command did not run. These files also changed on the machine since they were sent:',
+      'the command did not run. The machine has other versions of these files than ocbox last sent:',
       ...paths.map((path) => `  ${path}`),
-      'Nothing was replaced. `ocbox pull` brings changes here; --force replaces them with yours.',
+      'Nothing was replaced. If you did not change them there, `ocbox run --force …` sends yours.',
+      "To see the machine's version first, use `ocbox ssh`. `ocbox pull --force` would replace yours.",
     ].join('\n'),
   )
   return NOT_RUN

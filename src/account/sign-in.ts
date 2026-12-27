@@ -3,7 +3,7 @@ import { dirname, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { tryLock, unlock } from '../platform/file-lock.js'
 import { resolveCurrentPlatformPaths } from '../platform/paths.js'
-import { send } from './http.js'
+import { neverConnected, send } from './http.js'
 import { tooOld } from './version.js'
 
 export const CLIENT_ID = 'ocb_cli'
@@ -18,6 +18,12 @@ export type Environment = Readonly<Record<string, string | undefined>>
 export class AccountError extends Error {
   override readonly name = 'AccountError'
 }
+
+/** The service could not be asked at all just now, so nothing was sent. Later it may work. */
+export class NotReached extends AccountError {}
+
+export const notConnected = (host: string): NotReached =>
+  new NotReached(`Could not connect to ${host}. Check your network and try again.`)
 
 export interface SignIn {
   /** The tokens belong to this service and are never sent to another. */
@@ -82,12 +88,18 @@ export async function requestTokens(
     headers: { accept: 'application/json', 'content-type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({ client_id: CLIENT_ID, ...fields }).toString(),
     signal,
+  }).catch((error: unknown) => {
+    if (signal?.aborted) throw error
+    if (neverConnected(error)) throw notConnected(api.host)
+    throw new NotReached(`Signing in failed: ${error instanceof Error ? error.message : error}.`)
   })
   if (answer.status === 400 || answer.status === 401) {
     const old = await tooOld(api, answer.status, signal)
     if (old !== undefined) throw new AccountError(old)
     return undefined
   }
+  if (answer.status >= 500 || answer.status === 429)
+    throw new NotReached(`Signing in failed: the service answered ${answer.status}.`)
   if (answer.status !== 200)
     throw new AccountError(`Signing in failed: the service answered ${answer.status}.`)
   const tokens = JSON.parse(answer.text) as {

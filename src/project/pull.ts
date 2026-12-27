@@ -11,7 +11,7 @@ import { dirname, join, relative, sep } from 'node:path'
 import type { Machine, MachineFile } from '../targets/contract.js'
 import { ProjectRules } from './ignore.js'
 import { hashOf, type LocalFile, type SentFile, scanProject } from './scan.js'
-import { SentFiles } from './sent.js'
+import { SentFiles, versionsSent } from './sent.js'
 
 export interface PullOptions {
   readonly root: string
@@ -52,7 +52,7 @@ export function canHold(path: string, windows = process.platform === 'win32'): b
 export async function pullFromMachine(options: PullOptions): Promise<PullResult> {
   const { root, machine, replace } = options
   const record = new SentFiles(options.state, root, machine.id)
-  const { files: local } = scanProject(root, record.files)
+  const { files: local } = await scanProject(root, record.files)
   const rules = new ProjectRules(root)
   const conflicts: string[] = []
   const skipped: string[] = []
@@ -64,20 +64,23 @@ export async function pullFromMachine(options: PullOptions): Promise<PullResult>
     const theirs = all.filter(({ path }) => !rules.excludesAnywhere(path))
     for (const file of theirs) {
       const here = local.get(file.path)
-      const before = record.files.get(file.path)
+      const ours = versionsSent(record, file.path)
       if (here?.hash === file.hash) settled.set(file.path, here)
-      else if (before?.hash === file.hash) continue
+      else if (ours.includes(file.hash)) continue
       else if (!canHold(file.path) || leadsElsewhere(root, file.path)) skipped.push(file.path)
-      else if (replace || here?.hash === before?.hash) wanted.set(file.path, file)
+      else if (replace || ours.every((hash) => hash === (here?.hash ?? null)))
+        wanted.set(file.path, file)
       else conflicts.push(file.path)
     }
     // An empty machine is one that lost the project, not one where every file was deleted.
     if (theirs.length > 0) {
       const there = new Set(theirs.map(({ path }) => path))
-      for (const [path, before] of record.files) {
-        if (there.has(path)) continue
+      for (const path of record.files.keys()) {
+        const ours = versionsSent(record, path)
+        if (there.has(path) || ours.includes(null)) continue
         const here = local.get(path)
-        if (here === undefined || here.hash === before.hash || replace) removed.push(path)
+        if (here === undefined || replace || ours.every((hash) => hash === here.hash))
+          removed.push(path)
         else conflicts.push(path)
       }
     }

@@ -1,7 +1,7 @@
-import type { Machine } from '../targets/contract.js'
-import { changesToSend } from './changes.js'
-import { type LocalFile, type Scan, scanProject } from './scan.js'
-import { SentFiles } from './sent.js'
+import type { Changes, Hash, Machine, RunOutcome } from '../targets/contract.js'
+import { changesInDoubt } from './changes.js'
+import { type Scan, scanProject } from './scan.js'
+import { SentFiles, type Unclear } from './sent.js'
 
 export interface RunOptions {
   readonly root: string
@@ -33,11 +33,46 @@ export async function runOnMachine(options: RunOptions): Promise<RunResult> {
   const { root, machine } = options
   const record = new SentFiles(options.state, root, machine.id)
   for (;;) {
-    const first = record.files.size === 0
-    const scan = scanProject(root, record.files)
+    const { files, unclear } = record
+    const first = files.size === 0
+    const doubts = unclear.map(({ left }) => left)
+    const doubted = doubts.flatMap((left) => [...left.keys()])
+    const known = new Map(files)
+    for (const path of doubted) known.delete(path)
+    const scan = await scanProject(root, known)
     if (first) options.skipped?.(scan.skipped)
-    const changes = changesToSend(scan, record.files, options.replace)
-    const outcome = await machine.run({
+    const guesses = changesInDoubt(scan, files, doubts, options.replace)
+    // Every guess leaves the same, so they are one push: what is written, and no file at the rest.
+    const left = new Map<string, Hash | null>()
+    for (const path of doubted) if (!scan.files.has(path)) left.set(path, null)
+    for (const { write, remove } of guesses.slice(0, 1)) {
+      for (const { path } of remove) left.set(path, null)
+      for (const { path, hash } of write) left.set(path, hash)
+    }
+    const push = left.size === 0 ? undefined : record.doubt(left)
+    let outcome: RunOutcome | undefined
+    for (const changes of guesses) {
+      const next = await send(changes, scan, first, push)
+      // Of several guesses the one with the fewest conflicts names what was really edited there.
+      if (outcome?.kind !== 'refused' || next.kind !== 'refused') outcome = next
+      else if (next.paths.length < outcome.paths.length) outcome = next
+      if (next.kind !== 'refused') break
+    }
+    if (outcome === undefined) throw new Error('Nothing was tried')
+    if (outcome.kind === 'refused' && push !== undefined) record.withdraw(push)
+    if (outcome.kind !== 'gone') return outcome
+    // The folder was deleted there, so everything goes again, once.
+    if (first) throw new Error('The machine lost the project while it was being sent')
+    record.forget()
+  }
+
+  function send(
+    changes: Changes,
+    scan: Scan,
+    first: boolean,
+    push: Unclear | undefined,
+  ): Promise<RunOutcome> {
+    return machine.run({
       changes,
       command: options.command,
       folder: options.folder,
@@ -46,23 +81,11 @@ export async function runOnMachine(options: RunOptions): Promise<RunResult> {
       stdout: options.stdout,
       stderr: options.stderr,
       applied: () => {
-        const removed = changes.remove.map(({ path }) => path)
-        const updated = newerThan(record.files, scan.files)
-        if (updated.size > 0 || removed.length > 0) record.save(updated, removed)
-        options.sent?.({ written: changes.write.length, removed: removed.length, first })
+        const newTime = [...scan.files].some(([path, file]) => record.files.get(path) !== file)
+        if (push !== undefined || newTime) record.answered(push, scan.files)
+        const { write, remove } = changes
+        options.sent?.({ written: write.length, removed: remove.length, first })
       },
     })
-    if (outcome.kind !== 'gone') return outcome
-    // The folder was deleted there, so everything goes again, once.
-    if (first) throw new Error('The machine lost the project while it was being sent')
-    record.forget()
   }
-}
-
-/** Entries to save: files sent now, and files whose time changed while their bytes did not. */
-function newerThan(
-  sent: SentFiles['files'],
-  files: ReadonlyMap<string, LocalFile>,
-): Map<string, LocalFile> {
-  return new Map([...files].filter(([path, file]) => sent.get(path) !== file))
 }

@@ -153,9 +153,9 @@ function buildServer(): McpServer {
             )
           return answer(
             [
-              'The command did not run, and nothing was sent. These files also changed on the machine:',
+              'The command did not run, and nothing was replaced. The machine has other versions of these files than were last sent:',
               ...result.paths,
-              'Call pull to bring those changes here, or run with force to replace them.',
+              'If nobody changed them there, run with force to send the ones here. If somebody did, call pull to bring those changes here; pull with force would replace the ones here.',
             ].join('\n'),
             true,
           )
