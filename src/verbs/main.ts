@@ -75,6 +75,8 @@ const FAILED = 125
 const USAGE = 2
 /** Not a name every system knows. */
 const SIGPIPE = 13
+/** What a write to a closed pipe fails with; Windows has other names for one that already waited. */
+const UNREAD = process.platform === 'win32' ? ['EPIPE', 'EOF', 'EAGAIN'] : ['EPIPE']
 
 /** Runs one verb and returns the exit code. Ctrl+C stops the command on the machine too. */
 export async function runVerb(name: VerbName, args: readonly string[]): Promise<number> {
@@ -89,7 +91,7 @@ export async function runVerb(name: VerbName, args: readonly string[]): Promise<
   // Nobody reads the output any more, as after `| head -1`. That ends a command like a signal does.
   let unread = false
   const onOutputError = (error: NodeJS.ErrnoException): void => {
-    if (error.code !== 'EPIPE') throw error
+    if (!UNREAD.includes(error.code ?? '')) throw error
     unread = true
     stop.abort()
   }

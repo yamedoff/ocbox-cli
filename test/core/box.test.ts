@@ -870,6 +870,83 @@ describe('a hosted box', () => {
       expect(new Set(calls.map(({ key }) => key)).size).toBe(1)
     })
 
+    describe('when the service cannot say whether the command started', () => {
+      const unsure: Answer = [
+        503,
+        { error: { code: 'X', reasonCode: 'api_execution_acceptance_unconfirmed', message: 'no' } },
+      ]
+      const busy: Answer = [503, { error: { code: 'X', message: 'Busy.' } }]
+      const keys = () => new Set(calls.map(({ key }) => key)).size
+
+      it.each([
+        ['ever', () => unsure],
+        ['and is busy from then on', () => (calls.length === 1 ? unsure : busy)],
+        ['after it was busy', () => (calls.length < 3 ? busy : unsure)],
+        [
+          'and nothing may be watched',
+          ({ accept }: Call) =>
+            accept === 'application/json' ? unsure : ([429, { error: {} }] satisfies Answer),
+        ],
+      ] as const)('asks under one key, then says it may be running: %s', async (_, said) => {
+        PATIENCE.startMs = 300
+        answer = said
+        const failed = await run().catch((error: unknown) => error)
+        expect(failed).toBeInstanceOf(TargetError)
+        expect((failed as Error).message).toMatch(LOST)
+        expect(calls.length).toBeGreaterThan(3)
+        expect(keys()).toBe(1)
+      })
+
+      it('shows the command once it can', async () => {
+        answer = () =>
+          calls.length < 4
+            ? unsure
+            : (response) => void response.end(begun + out('a', '1.1') + end())
+        expect(await run()).toMatchObject({ outcome: { exitCode: 0 }, out: 'a' })
+        expect(keys()).toBe(1)
+      })
+
+      it('says only that it is busy when that is all it ever was', async () => {
+        answer = () => busy
+        await expect(run()).rejects.toThrow(/^Busy\.$/u)
+      })
+    })
+
+    describe('when the service says no', () => {
+      const no = (status: number): Answer => [status, { error: { code: 'X', message: 'Not now.' } }]
+      const MAY_RUN =
+        /^Not now\.\nThe command may still be running in the box\..*\n +ocbox ssh --on box:ses_1/u
+
+      it.each([402, 403])('does not hide a start that had no answer: %d', async (status) => {
+        answer = () => (calls.length === 1 ? (response) => void response.destroy() : no(status))
+        await expect(run()).rejects.toThrow(MAY_RUN)
+        expect(calls).toHaveLength(2)
+      })
+
+      it.each([401, 402, 403, 422])('does not hide a command it showed: %d', async (status) => {
+        answer = ({ line }) =>
+          line === START ? (response) => void response.end(begun) : no(status)
+        await expect(run()).rejects.toThrow(/\nThe command may still be running/u)
+        expect(calls.filter(({ line }) => line === START)).toHaveLength(1)
+      })
+
+      it.each([404, 409])('does not hide one it was asked about: %d', async (status) => {
+        answer = ({ line }) =>
+          line === START ? (response) => void response.end(begun) : no(status)
+        await expect(run()).rejects.toThrow(MAY_RUN)
+        expect(calls.some(({ line }) => line.includes('/events?'))).toBe(true)
+      })
+
+      it.each([401, 402, 403, 422])(
+        'says nothing of a command that never started: %d',
+        async (status) => {
+          answer = () => no(status)
+          const failed = await run().catch((error: unknown) => error)
+          expect((failed as Error).message).not.toMatch(/may still be running/u)
+        },
+      )
+    })
+
     it('repeats and loses nothing of binary output when it has to ask again and again', async () => {
       const bytes = Buffer.from([
         ...Buffer.from('aé€😀\n'),

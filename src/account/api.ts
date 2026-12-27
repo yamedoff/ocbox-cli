@@ -28,6 +28,8 @@ export interface CallOptions {
 }
 
 const ATTEMPTS = 5
+/** The service cannot say whether it started the command, so unlike when it is busy, it may run. */
+export const UNCONFIRMED = 'api_execution_acceptance_unconfirmed'
 
 /** The hosted API: JSON in, JSON out, with the user's token. */
 export class Api {
@@ -108,7 +110,10 @@ export class Api {
       }
       // Busy or starting up: every call here can be repeated safely. Too many live answers are
       // open for longer than this would wait, and the caller has another way.
-      const busy = answer.status === 503 || (answer.status === 429 && live === undefined)
+      const error = refusal(answer.status, answer.text)
+      const busy =
+        (answer.status === 503 && error.reason !== UNCONFIRMED) ||
+        (answer.status === 429 && live === undefined)
       if (busy && attempt < ATTEMPTS) {
         const wait = Math.min(answer.retryAfterSeconds ?? 0.25 * 2 ** attempt, 10)
         await sleep(wait * 1000, undefined, { signal })
@@ -116,7 +121,7 @@ export class Api {
       }
       const old = await tooOld(this.#base, answer.status, signal)
       if (old !== undefined) throw new AccountError(old)
-      throw refusal(answer.status, answer.text)
+      throw error
     }
   }
 }

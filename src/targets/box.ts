@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { deflateSync } from 'node:zlib'
-import { Api, ApiError } from '../account/api.js'
+import { Api, ApiError, UNCONFIRMED } from '../account/api.js'
 import { startBox, stopped } from '../account/boxes.js'
 import { closeConnections } from '../account/http.js'
 import type { EndedExecution, Interruption, LiveEvent } from '../account/live.js'
@@ -171,8 +171,12 @@ class Box implements Machine {
       try {
         return await ask()
       } catch (error) {
-        if (signal?.aborted || refused(error)) throw error
-        const busy = error instanceof ApiError && [429, 503].includes(error.status)
+        if (signal?.aborted) throw error
+        if (refused(error)) throw sent ? this.#mayRun(error) : error
+        const busy =
+          error instanceof ApiError &&
+          [429, 503].includes(error.status) &&
+          error.reason !== UNCONFIRMED
         if (!sent && (busy || error instanceof NotReached)) throw error
         sent = true
         throw new Unanswered(this.#lost().message)
@@ -194,15 +198,20 @@ class Box implements Machine {
           key,
           signal,
         })
+      const surely = async (way: () => Promise<Started>): Promise<Started> => {
+        try {
+          return await asked(way, signal)
+        } catch (error) {
+          if (signal?.aborted || !(error instanceof Unanswered)) throw error
+          // Whether the command runs is known by asking for it again.
+          return this.#persist(() => asked(way, signal), signal, PATIENCE.startMs)
+        }
+      }
       try {
-        return await asked(ask, signal)
+        return await surely(ask)
       } catch (error) {
-        if (signal?.aborted) throw error
-        if (error instanceof ApiError && error.status === 429)
-          return asked(() => plain(signal), signal)
-        if (!(error instanceof Unanswered)) throw error
-        // Whether the command runs is known by asking for it again.
-        return this.#persist(() => asked(ask, signal), signal, PATIENCE.startMs)
+        if (signal?.aborted || !(error instanceof ApiError) || error.status !== 429) throw error
+        return surely(() => plain(signal))
       }
     }
     const output = new Output(request, write.length > 0)
@@ -322,10 +331,23 @@ class Box implements Machine {
     if (interruption?.reason === 'box_stopped')
       return new TargetError('The box stopped or was paused while the command ran.')
     if (interruption?.resumable === false) return new TargetError(interruption.message)
-    return new TargetError(
-      'The connection was lost. The command may still be running in the box. ' +
-        `Before you run it again, look with:\n  ocbox ssh --on box:${this.#box} "ps -ef"`,
+    return new TargetError(`The connection was lost. ${this.#look()}`)
+  }
+
+  #look(): string {
+    return (
+      'The command may still be running in the box. ' +
+      `Before you run it again, look with:\n  ocbox ssh --on box:${this.#box} "ps -ef"`
     )
+  }
+
+  /** The same refusal, for a command that was started or may have been. */
+  #mayRun(error: unknown): unknown {
+    if (!(error instanceof AccountError)) return error
+    const message = `${error.message}\n${this.#look()}`
+    return error instanceof ApiError
+      ? new ApiError(error.status, error.reason, message, error.paths)
+      : new AccountError(message)
   }
 
   /**
@@ -370,8 +392,11 @@ class Box implements Machine {
           // A stopped box answers 503 for as long as it is stopped.
           const down = error instanceof ApiError && error.status === 503
           if (down && interruption?.reason === 'box_stopped') throw this.#lost(interruption)
-          if (refused(error))
-            throw error instanceof ApiError && interruption ? this.#lost(interruption) : error
+          if (refused(error)) {
+            if (error instanceof ApiError && interruption) throw this.#lost(interruption)
+            // Without a name, the start that was refused has said it already.
+            throw id === undefined ? error : this.#mayRun(error)
+          }
           if (Date.now() - good > PATIENCE.lostMs) throw this.#lost(interruption)
           await sleep(pause, undefined, { signal })
           pause = Math.min(pause * 2, RECONNECT_MOST_MS)
@@ -431,18 +456,20 @@ class Box implements Machine {
   async #poll(execution: string, output: Output, signal: AbortSignal): Promise<RunOutcome> {
     // What a live answer already showed is not shown again.
     const shown = { stdout: output.shown('stdout'), stderr: output.shown('stderr') }
+    const follow = <Answer>(ask: () => Promise<Answer>): Promise<Answer> =>
+      this.#persist(ask, signal).catch((error: unknown) => {
+        throw refused(error) ? this.#mayRun(error) : error
+      })
     let seen = -1
     let cursor: string | null = null
     for (;;) {
       let ended = false
       for (let more = true; more; ) {
         const after: string = cursor === null ? '' : `&cursor=${encodeURIComponent(cursor)}`
-        const page = await this.#persist(
-          () =>
-            this.#api.call<EventPage>('GET', `executions/${execution}/events?limit=100${after}`, {
-              signal,
-            }),
-          signal,
+        const page = await follow(() =>
+          this.#api.call<EventPage>('GET', `executions/${execution}/events?limit=100${after}`, {
+            signal,
+          }),
         )
         for (const { sequence, kind, message } of page.data) {
           if (sequence <= seen) continue
@@ -456,10 +483,7 @@ class Box implements Machine {
       }
       if (ended) break
       // Asking for the command is also what moves its bookkeeping on.
-      await this.#persist(
-        () => this.#api.call('GET', `executions/${execution}`, { signal }),
-        signal,
-      )
+      await follow(() => this.#api.call('GET', `executions/${execution}`, { signal }))
       await sleep(POLL_MS, undefined, { signal })
     }
     const result = await this.#persist(
