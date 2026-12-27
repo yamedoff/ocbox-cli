@@ -13,7 +13,7 @@ import { createServer, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Api } from '../../src/account/api.js'
 import { createBox, hoursLeft, restBox, startBox } from '../../src/account/boxes.js'
 import { signInWithBrowser, signOut } from '../../src/account/browser-sign-in.js'
@@ -31,12 +31,7 @@ import { INSTALL_LINE, olderThan } from '../../src/account/version.js'
 import { runOnMachine } from '../../src/project/run.js'
 import { hashOf } from '../../src/project/scan.js'
 import { openBox, PATIENCE, sshConfig } from '../../src/targets/box.js'
-import {
-  type Changes,
-  type RunOutcome,
-  TargetError,
-  UnclearError,
-} from '../../src/targets/contract.js'
+import { type Changes, type RunOutcome, TargetError } from '../../src/targets/contract.js'
 
 interface Call {
   readonly line: string
@@ -218,7 +213,7 @@ describe('a hosted box', () => {
         request.socket.destroy()
       })
       await expect(run({ write: many })).rejects.toThrow(
-        new UnclearError(
+        new TargetError(
           'The box did not confirm that it took the files, so the command did not run. Run it again: ocbox then finds out what arrived.',
         ),
       )
@@ -735,7 +730,7 @@ describe('a hosted box', () => {
       let ran: number
       let root: string
       /** What becomes of each start: it takes effect or not, and is answered or not. */
-      let fate: 'answered' | 'arrived' | 'lost'
+      let fate: 'answered' | 'arrived' | 'lost' | 'quiet'
       beforeEach(() => {
         PATIENCE.startMs = 300
         PATIENCE.lostMs = 300
@@ -771,10 +766,11 @@ describe('a hosted box', () => {
           const said = done.get(call.key) ?? execute(call)
           done.set(call.key, said)
           if (fate === 'arrived') response.destroy()
+          else if (fate === 'quiet') response.write(begun)
           else response.end(begun + said)
         }
       })
-      const go = async () => {
+      const go = async (signal = new AbortController().signal) => {
         const machine = await openBox('ses_1', { root, environment })
         return runOnMachine({
           root,
@@ -783,11 +779,27 @@ describe('a hosted box', () => {
           command: 'x',
           folder: '',
           replace: false,
-          signal: new AbortController().signal,
+          signal,
           stdout: () => {},
           stderr: () => {},
         })
       }
+
+      it('sends an undo after the caller stopped a command that had said nothing', async () => {
+        writeFileSync(join(root, 'a.txt'), 'one')
+        await go()
+        writeFileSync(join(root, 'a.txt'), 'two')
+        fate = 'quiet'
+        const stop = new AbortController()
+        const stopped = go(stop.signal)
+        await vi.waitFor(() => expect(there.get('a.txt')).toBe('two'))
+        stop.abort()
+        await expect(stopped).rejects.toThrow()
+        fate = 'answered'
+        writeFileSync(join(root, 'a.txt'), 'one')
+        expect(await go()).toEqual({ kind: 'finished', exitCode: 0 })
+        expect(there.get('a.txt')).toBe('one')
+      })
 
       it.each(['arrived', 'lost'] as const)(
         'says so, sends it under one key only, and later finds out: %s',
@@ -799,7 +811,7 @@ describe('a hosted box', () => {
           calls = []
           fate = how
           const failed = await go().catch((error: unknown) => error)
-          expect(failed).toBeInstanceOf(UnclearError)
+          expect(failed).toBeInstanceOf(TargetError)
           expect((failed as Error).message).toMatch(LOST)
           expect(calls.length).toBeGreaterThan(1)
           expect(new Set(calls.map(({ key }) => key)).size).toBe(1)
@@ -819,7 +831,7 @@ describe('a hosted box', () => {
         await go()
         writeFileSync(join(root, 'a.txt'), 'two')
         fate = 'arrived'
-        await expect(go()).rejects.toThrow(UnclearError)
+        await expect(go()).rejects.toThrow(TargetError)
         fate = 'answered'
         there.set('a.txt', 'mine')
         writeFileSync(join(root, 'a.txt'), 'three')
@@ -828,14 +840,14 @@ describe('a hosted box', () => {
       })
     })
 
-    it('does not know what arrived when the caller stops before the command said anything', async () => {
+    it('stops the command also when it had said nothing', async () => {
       const stop = new AbortController()
       answer = ({ line }) =>
         line === START
           ? (response) => void response.write(begun, () => setTimeout(() => stop.abort(), 50))
           : [200, {}]
       const changes = { write: [file('a.txt', null)] }
-      await expect(run(changes, { signal: stop.signal })).rejects.toThrow(UnclearError)
+      await expect(run(changes, { signal: stop.signal })).rejects.toThrow()
       expect(calls.at(-1)?.line).toBe('POST /v1/executions/exe_1/cancel')
     })
 

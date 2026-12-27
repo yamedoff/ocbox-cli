@@ -1,8 +1,14 @@
 import {
   chmodSync,
+  cpSync,
+  existsSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
+  readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   utimesSync,
@@ -10,16 +16,18 @@ import {
 } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { changesToSend } from '../../src/project/changes.js'
 import { isSecret } from '../../src/project/ignore.js'
+import { pullFromMachine } from '../../src/project/pull.js'
 import { runOnMachine } from '../../src/project/run.js'
 import { hashOf, projectRoot, scanProject } from '../../src/project/scan.js'
 import { SentFiles } from '../../src/project/sent.js'
-import { type Machine, UnclearError } from '../../src/targets/contract.js'
+import { type Machine, type MachineFile, TargetError } from '../../src/targets/contract.js'
 import { parseSshAddress } from '../../src/targets/ssh.js'
 import { readTar, writeTar } from '../../src/targets/tar.js'
 import { parseOptions } from '../../src/verbs/options.js'
+import { refused } from '../../src/verbs/project.js'
 
 const windows = process.platform === 'win32'
 let root: string
@@ -174,7 +182,9 @@ describe('what changed', () => {
 
 describe('after a push without an answer', () => {
   let there: Map<string, string>
-  let answers: ('arrived' | 'lost' | 'ok')[]
+  /** What becomes of each push that is not refused. */
+  let answers: ('arrived' | 'lost' | 'killed' | 'slow' | 'ok')[]
+  let slow: Promise<void>
   let state: string
   beforeEach(() => {
     there = new Map()
@@ -186,31 +196,52 @@ describe('after a push without an answer', () => {
     const text = there.get(path)
     return text === undefined ? null : hashOf(Buffer.from(text))
   }
+  const here = (path: string) =>
+    existsSync(join(root, path)) ? readFileSync(join(root, path), 'utf8') : undefined
+  const remove = (path: string) => rmSync(join(root, path), { force: true })
   const machine = {
     id: 'box:1',
     run: async ({ changes: { write: files, remove }, applied }) => {
-      const answer = answers.shift() ?? 'ok'
-      if (answer === 'lost') throw new UnclearError('no answer')
       const paths = [
-        ...files.filter(({ path, base, hash }) => ![base, hash, 'any'].includes(now(path))),
+        ...files.filter(
+          ({ path, base, hash }) => base !== 'any' && ![base, hash].includes(now(path)),
+        ),
         ...remove.filter(({ path, base }) => there.has(path) && ![now(path), 'any'].includes(base)),
       ].map(({ path }) => path)
       if (paths.length > 0) return { kind: 'refused', paths }
+      const answer = answers.shift() ?? 'ok'
+      if (answer === 'lost') throw new TargetError('no answer')
+      // What is on the disk now is all that a killed ocbox leaves.
+      if (answer === 'killed') cpSync(state, `${state}-left`, { recursive: true })
       for (const { path, content } of files) there.set(path, content.toString())
       for (const { path } of remove) there.delete(path)
-      if (answer === 'arrived') throw new UnclearError('no answer')
+      if (answer === 'arrived') throw new TargetError('no answer')
+      if (answer === 'slow') await slow
       applied()
-      return { kind: 'finished', exitCode: 0 }
+      if (answer !== 'killed') return { kind: 'finished', exitCode: 0 }
+      rmSync(state, { recursive: true })
+      renameSync(`${state}-left`, state)
+      throw new TargetError('no answer')
     },
-  } as Pick<Machine, 'id' | 'run'> as Machine
-  const go = () =>
+    read: async (choose: (files: readonly MachineFile[]) => readonly string[]) => {
+      const all = [...there.keys()].map((path) => ({
+        path,
+        hash: now(path) as string,
+        executable: false,
+      }))
+      return new Map(choose(all).map((path) => [path, Buffer.from(there.get(path) as string)]))
+    },
+  } as Pick<Machine, 'id' | 'run' | 'read'> as Machine
+  const pull = (replace = false) =>
+    pullFromMachine({ root, machine, state, replace, signal: new AbortController().signal })
+  const go = (replace = false) =>
     runOnMachine({
       root,
       machine,
       state,
       command: 'x',
       folder: '',
-      replace: false,
+      replace,
       signal: new AbortController().signal,
       stdout: () => {},
       stderr: () => {},
@@ -259,6 +290,260 @@ describe('after a push without an answer', () => {
     expect(await go()).toEqual({ kind: 'refused', paths: ['edited'] })
     expect(there.get('edited')).toBe('mine')
   })
+
+  const unanswered = async (answer: 'arrived' | 'lost' | 'killed') => {
+    answers = [answer]
+    await expect(go()).rejects.toThrow('no answer')
+    expect(answers).toEqual([])
+  }
+  const finished = { kind: 'finished', exitCode: 0 }
+
+  it.each(['arrived', 'lost', 'killed'] as const)('sends an undo: %s', async (fault) => {
+    write('a', 'one')
+    await go()
+    write('a', 'two')
+    await unanswered(fault)
+    write('a', 'one')
+    expect(await go()).toEqual(finished)
+    expect(there.get('a')).toBe('one')
+  })
+
+  it.each(['arrived', 'killed'] as const)(
+    'sends a file deleted then and restored later: %s',
+    async (fault) => {
+      write('gone', 'one')
+      write('a', 'one')
+      await go()
+      remove('gone')
+      write('a', 'two')
+      await unanswered(fault)
+      write('a', 'three')
+      expect(await go()).toEqual(finished)
+      write('gone', 'one')
+      expect(await go()).toEqual(finished)
+      expect(there.get('gone')).toBe('one')
+    },
+  )
+
+  it('knows a file is gone after two such pushes', async () => {
+    write('gone', 'one')
+    write('a', 'one')
+    await go()
+    remove('gone')
+    write('a', 'two')
+    await unanswered('arrived')
+    write('a', 'three')
+    await unanswered('arrived')
+    write('gone', 'new')
+    write('a', 'four')
+    expect(await go()).toEqual(finished)
+    expect(Object.fromEntries(there)).toEqual({ gone: 'new', a: 'four' })
+  })
+
+  describe('with another run at the same time', () => {
+    let answer: () => void
+    beforeEach(async () => {
+      write('a', 'one')
+      write('b', 'one')
+      await go()
+      slow = new Promise((resolve) => {
+        answer = resolve
+      })
+      answers = ['slow']
+    })
+    const sent = () => vi.waitFor(() => expect(answers).toEqual([]))
+
+    it('keeps a doubt that the slower run never saw', async () => {
+      write('b', 'two')
+      const other = go()
+      await sent()
+      write('a', 'two')
+      await unanswered('arrived')
+      answer()
+      await other
+      write('a', 'one')
+      expect(await go()).toEqual(finished)
+      expect(there.get('a')).toBe('one')
+    })
+
+    it.each(['two', 'three'])('finds out which came last: %s', async (text) => {
+      write('a', 'two')
+      const other = go()
+      await sent()
+      write('a', text)
+      expect(await go()).toEqual(finished)
+      answer()
+      await other
+      expect(new SentFiles(state, root, 'box:1').unclear).toHaveLength(text === 'two' ? 0 : 1)
+      write('a', 'one')
+      expect(await go()).toEqual(finished)
+      expect(there.get('a')).toBe('one')
+      expect(new SentFiles(state, root, 'box:1').unclear).toEqual([])
+    })
+
+    it('does not take back what the faster run sent', async () => {
+      write('b', 'two')
+      const other = go()
+      await sent()
+      // As if this one had started before the other wrote down its push.
+      const record = new SentFiles(state, root, 'box:1')
+      const { files } = await scanProject(root, new Map())
+      const a = { hash: hashOf(Buffer.from('two')), executable: false, size: 3, modified: 0 }
+      record.unclear = []
+      record.answered(record.doubt(new Map([['a', a.hash]])), new Map([...files, ['a', a]]))
+      answer()
+      await other
+      expect(new SentFiles(state, root, 'box:1').files.get('a')?.hash).toBe(a.hash)
+    })
+  })
+
+  it('still knows after many runs that were refused or had no answer', async () => {
+    write('a', 'one')
+    write('b', 'one')
+    await go()
+    write('a', 'two')
+    await unanswered('arrived')
+    for (let at = 0; at < 20; at += 1) {
+      write('a', `lost ${Math.min(at, 6)}`)
+      await unanswered('lost')
+    }
+    there.set('b', 'mine')
+    for (let at = 0; at < 12; at += 1) {
+      write('b', `${at}`)
+      expect(await go()).toEqual({ kind: 'refused', paths: ['b'] })
+    }
+    write('a', 'one')
+    there.set('b', 'one')
+    expect(await go()).toEqual(finished)
+    expect(Object.fromEntries(there)).toEqual({ a: 'one', b: '11' })
+  })
+
+  it('refuses rather than guess once there were too many', async () => {
+    write('a', 'one')
+    await go()
+    write('a', 'arrived')
+    await unanswered('arrived')
+    for (let at = 0; at < 12; at += 1) {
+      write('a', `${at}`)
+      answers = ['lost']
+      await go().catch(() => undefined)
+    }
+    answers = []
+    write('a', 'one')
+    expect(await go()).toEqual({ kind: 'refused', paths: ['a'] })
+    expect(await go(true)).toEqual(finished)
+    expect(there.get('a')).toBe('one')
+  })
+
+  describe('pull', () => {
+    beforeEach(async () => {
+      write('a', 'one')
+      write('b', 'one')
+      write('gone', 'one')
+      await go()
+      write('a', 'two')
+      write('b', 'two')
+      remove('gone')
+      await unanswered('killed')
+    })
+
+    it.each([false, true])(
+      'takes nothing back that was sent from here, force: %s',
+      async (force) => {
+        write('a', 'one')
+        write('b', 'three')
+        write('gone', 'one')
+        expect(await pull(force)).toEqual({ written: [], removed: [], conflicts: [], skipped: [] })
+        expect([here('a'), here('b'), here('gone')]).toEqual(['one', 'three', 'one'])
+        expect(await go()).toEqual(finished)
+        expect(Object.fromEntries(there)).toEqual({ a: 'one', b: 'three', gone: 'one' })
+      },
+    )
+
+    it('brings a real edit, and the next run goes on from it', async () => {
+      there.set('a', 'mine')
+      for (const text of ['one', 'two']) {
+        write('a', text)
+        expect(await pull()).toMatchObject({ written: [], conflicts: ['a'] })
+      }
+      // What is still in doubt about `b` says nothing about `a` any more.
+      write('b', 'three')
+      expect(await pull(true)).toMatchObject({ written: ['a'], conflicts: [] })
+      expect(here('a')).toBe('mine')
+      write('a', 'four')
+      expect(await go()).toEqual(finished)
+      expect(Object.fromEntries(there)).toEqual({ a: 'four', b: 'three' })
+    })
+  })
+
+  it('never keeps an old file, loses an edit or refuses without one: random steps', async () => {
+    const paths = ['a', 'b', 'c', 'd']
+    for (let round = 1; round <= 60; round += 1) {
+      let seed = round * 7919
+      const random = (below: number) => {
+        seed = (seed * 48271) % 2147483647
+        return seed % below
+      }
+      const one = <Item>(items: readonly Item[]) => items[random(items.length)] as Item
+      there.clear()
+      rmSync(state, { recursive: true, force: true })
+      for (const path of paths) write(path, 'v0')
+      const edits = new Map<string, string>()
+      const trail: string[] = []
+      answers = []
+      await go()
+      for (let step = 1; step <= 14; step += 1) {
+        for (let more = random(3); more >= 0; more -= 1) {
+          const path = one(paths)
+          const text = one([undefined, 'v0', `v${step}.${more}`])
+          if (text === undefined) remove(path)
+          else write(path, text)
+          trail.push(`${path}=${text}`)
+        }
+        if (round % 2 === 0 && random(6) === 0) {
+          const path = one(paths)
+          edits.set(path, `mine${step}`)
+          there.set(path, `mine${step}`)
+          trail.push(`there ${path}=mine${step}`)
+        }
+        answers = [one(['arrived', 'lost', 'killed', 'ok', 'ok'] as const)]
+        trail.push(`${answers[0]}`)
+        const result = await go().catch(() => undefined)
+        const about = `round ${round}: ${trail.join(', ')}`
+        for (const [path, text] of edits) expect(there.get(path), about).toBe(text)
+        if (result?.kind === 'refused') {
+          expect(
+            result.paths.some((path) => edits.has(path)),
+            about,
+          ).toBe(true)
+          answers = []
+          expect(await go(true)).toEqual(finished)
+          // An edit of a file that did not change here stays also then.
+          for (const [path, text] of edits) if (there.get(path) !== text) edits.delete(path)
+        }
+        if (result === undefined) continue
+        for (const path of paths)
+          if (!edits.has(path)) expect(there.get(path), about).toBe(here(path))
+      }
+    }
+  })
+})
+
+it('says what to do about other versions on the machine', () => {
+  const said = vi.spyOn(process.stderr, 'write').mockReturnValue(true)
+  try {
+    expect(refused(['a.txt', 'b.txt'])).toBe(125)
+    expect(said.mock.calls.join('')).toBe(
+      `ocbox: the command did not run. The machine has other versions of these files than ocbox last sent:
+  a.txt
+  b.txt
+Nothing was replaced. If you did not change them there, \`ocbox run --force …\` sends yours.
+To see the machine's version first, use \`ocbox ssh\`. \`ocbox pull --force\` would replace yours.
+`,
+    )
+  } finally {
+    said.mockRestore()
+  }
 })
 
 it('goes on when files are deleted while the project is read', async () => {
@@ -284,6 +569,68 @@ it('remembers what each machine got, and keeps two savers apart', () => {
   one.save(new Map(), ['a'])
   expect([...new SentFiles(root, '/project', 'ssh:a').files.keys()]).toEqual(['__proto__'])
   expect(new SentFiles(root, '/project', 'ssh:b').files.size).toBe(0)
+})
+
+describe('the record of a push without an answer', () => {
+  const hash = (letter: string) => letter.repeat(64)
+  const file = { hash: hash('a'), executable: false, size: 1, modified: 2 }
+  const open = () => new SentFiles(root, '/project', 'ssh:a')
+  const saved = () => {
+    const [name = '', ...others] = readdirSync(root)
+    expect(others).toEqual([])
+    return join(root, name)
+  }
+
+  it('makes an older ocbox, which knows no doubts, ask instead of skip', () => {
+    open().save(new Map(['same', 'a', 'gone'].map((path) => [path, file] as const)), [])
+    open().doubt(
+      new Map([
+        ['a', hash('b')],
+        ['gone', null],
+        ['new', hash('b')],
+      ]),
+    )
+    const { files } = JSON.parse(readFileSync(saved(), 'utf8'))
+    expect(files.same[0]).toBe(file.hash)
+    // No file has this hash or size, so it reads each of them, and the machine refuses the base.
+    for (const path of ['a', 'gone', 'new']) expect(files[path]).toEqual([hash('0'), 0, -1, 0])
+    expect(open().files).toEqual(
+      new Map(['same', 'a', 'gone'].map((path) => [path, file] as const)),
+    )
+  })
+
+  it('reads the record of an older ocbox, also one that dropped the doubts', () => {
+    open().doubt(new Map([['a', hash('b')]]))
+    const record = JSON.parse(readFileSync(saved(), 'utf8'))
+    const { unclear: _, ...older } = record
+    older.files.b = [hash('c'), 1, 3, 4]
+    writeFileSync(saved(), JSON.stringify(older))
+    expect(open().unclear).toEqual([])
+    expect(open().files.get('b')).toEqual({
+      hash: hash('c'),
+      executable: true,
+      size: 3,
+      modified: 4,
+    })
+    // Not known to be missing there, so an undo is not taken for done.
+    expect(open().files.get('a')?.hash).toBe(hash('0'))
+  })
+
+  it('replaces the record in one step', () => {
+    open().save(new Map([['a', file]]), [])
+    const before = readFileSync(saved(), 'utf8')
+    linkSync(saved(), join(root, 'held'))
+    open().doubt(new Map([['a', hash('b')]]))
+    expect(readFileSync(join(root, 'held'), 'utf8')).toBe(before)
+  })
+
+  it('stops when the record is there but cannot be read', () => {
+    open().save(new Map([['a', file]]), [])
+    const path = saved()
+    rmSync(path)
+    mkdirSync(path)
+    expect(open).toThrow(/EISDIR|EPERM|EACCES/u)
+  })
 })
 
 it('reads back the archive it writes, with long names', () => {

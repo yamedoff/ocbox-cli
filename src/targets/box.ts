@@ -21,7 +21,6 @@ import {
   type RunOutcome,
   type RunRequest,
   TargetError,
-  UnclearError,
 } from './contract.js'
 import { ShellMachine } from './shell-machine.js'
 
@@ -219,25 +218,12 @@ class Box implements Machine {
         id = named
       })
     } catch (error) {
-      let why: unknown = error
       if (request.signal.aborted) {
-        try {
-          // Perhaps before any answer: the same key says which command to stop.
-          if (id === undefined) id = ((await start(false)) as { answer: Execution }).answer.id
-          await this.#cancel(id)
-        } catch (failed) {
-          why = failed
-        }
+        // Perhaps before any answer: the same key says which command to stop.
+        if (id === undefined) id = ((await start(false)) as { answer: Execution }).answer.id
+        await this.#cancel(id)
       }
-      // Remembered, so that the next run finds out what arrived. This one never sends it again.
-      const reached =
-        id !== undefined ||
-        request.signal.aborted ||
-        why instanceof TargetError ||
-        (why instanceof ApiError && why.status >= 500)
-      if (reached && output.unclear)
-        throw new UnclearError(why instanceof Error ? why.message : `${why}`, { cause: why })
-      throw why
+      throw error
     }
   }
 
@@ -291,7 +277,7 @@ class Box implements Machine {
         await sleep(500 * attempt)
       }
     }
-    throw new UnclearError(
+    throw new TargetError(
       'The box did not confirm that it took the files, so the command did not run. Run it again: ocbox then finds out what arrived.',
     )
   }
@@ -592,7 +578,6 @@ class Shown {
 class Output {
   readonly #received = { stdout: new Shown(), stderr: new Shown() }
   readonly #request: RunRequest
-  readonly #files: boolean
   #applied = false
   #mayRefuse: boolean
   #held = Buffer.alloc(0)
@@ -600,13 +585,7 @@ class Output {
   /** `files`: some go with the command, so the box may refuse them. */
   constructor(request: RunRequest, files: boolean) {
     this.#request = request
-    this.#files = files
     this.#mayRefuse = files
-  }
-
-  /** Whether files went along and nothing told yet if the box took them. */
-  get unclear(): boolean {
-    return this.#files && !this.#applied && !this.#held.toString().startsWith(REFUSED)
   }
 
   add(stream: 'stdout' | 'stderr', piece: Buffer): void {
