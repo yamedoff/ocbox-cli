@@ -981,7 +981,7 @@ paths:
     post:
       operationId: pushSourceFiles
       summary: Push a small source tree in one call
-      description: "Requires a ses_ session. Without remove, the files are the whole project tree; send every project file each time. With remove, even an empty one, the request names only what changed; the last paragraph describes that. Files an earlier push wrote that the request leaves out are removed from the box, while files created in the box by commands are kept. A push that would replace or remove a file the box changed or made is refused with SYNC_CONFLICT (box_edited, with the paths) and applies nothing. A tree that carries a .gitignore follows it with git's rules (root and nested files, negation, directory rules) and the built-in ignore list does not apply at all, so .env files and keys the .gitignore does not name ARE uploaded. A tree with none skips what the CLI's built-in ignore list covers (.git, dependency/build/cache directories, .env*, key material and credential stores), except .env.example, .env.sample and .env.template, which are sent. Skipped paths are counted in the OCB-Ignored-Paths response header, never as a body field; a browser reads that header because the API lists it in access-control-expose-headers. force: true sends everything except .git, .env files and keys included. The server builds the canonical CAS v2 manifest and pages, stores the blobs itself, applies the tree and returns the apply state. At most 200 files and 2 MiB decoded in total; use planSourceCas/applySourceCas for larger trees. Retry the identical request key and body after response loss. When remove is present, files are the ones to write, remove the ones to delete, and every file named in neither stays as it is. Each may carry base, the SHA-256 of the version you believe the box has; the box refuses the whole request with SYNC_CONFLICT (box_edited, with the paths) when it holds anything else, and applies all of it or nothing. A file that already has the new content is accepted, and a folder or a link in the place of a file is always refused. No ignore list applies, nothing under .git may be named, force is not allowed, and the 200 files include the removed ones. A box that cannot take changes this way answers SESSION_STATE_CONFLICT (api_source_changes_unavailable). That request applied nothing, but an earlier send of the same one may have."
+      description: "Requires a ses_ session. Without remove, the files are the whole project tree; send every project file each time. With remove, even an empty one, the request names only what changed; the last paragraph describes that. Files an earlier push wrote that the request leaves out are removed from the box, while files created in the box by commands are kept. A push that would replace or remove a file the box changed or made is refused with SYNC_CONFLICT (box_edited, with the paths) and applies nothing. To replace or remove them all the same, send the push again with a new key and the conflictVersions entries of the refusal as replace; when the refusal has a planId instead, apply that plan with overwriteBoxEdits. A tree that carries a .gitignore follows it with git's rules (root and nested files, negation, directory rules) and the built-in ignore list does not apply at all, so .env files and keys the .gitignore does not name ARE uploaded. A tree with none skips what the CLI's built-in ignore list covers (.git, dependency/build/cache directories, .env*, key material and credential stores), except .env.example, .env.sample and .env.template, which are sent. Skipped paths are counted in the OCB-Ignored-Paths response header, never as a body field; a browser reads that header because the API lists it in access-control-expose-headers. force: true sends everything except .git, .env files and keys included. The server builds the canonical CAS v2 manifest and pages, stores the blobs itself, applies the tree and returns the apply state. At most 200 files and 2 MiB decoded in total; use planSourceCas/applySourceCas for larger trees. Retry the identical request key and body after response loss. When remove is present, files are the ones to write, remove the ones to delete, and every file named in neither stays as it is. Each may carry base, the SHA-256 of the version you believe the box has; the box refuses the whole request with SYNC_CONFLICT (box_edited, with the paths) when it holds anything else, and applies all of it or nothing. A file that already has the new content is accepted, and a folder or a link in the place of a file is always refused. No ignore list applies, nothing under .git may be named, force is not allowed, and the 200 files include the removed ones. A box that cannot take changes this way answers SESSION_STATE_CONFLICT (api_source_changes_unavailable). That request applied nothing, but an earlier send of the same one may have."
       tags:
         - Source
       parameters:
@@ -2625,6 +2625,23 @@ components:
           schema:
             $ref: "#/components/schemas/BillingLimitRequestAccepted"
   schemas:
+    SourceFileVersion:
+      type: object
+      additionalProperties: false
+      required:
+        - path
+        - base
+      properties:
+        path:
+          type: string
+          minLength: 1
+          maxLength: 4096
+        base:
+          type:
+            - string
+            - "null"
+          pattern: ^[a-f0-9]{64}$
+          description: The SHA-256 of the file as the box has it, or null when the box deleted it.
     SourceFilesPushRequest:
       type: object
       additionalProperties: false
@@ -2664,6 +2681,12 @@ components:
                   - "null"
                 pattern: ^[a-f0-9]{64}$
                 description: Only with remove. The SHA-256 of the version this file replaces, or null when the box should not have the file yet. Absent replaces any file that is there, but never a folder or a link. A file that already has the new content is accepted whatever base says.
+        replace:
+          type: array
+          maxItems: 2000
+          description: Only without remove. The files edited in the box that this push may replace or remove, each only while the box still has the version named; take them from conflictVersions of the refusal. Send these entries together with the ones you sent before; for the same path the newest counts. A refusal lists at most 50, and conflictCount is the full number. At most 400 different paths. An edit that is not named, or changed again, refuses the push as before.
+          items:
+            $ref: "#/components/schemas/SourceFileVersion"
         remove:
           type: array
           maxItems: 200
@@ -3374,6 +3397,12 @@ components:
           type: integer
           minimum: 1
           description: The exact number of edited files behind conflictPaths, which may list fewer.
+        conflictVersions:
+          type: array
+          maxItems: 50
+          description: "What the box holds of the files in conflictPaths, when pushSourceFiles refused a whole project. Send the entries of the files that may be replaced or removed back as replace. A path without an entry is a folder or a link now, or is inside a folder that is a link, and no push replaces it: move that folder or link itself away first. Absent when the box changed the files during the push; send it again with a new key."
+          items:
+            $ref: "#/components/schemas/SourceFileVersion"
         gpuAlternatives:
           type: array
           maxItems: 5
