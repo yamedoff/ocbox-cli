@@ -189,6 +189,19 @@ const read = async (
 }
 
 describe('reading a box for pull', () => {
+  it.skipIf(windows)('asks a service that cannot serve it only once, then uses SSH', async () => {
+    put('a.txt', 'over ssh')
+    const busy: Reply = [503, { error: { code: 'UNAVAILABLE', message: 'Not now.' } }]
+    const there = new Map<string, Served>([['a.txt', served('over ssh')]])
+    answer = fake(there, { list: () => busy })
+    expect((await read(() => ['a.txt'])).get('a.txt')?.toString()).toBe('over ssh')
+    expect(listCalls()).toHaveLength(1)
+    answer = fake(there, { read: () => busy })
+    expect((await read(() => ['a.txt'])).get('a.txt')?.toString()).toBe('over ssh')
+    expect(readCalls()).toHaveLength(1)
+    expect(sshCalls()).toBe(2)
+  })
+
   it('reads changed files with one list call and one read call, and no SSH', async () => {
     const there = new Map<string, Served>([
       ['a.txt', served('one')],

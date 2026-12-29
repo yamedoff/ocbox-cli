@@ -9,6 +9,8 @@ const MAX_FILE = 2.5 * 1024 * 1024
 const MAX_TOTAL = 12 * 1024 * 1024
 const MAX_PATHS = 500
 const MAX_AT_ONCE = 3
+/** SSH takes over when the service is busy or silent, so neither is waited for. */
+const PATIENCE = { once: true, timeoutMs: 15_000 }
 
 interface Listed extends MachineFile {
   readonly size: number
@@ -125,6 +127,7 @@ async function readGroups(
         const answer = await api.call<unknown>('POST', `sessions/${box}/source/read`, {
           body: { kind: 'read', paths: group },
           signal: combined,
+          ...PATIENCE,
         })
         if (failing === undefined) accept(group, answer, files)
       } catch (error) {
@@ -156,6 +159,7 @@ export async function readBoxFiles(options: {
     const answer = await api.call<unknown>('POST', `sessions/${box}/source/read`, {
       body: { kind: 'list', skip: SKIPPED },
       signal,
+      ...PATIENCE,
     })
     listed = listedFrom(answer)
   } catch (error) {
