@@ -102,7 +102,7 @@ function gpuWords(spec: BoxSpec): string | undefined {
 }
 
 /** The shape and price as a create note shows them. Fields left out print nothing. */
-function shapeLine(spec: BoxSpec): string {
+export function shapeLine(spec: BoxSpec): string {
   const parts: string[] = []
   if (spec.cpu !== undefined) parts.push(`${spec.cpu} CPU`)
   if (spec.memoryGib !== undefined) parts.push(`${spec.memoryGib} GB`)
