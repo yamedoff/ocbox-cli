@@ -15,7 +15,7 @@ security:
 tags:
   - name: Projects
   - name: Environments
-  - name: Sizes
+  - name: Boxes
   - name: Sessions
   - name: Operations
   - name: Executions
@@ -61,41 +61,48 @@ x-error-codes:
   UNSUPPORTED_MEDIA_TYPE: 415
   VALIDATION_ERROR: 422
 paths:
-  /sizes:
+  /box-options:
     get:
-      operationId: listSizes
+      operationId: getBoxOptions
       tags:
-        - Sizes
-      summary: List the box sizes the caller's plan offers.
-      description: "Returns the catalog sizes the authenticated owner's plan offers, in the order the plan lists them. Each size carries its id, GPU type and count, CPU, memory, disk, maximum lifetime and hourly price. Provider names, provider snapshots, organizations, regions and spot detail are never returned. GPU boxes are spot capacity and can be taken back by the provider at any time without notice; save work off the box. Next: create a session with requestedSpec.sizeId from this list; its requestedSpec.lifetimeSeconds must not exceed the size's maxLifetimeSeconds."
+        - Boxes
+      summary: List what the caller's plan allows a box to ask for.
+      description: Read-only. Answers the range, default and longest lifetime of each box field, the GPU types the plan offers with their counts, per-GPU shape and price, and two priced CPU examples. box_check prices a request without creating anything. Nothing is reserved.
       responses:
         "200":
-          $ref: "#/components/responses/BoxSizePage"
+          $ref: "#/components/responses/BoxOptions"
         "401":
           $ref: "#/components/responses/Unauthenticated"
         "429":
           $ref: "#/components/responses/RateLimited"
         "503":
           $ref: "#/components/responses/ServiceUnavailable"
-  /gpu-check:
-    get:
-      operationId: checkGpuSpec
+  /box-check:
+    post:
+      operationId: checkBox
+      x-idempotency: none
       tags:
-        - Sizes
-      summary: Check whether a GPU box can be created now.
-      description: Read-only. Answers with the matching size and price, or with every problem, what is available now and alternatives the caller's plan offers. GPU boxes are spot capacity and can be taken back by the provider at any time without notice; save work off the box. Nothing is reserved.
-      parameters:
-        - $ref: "#/components/parameters/GpuType"
-        - $ref: "#/components/parameters/GpuCount"
-        - $ref: "#/components/parameters/GpuLifetimeSeconds"
-        - $ref: "#/components/parameters/GpuCpu"
-        - $ref: "#/components/parameters/GpuMemoryMib"
-        - $ref: "#/components/parameters/GpuDiskGib"
+        - Boxes
+      summary: Check whether the plan allows exactly this box and what it costs.
+      description: "Read-only. Takes the same requestedSpec as session_create and answers ok true with the exact box and its customer price, or ok false with the reason, the next step and every problem. It does not check your balance, the plan hours you have already used or how many boxes you are running; a GPU box also reports whether free capacity is available now, and names free alternatives when it is not. Nothing is reserved. Next: session_create with the same requestedSpec."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              description: The box request to check. It takes the same requestedSpec as session_create; {} checks your plan's default box.
+              properties:
+                requestedSpec:
+                  $ref: "#/components/schemas/BoxRequest"
       responses:
         "200":
-          $ref: "#/components/responses/GpuCheck"
+          $ref: "#/components/responses/BoxCheck"
         "401":
           $ref: "#/components/responses/Unauthenticated"
+        "415":
+          $ref: "#/components/responses/ProductUnsupportedMediaType"
         "422":
           $ref: "#/components/responses/ValidationError"
         "429":
@@ -369,7 +376,7 @@ paths:
       operationId: createSession
       tags:
         - Sessions
-      description: Accepts a durable create intent and admission. Returns within an 8 second provisioning budget with an operation and session snapshot; a fast completion uses the same 202 shape. Poll the operation Location or getSession until running or terminal failure. The hosted session starts in provisioning. A GPU box draws on spot capacity and can be taken back by the provider at any time without notice; save work off the box. A GPU create refused for capacity answers reasonCode gpu_unavailable or gpu_capacity_unknown and names the sizes free right now in error.gpuAlternatives.
+      description: Accepts a durable create intent and admission. Returns within an 8 second provisioning budget with an operation and session snapshot; a fast completion uses the same 202 shape. Poll the operation Location or getSession until running or terminal failure. The hosted session starts in provisioning. A GPU box draws on spot capacity and can be taken back by the provider at any time without notice; save work off the box. A GPU create refused for capacity answers reasonCode gpu_unavailable or gpu_capacity_unknown and names the GPU boxes free right now in error.gpuAlternatives.
       parameters:
         - $ref: "#/components/parameters/ProjectId"
         - $ref: "#/components/parameters/IdempotencyKey"
@@ -1939,61 +1946,6 @@ components:
         type: integer
         minimum: 0
   parameters:
-    GpuType:
-      name: gpuType
-      in: query
-      required: true
-      description: GPU type id, as listed by GET /v1/sizes.
-      schema:
-        type: string
-        minLength: 1
-        maxLength: 64
-        pattern: ^[a-z][a-z0-9_-]{0,63}$
-    GpuCount:
-      name: gpuCount
-      in: query
-      required: true
-      description: GPUs wanted in one box.
-      schema:
-        type: integer
-        minimum: 1
-        maximum: 64
-    GpuLifetimeSeconds:
-      name: lifetimeSeconds
-      in: query
-      required: false
-      description: Box lifetime wanted, in seconds.
-      schema:
-        type: integer
-        minimum: 1
-        maximum: 86400
-    GpuCpu:
-      name: cpu
-      in: query
-      required: false
-      description: vCPU count wanted. It applies only where custom GPU shapes are enabled for the account and is otherwise reported as not allowed.
-      schema:
-        type: integer
-        minimum: 1
-        maximum: 64
-    GpuMemoryMib:
-      name: memoryMib
-      in: query
-      required: false
-      description: Memory wanted, in MiB. It applies only where custom GPU shapes are enabled for the account and is otherwise reported as not allowed.
-      schema:
-        type: integer
-        minimum: 1
-        maximum: 262144
-    GpuDiskGib:
-      name: diskGib
-      in: query
-      required: false
-      description: Disk wanted, in GiB. It applies only where custom GPU shapes are enabled for the account and is otherwise reported as not allowed.
-      schema:
-        type: integer
-        minimum: 1
-        maximum: 1024
     LastEventId:
       name: Last-Event-ID
       in: header
@@ -2210,18 +2162,18 @@ components:
         application/json:
           schema:
             $ref: "#/components/schemas/Project"
-    GpuCheck:
-      description: Whether the GPU box can be created now, and what would work if not.
+    BoxOptions:
+      description: What the caller's plan allows a box to ask for.
       content:
         application/json:
           schema:
-            $ref: "#/components/schemas/GpuCheck"
-    BoxSizePage:
-      description: The box sizes the caller's plan offers, in plan order.
+            $ref: "#/components/schemas/BoxOptions"
+    BoxCheck:
+      description: Whether the plan allows exactly this box, and what it costs.
       content:
         application/json:
           schema:
-            $ref: "#/components/schemas/BoxSizePage"
+            $ref: "#/components/schemas/BoxCheck"
     ProjectPage:
       description: Opaque cursor page of projects.
       content:
@@ -3406,9 +3358,15 @@ components:
         gpuAlternatives:
           type: array
           maxItems: 5
-          description: The GPU sizes free right now, when a refused GPU create names them. Each carries only its size id and GPU type and count; the refusal never picks one, the caller chooses with requestedSpec.sizeId. Absent on every other refusal.
+          description: The GPU boxes free right now, when a refused GPU create or check names them. Each carries only its GPU type and count; the refusal never picks one, the caller chooses with requestedSpec.gpuType and requestedSpec.gpuCount. Absent on every other refusal.
           items:
             $ref: "#/components/schemas/GpuAlternative"
+        problems:
+          type: array
+          maxItems: 10
+          description: Every problem with a refused box request, at most 10, when the refusal is box_request_refused or the check refuses the shape. Absent on every other refusal.
+          items:
+            $ref: "#/components/schemas/BoxProblem"
         providerCode:
           type: string
           maxLength: 64
@@ -4350,194 +4308,326 @@ components:
           type: boolean
           enum:
             - true
-    BoxSizePrice:
+    BoxRequest:
       type: object
       additionalProperties: false
-      required:
-        - microUsdPerHour
+      description: What the box needs. Leave a field out for its default; {} gives your plan's default box. For a GPU box gpuType alone is enough. box_options lists what your plan allows; box_check prices a request without creating it.
       properties:
-        microUsdPerHour:
+        cpu:
           type: integer
-          minimum: 0
-          description: The size's hourly price in whole micro-USD; never negative.
-    BoxSize:
-      type: object
-      additionalProperties: false
-      required:
-        - id
-        - gpuType
-        - gpuCount
-        - cpuMillicores
-        - memoryBytes
-        - diskBytes
-        - maxLifetimeSeconds
-        - price
-      properties:
-        id:
-          type: string
-          minLength: 1
-          maxLength: 64
-          pattern: ^[a-z][a-z0-9_-]*$
+          minimum: 1
+          description: "vCPU. Left out: a CPU box takes the plan's default; a GPU box takes the GPU's default × count."
+        memoryGib:
+          type: integer
+          minimum: 1
+          description: "memory in GiB. Left out: a CPU box takes the plan's default; a GPU box takes the GPU's default × count."
+        diskGib:
+          type: integer
+          minimum: 1
+          description: "disk in GiB. Left out: a CPU box takes the plan's default; a GPU box takes the GPU's default × count."
         gpuType:
-          type:
-            - string
-            - "null"
-          maxLength: 64
-          description: The OCB-facing GPU type; null for a CPU size.
+          type: string
+          pattern: ^[a-z][a-z0-9_-]{0,63}$
+          description: "a type listed by box_options, for example h200. Left out: no GPU."
         gpuCount:
           type: integer
-          minimum: 0
-          maximum: 8
-        cpuMillicores:
-          type: integer
           minimum: 1
-        memoryBytes:
+          description: "number of GPUs. Left out: 1 when gpuType is given."
+        lifetimeSeconds:
           type: integer
-          minimum: 1
-        diskBytes:
-          type: integer
-          minimum: 1
-        maxLifetimeSeconds:
-          type: integer
-          minimum: 1
-          description: The longest life this size may run under the caller's plan.
-        price:
-          $ref: "#/components/schemas/BoxSizePrice"
-    GpuShape:
-      type: object
-      additionalProperties: false
-      required:
-        - type
-        - count
-      properties:
-        type:
-          type: string
-          maxLength: 64
-        count:
-          type: integer
-          minimum: 1
-    GpuCheckProblem:
+          minimum: 300
+          description: "the box is deleted after this. Left out: the longest your plan allows for this box."
+    BoxProblem:
       type: object
       additionalProperties: false
       required:
         - field
         - reason
         - message
-        - requested
-        - availableNow
       properties:
         field:
           type: string
-          enum:
-            - gpu.type
-            - gpu.count
-            - gpu
-            - lifetimeSeconds
-            - gpuHours
-            - cpu
-            - memory
-            - disk
+          minLength: 1
+          maxLength: 64
+          description: The request field the problem names, or requestedSpec when it names the whole request.
         reason:
           type: string
           enum:
-            - size_not_in_plan
-            - lifetime_over_limit
-            - gpu_budget_exhausted
-            - gpu_unavailable
-            - spec_not_allowed
+            - unknown_field
+            - wrong_type
+            - out_of_range
+            - not_offered
+            - needs_gpu_type
         message:
           type: string
-        requested:
-          type: string
-        availableNow:
-          type: array
-          items:
-            type: string
-    GpuAlternative:
-      type: object
-      additionalProperties: false
-      required:
-        - sizeId
-        - gpu
-      properties:
-        sizeId:
+          minLength: 1
+          maxLength: 512
+          description: What is wrong and what to send instead.
+        use:
           type: string
           minLength: 1
           maxLength: 64
-        gpu:
-          $ref: "#/components/schemas/GpuShape"
-    GpuCheckAlternative:
+          description: The field to send instead of an unknown one.
+        requested:
+          oneOf:
+            - type: number
+            - type: string
+          description: What was sent, when it is a finite number or a GPU type id.
+        min:
+          type: integer
+        max:
+          type: integer
+        values:
+          type: array
+          items:
+            oneOf:
+              - type: number
+              - type: string
+          description: The values the plan offers for this field.
+        limitedBy:
+          type: string
+          enum:
+            - plan
+            - catalog
+          description: plan when a bigger plan would allow the value; catalog when nobody can have it.
+    BoxOptions:
       type: object
       additionalProperties: false
       required:
-        - sizeId
-        - gpu
-        - maxLifetimeSeconds
-        - price
-        - capacityKnown
+        - cpuBox
+        - gpuTypes
       properties:
-        sizeId:
-          type: string
-        gpu:
-          $ref: "#/components/schemas/GpuShape"
-        maxLifetimeSeconds:
+        cpuBox:
+          type: object
+          additionalProperties: false
+          required:
+            - cpu
+            - memoryGib
+            - diskGib
+            - lifetimeSeconds
+            - examples
+          properties:
+            cpu:
+              $ref: "#/components/schemas/BoxRange"
+            memoryGib:
+              $ref: "#/components/schemas/BoxRange"
+            diskGib:
+              $ref: "#/components/schemas/BoxRange"
+            lifetimeSeconds:
+              $ref: "#/components/schemas/BoxRange"
+            examples:
+              type: array
+              items:
+                $ref: "#/components/schemas/BoxExample"
+        gpuTypes:
+          type: array
+          items:
+            $ref: "#/components/schemas/BoxGpuOption"
+    BoxRange:
+      type: object
+      additionalProperties: false
+      required:
+        - min
+        - max
+        - default
+      properties:
+        min:
           type: integer
           minimum: 1
-        price:
-          $ref: "#/components/schemas/BoxSizePrice"
-        capacityKnown:
+        max:
+          type: integer
+          minimum: 1
+        default:
+          type: integer
+          minimum: 1
+    BoxExample:
+      type: object
+      additionalProperties: false
+      required:
+        - cpu
+        - memoryGib
+        - diskGib
+        - usdPerHour
+        - planHoursPerHour
+      properties:
+        cpu:
+          type: integer
+          minimum: 1
+        memoryGib:
+          type: integer
+          minimum: 1
+        diskGib:
+          type: integer
+          minimum: 1
+        usdPerHour:
+          type: number
+          minimum: 0
+          description: What the customer pays while the box runs, in dollars an hour.
+        planHoursPerHour:
+          type: number
+          minimum: 0
+          description: How many plan hours one running hour uses, to two decimals.
+    BoxShape:
+      type: object
+      additionalProperties: false
+      required:
+        - cpu
+        - memoryGib
+        - diskGib
+      properties:
+        cpu:
+          type: integer
+          minimum: 1
+        memoryGib:
+          type: integer
+          minimum: 1
+        diskGib:
+          type: integer
+          minimum: 1
+    BoxGpuOption:
+      type: object
+      additionalProperties: false
+      required:
+        - gpuType
+        - gpuCounts
+        - perGpu
+        - adjustable
+        - lifetimeSeconds
+        - usdPerGpuHour
+      properties:
+        gpuType:
+          type: string
+          minLength: 1
+          maxLength: 64
+        gpuCounts:
+          type: array
+          items:
+            type: integer
+            minimum: 1
+        perGpu:
+          $ref: "#/components/schemas/BoxShape"
+        adjustable:
           type: boolean
-    GpuCheck:
+          description: False while CPU, memory and disk follow the GPU count.
+        lifetimeSeconds:
+          $ref: "#/components/schemas/BoxRange"
+        usdPerGpuHour:
+          type: number
+          minimum: 0
+          description: What the customer pays per GPU while the box runs, in dollars an hour.
+    BoxCheckBox:
+      type: object
+      additionalProperties: false
+      required:
+        - cpu
+        - memoryGib
+        - diskGib
+        - lifetimeSeconds
+      properties:
+        cpu:
+          type: integer
+          minimum: 1
+        memoryGib:
+          type: integer
+          minimum: 1
+        diskGib:
+          type: integer
+          minimum: 1
+        gpuType:
+          type: string
+          minLength: 1
+          maxLength: 64
+        gpuCount:
+          type: integer
+          minimum: 1
+        lifetimeSeconds:
+          type: integer
+          minimum: 300
+    BoxCheckAccepted:
       type: object
       additionalProperties: false
       required:
         - ok
+        - box
+        - usdPerHour
         - message
       properties:
         ok:
           type: boolean
-        message:
-          type: string
-        sizeId:
-          type: string
-        gpu:
-          $ref: "#/components/schemas/GpuShape"
-        lifetimeSeconds:
-          type: integer
-          minimum: 1
-        maxLifetimeSeconds:
-          type: integer
-          minimum: 1
-        price:
-          $ref: "#/components/schemas/BoxSizePrice"
-        capacityKnown:
-          type: boolean
-        reason:
+          enum:
+            - true
+        box:
+          $ref: "#/components/schemas/BoxCheckBox"
+        usdPerHour:
+          type: number
+          minimum: 0
+          description: What the customer pays while the box runs, in dollars an hour.
+        planHoursPerHour:
+          type: number
+          minimum: 0
+          description: CPU boxes only, how many plan hours one running hour uses, to two decimals.
+        capacity:
           type: string
           enum:
-            - size_not_in_plan
-            - lifetime_over_limit
-            - gpu_budget_exhausted
-            - gpu_unavailable
-            - spec_not_allowed
-        problems:
-          type: array
-          items:
-            $ref: "#/components/schemas/GpuCheckProblem"
-        alternatives:
-          type: array
-          items:
-            $ref: "#/components/schemas/GpuCheckAlternative"
-    BoxSizePage:
+            - free
+            - unknown
+          description: GPU boxes only, whether free capacity is available now.
+        message:
+          type: string
+          minLength: 1
+    BoxCheckRefused:
       type: object
       additionalProperties: false
       required:
-        - data
+        - ok
+        - reasonCode
+        - message
+        - nextStep
+        - problems
       properties:
-        data:
+        ok:
+          type: boolean
+          enum:
+            - false
+        reasonCode:
+          type: string
+          minLength: 1
+          maxLength: 128
+          pattern: ^[a-z][a-z0-9_]*$
+        message:
+          type: string
+          minLength: 1
+        nextStep:
+          type: string
+          minLength: 1
+        problems:
           type: array
+          maxItems: 10
           items:
-            $ref: "#/components/schemas/BoxSize"
+            $ref: "#/components/schemas/BoxProblem"
+        gpuAlternatives:
+          type: array
+          maxItems: 5
+          items:
+            $ref: "#/components/schemas/GpuAlternative"
+    BoxCheck:
+      oneOf:
+        - $ref: "#/components/schemas/BoxCheckAccepted"
+        - $ref: "#/components/schemas/BoxCheckRefused"
+    GpuAlternative:
+      type: object
+      additionalProperties: false
+      required:
+        - gpuType
+        - gpuCount
+      properties:
+        gpuType:
+          type: string
+          minLength: 1
+          maxLength: 64
+        gpuCount:
+          type: integer
+          minimum: 1
     ProjectPage:
       type: object
       additionalProperties: false
@@ -4753,59 +4843,7 @@ components:
       additionalProperties: false
       properties:
         requestedSpec:
-          type: object
-          additionalProperties: false
-          description: Closed allowlist of non-authoritative runtime knobs. Billing authority is server-side only; BYOK/managed is never client-selectable, so byok and billingMode are not part of this schema and are rejected. The MCP `session_create` requestedSpec is a stricter typed subset (integer cpu/memory, no region); see the API reference.
-          properties:
-            lifetimeSeconds:
-              type: integer
-              minimum: 300
-              maximum: 86400
-              description: Optional shorter lifetime in seconds; must also be at or below the size's maxLifetimeSeconds from GET /v1/sizes and the resolved account entitlement. The absolute safety ceiling is one day.
-            gpuType:
-              type: string
-              minLength: 1
-              maxLength: 64
-              pattern: ^[a-z][a-z0-9_-]*$
-              description: GPU type to create, from GET /v1/sizes. Give it with gpuCount and without sizeId. GET /v1/gpu-check says first whether the box is possible.
-            gpuCount:
-              type: integer
-              minimum: 1
-              maximum: 64
-              description: GPUs in the box. Give it with gpuType.
-            sizeId:
-              type: string
-              minLength: 1
-              maxLength: 64
-              pattern: ^[a-z][a-z0-9_-]*$
-              description: Optional box size id from GET /v1/sizes. The size fixes the box's snapshot and resources; omit for the plan's default size. A size the plan does not offer is refused with reasonCode size_not_in_plan.
-            diskGib:
-              type: integer
-              minimum: 1
-              maximum: 1024
-              description: Disk in GiB for a GPU box. It applies only where custom GPU shapes are enabled for the account and is otherwise refused with reasonCode spec_not_allowed.
-            cpu:
-              type: string
-              minLength: 1
-              maxLength: 64
-              description: vCPU count as a whole number. On a GPU box it applies only where custom GPU shapes are enabled for the account and is otherwise refused with reasonCode spec_not_allowed.
-            image:
-              type: string
-              minLength: 1
-              maxLength: 512
-            memory:
-              type: string
-              minLength: 1
-              maxLength: 64
-              description: Memory in MiB as a whole number. On a GPU box it applies only where custom GPU shapes are enabled for the account and is otherwise refused with reasonCode spec_not_allowed.
-            region:
-              type: string
-              minLength: 1
-              maxLength: 64
-            runtime:
-              type: string
-              minLength: 1
-              maxLength: 64
+          $ref: "#/components/schemas/BoxRequest"
         secretReferenceIds:
           type: array
           maxItems: 32
