@@ -131,6 +131,34 @@ async function run(
   })
   return { outcome, ...seen }
 }
+/** Runs the built `ocbox` against the local test service, without blocking its answers. */
+async function cli(
+  args: readonly string[],
+  cwd: string,
+): Promise<{ status: number | null; stdout: string; stderr: string }> {
+  const child = spawn(process.execPath, [resolve('dist/index.js'), ...args], {
+    cwd,
+    env: { ...process.env, ...environment },
+  })
+  let stdout = ''
+  let stderr = ''
+  child.stdout.on('data', (chunk) => {
+    stdout += chunk
+  })
+  child.stderr.on('data', (chunk) => {
+    stderr += chunk
+  })
+  const status = await new Promise<number | null>((done) => child.on('close', done))
+  return { status, stdout, stderr }
+}
+
+/** A project folder for `ocbox` to run in. */
+function project(): string {
+  const root = join(home, 'project')
+  mkdirSync(join(root, '.git'), { recursive: true })
+  return root
+}
+
 const file = (path: string, base: string | null) => {
   const content = Buffer.from(path)
   return { path, content, hash: hashOf(content), executable: path.endsWith('.sh'), base }
@@ -1050,14 +1078,27 @@ describe('boxes', () => {
           ? [200, { data: [{ id: 'prj_2', name: 'app' }], nextCursor: null }]
           : [200, { data: [{ id: 'prj_1', name: 'other' }], nextCursor: 'next' }]
       if (line === 'POST /v1/projects/prj_2/sessions') {
-        expect(body).toEqual({ requestedSpec: { sizeId: 'small' } })
+        expect(body).toEqual({ requestedSpec: { cpu: 4, memoryGib: 8 } })
         return [202, { session: { id: 'ses_9' } }]
       }
       asked += 1
-      return [200, { normalizedState: asked === 1 ? 'provisioning' : 'running' }]
+      return [
+        200,
+        {
+          id: 'ses_9',
+          normalizedState: asked === 1 ? 'provisioning' : 'running',
+          effectiveSpec: { cpu: 4, memoryGib: 8, diskGib: 10, usdPerHour: 0.05 },
+        },
+      ]
     }
-    const made = createBox(new Api(environment), { project: 'app', spec: { sizeId: 'small' } })
-    expect(await made).toBe('ses_9')
+    const made = await createBox(new Api(environment), {
+      project: 'app',
+      spec: { cpu: 4, memoryGib: 8 },
+    })
+    expect(made).toMatchObject({
+      id: 'ses_9',
+      effectiveSpec: { cpu: 4, memoryGib: 8, diskGib: 10, usdPerHour: 0.05 },
+    })
   })
 
   it.each([
@@ -1115,6 +1156,292 @@ describe('boxes', () => {
       expect(calls.map(({ line }) => line)).toContain('POST /v1/sessions/ses_1/start')
     },
   )
+
+  const created = (box: Record<string, unknown>) => {
+    const seen: { posted?: Record<string, unknown> } = {}
+    answer = ({ line, body }) => {
+      if (line === 'GET /v1/projects?limit=100')
+        return [200, { data: [{ id: 'prj_1', name: 'project' }], nextCursor: null }]
+      if (line === 'POST /v1/projects/prj_1/sessions') {
+        seen.posted = body
+        return [202, { session: { id: 'ses_9' } }]
+      }
+      if (line === 'GET /v1/sessions/ses_9')
+        return [
+          200,
+          {
+            id: 'ses_9',
+            normalizedState: 'running',
+            effectiveSpec: box,
+            createdAt: '2026-12-29T10:00:00.000Z',
+          },
+        ]
+      return [500, { error: { code: 'X', message: 'Unexpected call.' } }]
+    }
+    return seen
+  }
+
+  it.each([
+    ['--cpu', 'cpu', 4],
+    ['--memory-gib', 'memoryGib', 8],
+    ['--disk-gib', 'diskGib', 20],
+    ['--gpu-count', 'gpuCount', 2],
+    ['--lifetime-seconds', 'lifetimeSeconds', 3600],
+  ] as const)('sends %s as the number field %s', async (flag, field, value) => {
+    const seen = created({ cpu: 4, memoryGib: 8 })
+    const result = await cli(['create', flag, String(value)], project())
+    expect(result.status).toBe(0)
+    expect(seen.posted).toEqual({ requestedSpec: { [field]: value } })
+    const spec = (seen.posted as { requestedSpec: Record<string, unknown> }).requestedSpec
+    expect(typeof spec[field]).toBe('number')
+  })
+
+  it('sends --gpu-type as text', async () => {
+    const seen = created({ cpu: 16, memoryGib: 192, diskGib: 512, gpuType: 'h200', gpuCount: 1 })
+    const result = await cli(['create', '--gpu-type', 'h200'], project())
+    expect(result.status).toBe(0)
+    expect(seen.posted).toEqual({ requestedSpec: { gpuType: 'h200' } })
+  })
+
+  it('sends {} when no resource flag is given', async () => {
+    const seen = created({ cpu: 1, memoryGib: 2, diskGib: 10, usdPerHour: 0.0125 })
+    const result = await cli(['create'], project())
+    expect(result.status).toBe(0)
+    expect(seen.posted).toEqual({ requestedSpec: {} })
+  })
+
+  it.each([
+    ['--cpu', '2.5'],
+    ['--memory-gib', '8.0'],
+    ['--cpu', 'abc'],
+    ['--gpu-count', '-1'],
+    ['--disk-gib', '1e3'],
+  ] as const)('refuses %s %s as not a whole number', async (flag, value) => {
+    const result = await cli(['create', flag, value], project())
+    expect(result.status).toBe(2)
+    expect(result.stdout).toBe('')
+    expect(result.stderr).toContain(`--${flag.slice(2)} must be a whole number`)
+    expect(calls).toHaveLength(0)
+  })
+
+  it.each([['--size', 'small'], ['--sizes']] as const)(
+    'refuses %s with the resource usage error',
+    async (...args) => {
+      const result = await cli(['create', ...args], project())
+      expect(result).toEqual({
+        status: 2,
+        stdout: '',
+        stderr:
+          'ocbox: ocbox create takes resources now: for example --cpu 4 --memory-gib 8. ocbox create --options lists what your plan allows\n',
+      })
+      expect(calls).toHaveLength(0)
+    },
+  )
+
+  it('prints what the plan allows with --options, and creates nothing', async () => {
+    answer = ({ line }) =>
+      line === 'GET /v1/box-options'
+        ? [
+            200,
+            {
+              cpuBox: {
+                cpu: { min: 1, max: 16, default: 1 },
+                memoryGib: { min: 1, max: 32, default: 2 },
+                diskGib: { min: 10, max: 10, default: 10 },
+                lifetimeSeconds: { min: 300, max: 43200, default: 43200 },
+                examples: [
+                  {
+                    cpu: 1,
+                    memoryGib: 2,
+                    diskGib: 10,
+                    usdPerHour: 0.0125,
+                    planHoursPerHour: 0.25,
+                  },
+                  {
+                    cpu: 16,
+                    memoryGib: 32,
+                    diskGib: 10,
+                    usdPerHour: 0.28,
+                    planHoursPerHour: 5.6,
+                  },
+                ],
+              },
+              gpuTypes: [
+                {
+                  gpuType: 'h200',
+                  gpuCounts: [1, 2, 4, 8],
+                  perGpu: { cpu: 16, memoryGib: 192, diskGib: 512 },
+                  adjustable: false,
+                  lifetimeSeconds: { min: 300, max: 86400, default: 86400 },
+                  usdPerGpuHour: 2.5,
+                },
+              ],
+            },
+          ]
+        : [500, {}]
+    const result = await cli(['create', '--options'], project())
+    expect(result.status).toBe(0)
+    expect(result.stdout).toMatch(/^cpu\s+1\s+16\s+1$/mu)
+    expect(result.stdout).toMatch(/^memoryGib\s+1\s+32\s+2$/mu)
+    expect(result.stdout).toMatch(/^diskGib\s+10\s+10\s+10$/mu)
+    expect(result.stdout).toMatch(/^lifetimeSeconds\s+300\s+43200\s+43200$/mu)
+    expect(result.stdout).toContain('h200')
+    expect(result.stdout).toContain('1, 2, 4, 8')
+    expect(result.stdout).toContain('$2.50')
+    expect(result.stdout).toMatch(
+      /1 CPU, 2 GB, 10 GB disk, \$0\.0125 an hour.*0\.25 plan hours an hour/u,
+    )
+    expect(result.stdout).toMatch(
+      /16 CPU, 32 GB, 10 GB disk, \$0\.28 an hour.*5\.6 plan hours an hour/u,
+    )
+    expect(calls.map(({ line }) => line)).toEqual(['GET /v1/box-options'])
+  })
+
+  it('checks a box with --check and prints its shape and price, creating nothing', async () => {
+    answer = ({ line }) =>
+      line === 'POST /v1/box-check'
+        ? [
+            200,
+            {
+              ok: true,
+              box: { cpu: 3, memoryGib: 6, diskGib: 10, lifetimeSeconds: 43200 },
+              usdPerHour: 0.0375,
+              planHoursPerHour: 0.75,
+              message: 'Your plan allows this box.',
+            },
+          ]
+        : [500, {}]
+    const result = await cli(['create', '--check', '--cpu', '3', '--memory-gib', '6'], project())
+    expect(result.status).toBe(0)
+    expect(result.stdout).toBe('3 CPU, 6 GB, 10 GB disk, $0.0375 an hour\n')
+    expect(calls).toHaveLength(1)
+    expect(calls[0]).toMatchObject({
+      line: 'POST /v1/box-check',
+      body: { requestedSpec: { cpu: 3, memoryGib: 6 } },
+    })
+  })
+
+  it('prints a refused --check and exits 1', async () => {
+    answer = ({ line }) =>
+      line === 'POST /v1/box-check'
+        ? [
+            200,
+            {
+              ok: false,
+              reasonCode: 'box_request_refused',
+              message: 'No box was created. cpu 32 is above 16, the most your plan allows.',
+              nextStep:
+                'Change the fields listed in problems and send the request again. box_options lists what your plan allows.',
+              problems: [
+                {
+                  field: 'cpu',
+                  reason: 'out_of_range',
+                  requested: 32,
+                  min: 1,
+                  max: 16,
+                  limitedBy: 'plan',
+                  message: 'cpu 32 is above 16, the most your plan allows.',
+                },
+              ],
+            },
+          ]
+        : [500, {}]
+    const result = await cli(['create', '--check', '--cpu', '32'], project())
+    expect(result.status).toBe(1)
+    expect(result.stdout).toBe(
+      'No box was created. cpu 32 is above 16, the most your plan allows.\n' +
+        'Change the fields listed in problems and send the request again. box_options lists what your plan allows.\n',
+    )
+    expect(calls.map(({ line }) => line)).toEqual(['POST /v1/box-check'])
+  })
+
+  it('prints a create refusal: the message, then the next step', async () => {
+    answer = ({ line }) => {
+      if (line === 'GET /v1/projects?limit=100')
+        return [200, { data: [{ id: 'prj_1', name: 'project' }], nextCursor: null }]
+      if (line === 'POST /v1/projects/prj_1/sessions')
+        return [
+          422,
+          {
+            error: {
+              code: 'VALIDATION_ERROR',
+              reasonCode: 'box_request_refused',
+              message: 'No box was created. cpu 32 is above 16, the most your plan allows.',
+              nextStep:
+                'Change the fields listed in problems and send the request again. box_options lists what your plan allows.',
+            },
+          },
+        ]
+      return [500, {}]
+    }
+    const result = await cli(['create', '--cpu', '32'], project())
+    expect(result.status).not.toBe(0)
+    const message = 'No box was created. cpu 32 is above 16, the most your plan allows.'
+    const nextStep =
+      'Change the fields listed in problems and send the request again. box_options lists what your plan allows.'
+    expect(result.stderr).toContain(message)
+    expect(result.stderr).toContain(nextStep)
+    expect(result.stderr.indexOf(message)).toBeLessThan(result.stderr.indexOf(nextStep))
+  })
+
+  it('prints the box shape from the session on the note line after creating', async () => {
+    const seen = created({ cpu: 4, memoryGib: 8, diskGib: 10, usdPerHour: 0.05 })
+    const result = await cli(['create', '--cpu', '4', '--memory-gib', '8'], project())
+    expect(result.status).toBe(0)
+    expect(result.stdout).toBe('ses_9\n')
+    expect(result.stderr).toContain('4 CPU, 8 GB, 10 GB disk, $0.05 an hour')
+    expect(seen.posted).toEqual({ requestedSpec: { cpu: 4, memoryGib: 8 } })
+  })
+
+  it('prints nothing for fields missing from the session shape', async () => {
+    created({ cpu: 4, memoryGib: 8 })
+    const result = await cli(['create'], project())
+    expect(result.status).toBe(0)
+    expect(result.stderr).toContain('4 CPU, 8 GB')
+    expect(result.stderr).not.toContain('undefined')
+    expect(result.stderr).not.toContain('GB disk')
+  })
+
+  it('lists boxes by their shape instead of a size name', async () => {
+    answer = ({ line }) => {
+      if (line === 'GET /v1/sessions?limit=100')
+        return [
+          200,
+          {
+            data: [
+              {
+                id: 'ses_1',
+                normalizedState: 'running',
+                effectiveSpec: { cpu: 4, memoryGib: 8, diskGib: 10, usdPerHour: 0.05 },
+                createdAt: '2026-12-29T10:00:00.000Z',
+              },
+              {
+                id: 'ses_2',
+                normalizedState: 'running',
+                effectiveSpec: { cpu: 16, memoryGib: 192, gpuType: 'h200', gpuCount: 2 },
+                createdAt: '2026-12-29T11:00:00.000Z',
+              },
+              {
+                id: 'ses_3',
+                normalizedState: 'stopped',
+                effectiveSpec: { cpu: 4, memoryGib: 8 },
+                createdAt: '2026-12-29T12:00:00.000Z',
+              },
+            ],
+            nextCursor: null,
+          },
+        ]
+      if (line === 'GET /v1/billing') return [200, { hoursLeft: 10, hoursUntil: null }]
+      return [500, {}]
+    }
+    const result = await cli(['ls'], project())
+    expect(result.status).toBe(0)
+    expect(result.stdout).toMatch(/ses_1\s+running\s+4 CPU, 8 GB\s+2026-12-29 10:00/u)
+    expect(result.stdout).toMatch(/ses_2\s+running\s+16 CPU, 192 GB, 2 h200\s+/u)
+    expect(result.stdout).toMatch(/ses_3\s+stopped\s+4 CPU, 8 GB\s+/u)
+    expect(result.stdout).not.toContain('undefined')
+    expect(result.stderr).toContain('10 hours left')
+  })
 
   it('says why one could not be made', async () => {
     answer = ({ line }) => {
