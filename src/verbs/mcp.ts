@@ -4,7 +4,7 @@ import { serveStdio } from '@modelcontextprotocol/server/stdio'
 import * as z from 'zod'
 import manifest from '../../package.json' with { type: 'json' }
 import { Api } from '../account/api.js'
-import { createBox, deleteBox, listBoxes, listSizes, restBox } from '../account/boxes.js'
+import { createBox, deleteBox, listBoxes, restBox } from '../account/boxes.js'
 import { closeConnections } from '../account/http.js'
 import { AccountError } from '../account/sign-in.js'
 import { chooseMachine, chosenMachine } from '../project/chosen.js'
@@ -236,16 +236,16 @@ function buildServer(): McpServer {
         size: z.string().optional().describe('A size from list_boxes; the usual one if left out'),
       }),
     },
-    ({ size }, { mcpReq }) =>
+    (_, { mcpReq }) =>
       told(async () => {
         const { root, state } = currentProject()
         const box = await createBox(new Api(process.env), {
           project: basename(root),
-          spec: size === undefined ? {} : { sizeId: size },
+          spec: {},
           signal: mcpReq.signal,
         })
-        chooseMachine(state, `box:${box}`)
-        return answer(`This project now runs on box:${box}`)
+        chooseMachine(state, `box:${box.id}`)
+        return answer(`This project now runs on box:${box.id}`)
       }),
   )
 
@@ -259,21 +259,15 @@ function buildServer(): McpServer {
     (_, { mcpReq }) =>
       told(async () => {
         const api = new Api(process.env)
-        const [boxes, sizes] = await Promise.all([
-          listBoxes(api, mcpReq.signal),
-          listSizes(api, mcpReq.signal),
-        ])
+        const boxes = await listBoxes(api, mcpReq.signal)
         return answer(
           JSON.stringify({
             boxes: boxes.map(({ id, normalizedState, effectiveSpec }) => ({
               id,
               state: normalizedState,
-              size: effectiveSpec?.sizeId,
+              spec: effectiveSpec ?? {},
             })),
-            sizes: sizes.map(({ id, price }) => ({
-              id,
-              dollarsPerHour: price.microUsdPerHour / 1e6,
-            })),
+            sizes: [],
           }),
         )
       }),
