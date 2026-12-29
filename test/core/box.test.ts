@@ -1355,6 +1355,113 @@ describe('boxes', () => {
     expect(calls.map(({ line }) => line)).toEqual(['POST /v1/box-check'])
   })
 
+  it('prints a capacity warning after an accepted --check that could not confirm it', async () => {
+    answer = ({ line }) =>
+      line === 'POST /v1/box-check'
+        ? [
+            200,
+            {
+              ok: true,
+              box: {
+                cpu: 16,
+                memoryGib: 192,
+                diskGib: 512,
+                gpuType: 'h200',
+                gpuCount: 1,
+                lifetimeSeconds: 86400,
+              },
+              usdPerHour: 2.5,
+              capacity: 'unknown',
+              message: 'Your plan allows this box.',
+            },
+          ]
+        : [500, {}]
+    const result = await cli(['create', '--check', '--gpu-type', 'h200'], project())
+    expect(result.status).toBe(0)
+    expect(result.stdout).toBe(
+      '16 CPU, 192 GB, 512 GB disk, 1 h200, $2.50 an hour\n' +
+        'Free GPU capacity could not be confirmed.\n',
+    )
+  })
+
+  it('prints nothing extra after an accepted --check whose capacity is free', async () => {
+    answer = ({ line }) =>
+      line === 'POST /v1/box-check'
+        ? [
+            200,
+            {
+              ok: true,
+              box: {
+                cpu: 16,
+                memoryGib: 192,
+                diskGib: 512,
+                gpuType: 'h200',
+                gpuCount: 1,
+                lifetimeSeconds: 86400,
+              },
+              usdPerHour: 2.5,
+              capacity: 'free',
+              message: 'Your plan allows this box.',
+            },
+          ]
+        : [500, {}]
+    const result = await cli(['create', '--check', '--gpu-type', 'h200'], project())
+    expect(result.status).toBe(0)
+    expect(result.stdout).toBe('16 CPU, 192 GB, 512 GB disk, 1 h200, $2.50 an hour\n')
+  })
+
+  it('names free GPU alternatives after a refused --check', async () => {
+    answer = ({ line }) =>
+      line === 'POST /v1/box-check'
+        ? [
+            200,
+            {
+              ok: false,
+              reasonCode: 'gpu_unavailable',
+              message: 'No box was created. No h200 box is free right now.',
+              nextStep: 'Pick one of the free GPU boxes and check it again.',
+              problems: [],
+              gpuAlternatives: [
+                { gpuType: 'h200', gpuCount: 1 },
+                { gpuType: 'h200', gpuCount: 2 },
+              ],
+            },
+          ]
+        : [500, {}]
+    const result = await cli(
+      ['create', '--check', '--gpu-type', 'h200', '--gpu-count', '4'],
+      project(),
+    )
+    expect(result.status).toBe(1)
+    expect(result.stdout).toBe(
+      'No box was created. No h200 box is free right now.\n' +
+        'Pick one of the free GPU boxes and check it again.\n' +
+        'Free now: 1 h200, 2 h200\n',
+    )
+  })
+
+  it('names no alternatives when a refused --check has none', async () => {
+    answer = ({ line }) =>
+      line === 'POST /v1/box-check'
+        ? [
+            200,
+            {
+              ok: false,
+              reasonCode: 'gpu_unavailable',
+              message: 'No box was created. No GPU box is free right now.',
+              nextStep: 'Try again later.',
+              problems: [],
+              gpuAlternatives: [],
+            },
+          ]
+        : [500, {}]
+    const result = await cli(['create', '--check', '--gpu-type', 'h200'], project())
+    expect(result.status).toBe(1)
+    expect(result.stdout).toBe(
+      'No box was created. No GPU box is free right now.\nTry again later.\n',
+    )
+  })
+
   it('prints a create refusal: the message, then the next step', async () => {
     answer = ({ line }) => {
       if (line === 'GET /v1/projects?limit=100')
