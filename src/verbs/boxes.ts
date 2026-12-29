@@ -187,9 +187,15 @@ export async function create(args: readonly string[], signal: AbortSignal): Prom
       const checked = await checkBox(api, spec, signal)
       if (checked.ok) {
         process.stdout.write(`${shapeLine({ ...checked.box, usdPerHour: checked.usdPerHour })}\n`)
+        if (checked.capacity === 'unknown')
+          process.stdout.write('Free GPU capacity could not be confirmed.\n')
         return 0
       }
       process.stdout.write(`${checked.message}\n${checked.nextStep}\n`)
+      if (checked.gpuAlternatives !== undefined && checked.gpuAlternatives.length > 0)
+        process.stdout.write(
+          `Free now: ${checked.gpuAlternatives.map(({ gpuCount, gpuType }) => `${gpuCount} ${gpuType}`).join(', ')}\n`,
+        )
       return 1
     }
     const { root, state } = currentProject()
