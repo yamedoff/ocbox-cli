@@ -376,7 +376,7 @@ paths:
       operationId: createSession
       tags:
         - Sessions
-      description: Accepts a durable create intent and admission. Returns within an 8 second provisioning budget with an operation and session snapshot; a fast completion uses the same 202 shape. Poll the operation Location or getSession until running or terminal failure. The hosted session starts in provisioning. A GPU box draws on spot capacity and can be taken back by the provider at any time without notice; save work off the box. A GPU create refused for capacity answers reasonCode gpu_unavailable or gpu_capacity_unknown and names the GPU boxes free right now in error.gpuAlternatives.
+      description: Accepts a durable create intent and admission. Returns within an 8 second provisioning budget with an operation and session snapshot; a fast completion uses the same 202 shape. Poll the operation Location or getSession until running or terminal failure. The hosted session starts in provisioning. A GPU box can be taken back at any time without notice; save work off the box. A GPU create refused for capacity answers reasonCode gpu_unavailable or gpu_capacity_unknown and names the GPU boxes free right now in error.gpuAlternatives.
       parameters:
         - $ref: "#/components/parameters/ProjectId"
         - $ref: "#/components/parameters/IdempotencyKey"
