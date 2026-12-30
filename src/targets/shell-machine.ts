@@ -39,7 +39,7 @@ export interface ShellMachineOptions {
   readonly skipNames?: readonly string[]
 }
 
-const SKIPPED = ['.git', 'node_modules', '.venv', '__pycache__', '.cache']
+export const SKIPPED = ['.git', 'node_modules', '.venv', '__pycache__', '.cache']
 
 function line(script: string, args: readonly string[]): string {
   return ['sh', '-c', script, 'ocbox', ...args].map(shellQuote).join(' ')

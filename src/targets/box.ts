@@ -10,6 +10,7 @@ import { closeConnections } from '../account/http.js'
 import type { EndedExecution, Interruption, LiveEvent } from '../account/live.js'
 import { AccountError, NotReached } from '../account/sign-in.js'
 import { shellQuote } from '../platform/shell-quote.js'
+import { readBoxFiles } from './box-files.js'
 import {
   type Changes,
   type ConnectOptions,
@@ -295,7 +296,13 @@ class Box implements Machine {
     choose: (files: readonly MachineFile[]) => readonly string[],
     signal: AbortSignal,
   ): Promise<ReadonlyMap<string, Buffer>> {
-    return this.#overSsh((machine) => machine.read(choose, signal), signal)
+    return readBoxFiles({
+      api: this.#api,
+      box: this.#box,
+      choose,
+      signal,
+      overSsh: (pick) => this.#overSsh((machine) => machine.read(pick, signal), signal),
+    })
   }
 
   connect(command: string | undefined, how: ConnectOptions): Promise<Program> {
