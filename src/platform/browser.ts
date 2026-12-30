@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
 
-/** How long a launcher may take to say it handed the address to a browser. */
-const WAIT_MS = 5_000
+/** How long to wait for a launcher that exits non-zero or cannot start. */
+const WAIT_MS = 2_000
 
 /** How to start the default browser on an address, without a shell. */
 function command(url: string): readonly [string, ...string[]] {
@@ -28,8 +28,9 @@ export function openBrowser(url: string): void {
 }
 
 /**
- * Starts the default browser on the address and says whether a launcher took it: exit 0 is opened.
- * A launcher that cannot start, exits non-zero or does not exit within five seconds is not.
+ * Starts the default browser on the address and says whether a launcher took it. Exit 0, or still
+ * running after the wait, is opened: on Linux `xdg-open` keeps running as long as the browser
+ * does. Only a launcher that cannot start, or exits non-zero within the wait, is a failure.
  * No shell sees the address.
  */
 export function tryOpenBrowser(url: string): Promise<boolean> {
@@ -44,7 +45,7 @@ export function tryOpenBrowser(url: string): Promise<boolean> {
       child?.unref()
       resolve(opened)
     }
-    timer = setTimeout(() => finish(false), WAIT_MS)
+    timer = setTimeout(() => finish(true), WAIT_MS)
     let started: ReturnType<typeof spawn>
     try {
       started = launch(url)

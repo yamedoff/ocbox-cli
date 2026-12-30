@@ -66,6 +66,17 @@ function stubBrowser(exit: number): void {
   )
 }
 
+/** A launcher that stays up as long as a browser would, and records its own process id. */
+function stubStayingBrowser(pidFile: string): void {
+  if (windows) return
+  mkdirSync(join(base, 'bin'), { recursive: true })
+  writeFileSync(
+    join(base, 'bin', launcher),
+    `#!/bin/sh\nprintf '%s|%s\\n' "$#" "$1" >> '${browserLog}'\necho $$ > '${pidFile}'\nexec sleep 20\n`,
+    { mode: 0o755 },
+  )
+}
+
 const browserSeen = (): string[] =>
   existsSync(browserLog)
     ? readFileSync(browserLog, 'utf8')
@@ -125,7 +136,7 @@ beforeEach(async () => {
     APPDATA: base,
     XDG_STATE_HOME: base,
     XDG_CONFIG_HOME: base,
-    PATH: `${join(base, 'bin')}${delimiter}${process.env.PATH ?? ''}`,
+    PATH: `${join(base, 'bin')}${delimiter}${process.env['PATH'] ?? ''}`,
     OCBOX_API_URL: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
     OCBOX_TOKEN: 'given',
   }
@@ -186,6 +197,31 @@ describe('ocbox open', () => {
     })
     expect(browserSeen()).toEqual([`1|${LINK}`])
   })
+
+  it.skipIf(windows)(
+    'takes a launcher that keeps running as opened, and exits before it ends',
+    async () => {
+      const pidFile = join(base, 'browser.pid')
+      stubStayingBrowser(pidFile)
+      const started = Date.now()
+      const result = await ocbox(['open', '--on', 'box:ses_1', '3000'])
+      const took = Date.now() - started
+      const pid = Number(readFileSync(pidFile, 'utf8').trim())
+      try {
+        expect(result).toMatchObject({ status: 0, stdout: `${LINK}\n`, stderr: '' })
+        expect(browserSeen()).toEqual([`1|${LINK}`])
+        // The launcher stays 20 s, so ocbox said yes within its own wait and ended well before it.
+        expect(took).toBeLessThan(10_000)
+        expect(() => process.kill(pid, 0)).not.toThrow()
+      } finally {
+        try {
+          process.kill(pid, 'SIGKILL')
+        } catch {
+          // Already gone.
+        }
+      }
+    },
+  )
 
   it.each(['0', '65536', '2280', '2281', '22220', 'abc', '3.5', '3000x'])(
     'refuses a port that cannot be opened: %s',
