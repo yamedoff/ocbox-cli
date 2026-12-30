@@ -17,6 +17,7 @@ OPENCLOUDBOX BOXES
   logout   Sign out
   create   Create a box and use it for this project
   ls       List your boxes
+  open     Open a port of a box in your browser
   stop     Stop a box and keep its files
   pause    Pause a box and keep its running programs too
   rm       Delete a box

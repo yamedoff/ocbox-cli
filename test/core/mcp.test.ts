@@ -114,6 +114,7 @@ describe.skipIf(process.platform === 'win32')('ocbox mcp', () => {
       'use',
       'create_box',
       'list_boxes',
+      'open',
       'stop_box',
       'pause_box',
       'delete_box',

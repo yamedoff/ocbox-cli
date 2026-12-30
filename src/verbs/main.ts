@@ -61,6 +61,10 @@ const VERBS: Readonly<Record<VerbName, () => Promise<Verb>>> = {
     const { HELP, ssh } = await import('./ssh.js')
     return { help: HELP, run: ssh }
   },
+  open: async () => {
+    const { HELP, open } = await import('./open.js')
+    return { help: HELP, run: open }
+  },
   claude: () => agentVerb('claude'),
   codex: () => agentVerb('codex'),
 }
