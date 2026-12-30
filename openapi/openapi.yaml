@@ -15,7 +15,7 @@ security:
 tags:
   - name: Projects
   - name: Environments
-  - name: Sizes
+  - name: Boxes
   - name: Sessions
   - name: Operations
   - name: Executions
@@ -61,41 +61,48 @@ x-error-codes:
   UNSUPPORTED_MEDIA_TYPE: 415
   VALIDATION_ERROR: 422
 paths:
-  /sizes:
+  /box-options:
     get:
-      operationId: listSizes
+      operationId: getBoxOptions
       tags:
-        - Sizes
-      summary: List the box sizes the caller's plan offers.
-      description: "Returns the catalog sizes the authenticated owner's plan offers, in the order the plan lists them. Each size carries its id, GPU type and count, CPU, memory, disk, maximum lifetime and hourly price. Provider names, provider snapshots, organizations, regions and spot detail are never returned. GPU boxes are spot capacity and can be taken back by the provider at any time without notice; save work off the box. Next: create a session with requestedSpec.sizeId from this list; its requestedSpec.lifetimeSeconds must not exceed the size's maxLifetimeSeconds."
+        - Boxes
+      summary: List what the caller's plan allows a box to ask for.
+      description: Read-only. Answers the range, default and longest lifetime of each box field, the GPU types the plan offers with their counts, per-GPU shape and price, and two priced CPU examples. box_check prices a request without creating anything. Nothing is reserved.
       responses:
         "200":
-          $ref: "#/components/responses/BoxSizePage"
+          $ref: "#/components/responses/BoxOptions"
         "401":
           $ref: "#/components/responses/Unauthenticated"
         "429":
           $ref: "#/components/responses/RateLimited"
         "503":
           $ref: "#/components/responses/ServiceUnavailable"
-  /gpu-check:
-    get:
-      operationId: checkGpuSpec
+  /box-check:
+    post:
+      operationId: checkBox
+      x-idempotency: none
       tags:
-        - Sizes
-      summary: Check whether a GPU box can be created now.
-      description: Read-only. Answers with the matching size and price, or with every problem, what is available now and alternatives the caller's plan offers. GPU boxes are spot capacity and can be taken back by the provider at any time without notice; save work off the box. Nothing is reserved.
-      parameters:
-        - $ref: "#/components/parameters/GpuType"
-        - $ref: "#/components/parameters/GpuCount"
-        - $ref: "#/components/parameters/GpuLifetimeSeconds"
-        - $ref: "#/components/parameters/GpuCpu"
-        - $ref: "#/components/parameters/GpuMemoryMib"
-        - $ref: "#/components/parameters/GpuDiskGib"
+        - Boxes
+      summary: Check whether the plan allows exactly this box and what it costs.
+      description: "Read-only. Takes the same requestedSpec as session_create and answers ok true with the exact box and its customer price, or ok false with the reason, the next step and every problem. It does not check your balance, the plan hours you have already used or how many boxes you are running; a GPU box also reports whether free capacity is available now, and names free alternatives when it is not. Nothing is reserved. Next: session_create with the same requestedSpec."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              description: The box request to check. It takes the same requestedSpec as session_create; {} checks your plan's default box.
+              properties:
+                requestedSpec:
+                  $ref: "#/components/schemas/BoxRequest"
       responses:
         "200":
-          $ref: "#/components/responses/GpuCheck"
+          $ref: "#/components/responses/BoxCheck"
         "401":
           $ref: "#/components/responses/Unauthenticated"
+        "415":
+          $ref: "#/components/responses/ProductUnsupportedMediaType"
         "422":
           $ref: "#/components/responses/ValidationError"
         "429":
@@ -369,7 +376,7 @@ paths:
       operationId: createSession
       tags:
         - Sessions
-      description: Accepts a durable create intent and admission. Returns within an 8 second provisioning budget with an operation and session snapshot; a fast completion uses the same 202 shape. Poll the operation Location or getSession until running or terminal failure. The hosted session starts in provisioning. A GPU box draws on spot capacity and can be taken back by the provider at any time without notice; save work off the box. A GPU create refused for capacity answers reasonCode gpu_unavailable or gpu_capacity_unknown and names the sizes free right now in error.gpuAlternatives.
+      description: Accepts a durable create intent and admission. Returns within an 8 second provisioning budget with an operation and session snapshot; a fast completion uses the same 202 shape. Poll the operation Location or getSession until running or terminal failure. The hosted session starts in provisioning. A GPU box can be taken back at any time without notice; save work off the box. A GPU create refused for capacity answers reasonCode gpu_unavailable or gpu_capacity_unknown and names the GPU boxes free right now in error.gpuAlternatives.
       parameters:
         - $ref: "#/components/parameters/ProjectId"
         - $ref: "#/components/parameters/IdempotencyKey"
@@ -550,8 +557,8 @@ paths:
       x-idempotency: none
       tags:
         - Sessions
-      summary: Mint short-lived SSH access to one running v2 box.
-      description: Returns the regional gateway, the provider sandbox user, an SSH-only token and its absolute expiry. The token has no toolbox or preview-port grant and reaches no other box. The default and the maximum lifetime are 60 minutes. Deleting the box revokes the token. Repeat calls mint independent credentials and are not idempotent.
+      summary: Mint short-lived SSH access to one running box.
+      description: Returns the SSH gateway host and port, the box's SSH user, an SSH-only token and its absolute expiry. The token has no toolbox or preview-port grant and reaches no other box. The default and the maximum lifetime are 60 minutes. Deleting the box revokes the token. Repeat calls mint independent credentials and are not idempotent.
       parameters:
         - $ref: "#/components/parameters/SessionId"
       requestBody:
@@ -1143,7 +1150,7 @@ paths:
       operationId: createSecretReference
       tags:
         - Secrets
-      summary: Write a workload secret once to the provider store. The value transits a single no-store request and only metadata is persisted.
+      summary: Write a workload secret once to the secret store. The value transits a single no-store request and only metadata is persisted.
       parameters:
         - $ref: "#/components/parameters/EnvironmentId"
         - $ref: "#/components/parameters/IdempotencyKey"
@@ -1195,7 +1202,7 @@ paths:
       operationId: deleteSecretReference
       tags:
         - Secrets
-      summary: Revoke a workload secret at the provider. Failed provider deletion stays delete_pending until reconciliation verifies removal.
+      summary: Revoke a workload secret in the secret store. Failed secret deletion stays delete_pending until reconciliation verifies removal.
       description: "Deletes a workload secret: a successful answer means its value is cut off, and running boxes stop sending it within about 30 seconds; if a box still holds the secret, the answer reads `delete_pending` and the removal finishes by itself."
       parameters:
         - $ref: "#/components/parameters/SecretReferenceId"
@@ -1262,7 +1269,7 @@ paths:
       operationId: reconcileSecretReference
       tags:
         - Secrets
-      summary: Reconcile a delete_pending reference against the provider without replaying secret material.
+      summary: Reconcile a delete_pending reference against the secret store without replaying secret material.
       parameters:
         - $ref: "#/components/parameters/SecretReferenceId"
         - $ref: "#/components/parameters/IdempotencyKey"
@@ -1287,7 +1294,7 @@ paths:
       tags:
         - Billing
       summary: The account's plan, how it is paid, its credit and its box-hours this month.
-      description: Credit and box-hours come from the capacity object that meters boxes; the plan from the live plan reader, so a plan the billing provider or an operator just set shows within a second. Answers 404 when the deployment has no billing provider configured.
+      description: Credit and box-hours come from the capacity object that meters boxes; the plan from the live plan reader, so a plan the billing service or an operator just set shows within a second. Answers 404 when the deployment has no billing service configured.
       responses:
         "200":
           $ref: "#/components/responses/BillingState"
@@ -1304,8 +1311,8 @@ paths:
       operationId: createBillingCheckout
       tags:
         - Billing
-      summary: Start a billing-provider checkout for credit or the plan and answer its URL.
-      description: Nothing is granted here. The billing provider's webhook grants credit and sets the plan once the provider reports the order paid. Refused with api_billing_exempt for an account that is never billed and api_billing_already_subscribed for the plan on an account that has it; a provider that cannot be reached answers 503 billing_provider_unavailable.
+      summary: Start a billing-service checkout for credit or the plan and answer its URL.
+      description: Nothing is granted here. The billing service's webhook grants credit and sets the plan once the service reports the order paid. Refused with api_billing_exempt for an account that is never billed and api_billing_already_subscribed for the plan on an account that has it; a billing service that cannot be reached answers 503 billing_provider_unavailable.
       x-idempotency: none
       requestBody:
         required: true
@@ -1335,8 +1342,8 @@ paths:
       operationId: createBillingPortal
       tags:
         - Billing
-      summary: Open the billing provider's customer portal for this account (invoices, plan changes and cancellation).
-      description: Refused with api_billing_no_customer until the account has paid the billing provider once.
+      summary: Open the billing service's customer portal for this account (invoices, plan changes and cancellation).
+      description: Refused with api_billing_no_customer until the account has paid the billing service once.
       x-idempotency: none
       responses:
         "200":
@@ -1543,7 +1550,7 @@ paths:
       tags:
         - CLIAuth
       summary: Start an OAuth sign-in for the ocbox CLI or an MCP app.
-      description: "The authorization endpoint of the deployment's own OAuth server (Better Auth's OAuth provider, public client `ocb_cli`: authorization code with PKCE S256, a loopback or registered app callback, refresh tokens that rotate, revocation). A browser page load is answered with 302 to the server-rendered sign-in page or the consent page (`/oauth/consent`); a request made as a fetch (`sec-fetch-mode: cors`, or `Accept: application/json`) is answered 200 with `{redirect: true, url}` instead, and the client follows `url` itself. An unknown `client_id` or a missing required field redirects to the sign-in page with `error` and `error_description` in the query, never to the requested `redirect_uri`. The pages carry the provider's signed request (`sig`) back, and the provider checks it."
+      description: "The authorization endpoint of the deployment's own OAuth server (Better Auth's OAuth server, public client `ocb_cli`: authorization code with PKCE S256, a loopback or registered app callback, refresh tokens that rotate, revocation). A browser page load is answered with 302 to the server-rendered sign-in page or the consent page (`/oauth/consent`); a request made as a fetch (`sec-fetch-mode: cors`, or `Accept: application/json`) is answered 200 with `{redirect: true, url}` instead, and the client follows `url` itself. An unknown `client_id` or a missing required field redirects to the sign-in page with `error` and `error_description` in the query, never to the requested `redirect_uri`. The pages carry the auth service's signed request (`sig`) back, and the auth service checks it."
       security: []
       parameters:
         - $ref: "#/components/parameters/AuthResponseType"
@@ -1626,7 +1633,7 @@ paths:
       tags:
         - CLIAuth
       summary: Revoke an access or refresh token.
-      description: RFC 7009 revocation (`application/x-www-form-urlencoded` only). The client names itself with `client_id` and sends `token` with an optional `token_type_hint` (`access_token` or `refresh_token`); a confidential client registered with `client_secret_post` also sends `client_secret`, or uses HTTP Basic under `client_secret_basic`. A live token is deleted and the answer is 200 with an empty body; a token that belongs to another client answers 200 with the JSON literal `null` and is not revoked; a token that is not in the table is refused with 400 `invalid_request` and a static `error_description`; provider detail is not returned. Revoking a refresh token ends its family.
+      description: RFC 7009 revocation (`application/x-www-form-urlencoded` only). The client names itself with `client_id` and sends `token` with an optional `token_type_hint` (`access_token` or `refresh_token`); a confidential client registered with `client_secret_post` also sends `client_secret`, or uses HTTP Basic under `client_secret_basic`. A live token is deleted and the answer is 200 with an empty body; a token that belongs to another client answers 200 with the JSON literal `null` and is not revoked; a token that is not in the table is refused with 400 `invalid_request` and a static `error_description`; internal detail is not returned. Revoking a refresh token ends its family.
       security: []
       requestBody:
         required: true
@@ -1654,7 +1661,7 @@ paths:
       tags:
         - CLIAuth
       summary: Register an OAuth client (RFC 7591 dynamic client registration).
-      description: "Open registration for third-party MCP apps, which cannot be pre-registered. The body is RFC 7591 §2 client metadata as JSON; `redirect_uris` is required when `grant_types` includes `authorization_code` (the default), and every redirect must be an absolute URI: https, or http on a loopback host (`localhost`, `[::1]`, or the IPv4 loopback block), or a custom scheme for a native `application_type`. `token_endpoint_auth_method` is `none` for a public client (no secret is issued) or `client_secret_post` / `client_secret_basic` for a confidential one (a secret is issued once, in the 201 answer, and never returned again); `private_key_jwt` needs a `jwks` or `jwks_uri` (the client then proves itself with a signed assertion). The provider assigns `client_id`, and, for a confidential client, `client_secret`. Registered `scope` is capped to the MCP scopes (`mcp:read`, `mcp:write`, `mcp:execute`, `offline_access`); an unknown scope is refused with `invalid_scope`, and any `resources` entry is refused with `invalid_target`. A self-registered client is never granted a product, source, secrets or billing scope. Rate limited to 10 registrations per hour per client address: a 429 carries `Retry-After` seconds and `code: RATE_LIMITED`."
+      description: "Open registration for third-party MCP apps, which cannot be pre-registered. The body is RFC 7591 §2 client metadata as JSON; `redirect_uris` is required when `grant_types` includes `authorization_code` (the default), and every redirect must be an absolute URI: https, or http on a loopback host (`localhost`, `[::1]`, or the IPv4 loopback block), or a custom scheme for a native `application_type`. `token_endpoint_auth_method` is `none` for a public client (no secret is issued) or `client_secret_post` / `client_secret_basic` for a confidential one (a secret is issued once, in the 201 answer, and never returned again); `private_key_jwt` needs a `jwks` or `jwks_uri` (the client then proves itself with a signed assertion). The auth service assigns `client_id`, and, for a confidential client, `client_secret`. Registered `scope` is capped to the MCP scopes (`mcp:read`, `mcp:write`, `mcp:execute`, `offline_access`); an unknown scope is refused with `invalid_scope`, and any `resources` entry is refused with `invalid_target`. A self-registered client is never granted a product, source, secrets or billing scope. Rate limited to 10 registrations per hour per client address: a 429 carries `Retry-After` seconds and `code: RATE_LIMITED`."
       security: []
       requestBody:
         required: true
@@ -1710,61 +1717,6 @@ components:
         type: integer
         minimum: 0
   parameters:
-    GpuType:
-      name: gpuType
-      in: query
-      required: true
-      description: GPU type id, as listed by GET /v1/sizes.
-      schema:
-        type: string
-        minLength: 1
-        maxLength: 64
-        pattern: ^[a-z][a-z0-9_-]{0,63}$
-    GpuCount:
-      name: gpuCount
-      in: query
-      required: true
-      description: GPUs wanted in one box.
-      schema:
-        type: integer
-        minimum: 1
-        maximum: 64
-    GpuLifetimeSeconds:
-      name: lifetimeSeconds
-      in: query
-      required: false
-      description: Box lifetime wanted, in seconds.
-      schema:
-        type: integer
-        minimum: 1
-        maximum: 86400
-    GpuCpu:
-      name: cpu
-      in: query
-      required: false
-      description: vCPU count wanted. It applies only where custom GPU shapes are enabled for the account and is otherwise reported as not allowed.
-      schema:
-        type: integer
-        minimum: 1
-        maximum: 64
-    GpuMemoryMib:
-      name: memoryMib
-      in: query
-      required: false
-      description: Memory wanted, in MiB. It applies only where custom GPU shapes are enabled for the account and is otherwise reported as not allowed.
-      schema:
-        type: integer
-        minimum: 1
-        maximum: 262144
-    GpuDiskGib:
-      name: diskGib
-      in: query
-      required: false
-      description: Disk wanted, in GiB. It applies only where custom GPU shapes are enabled for the account and is otherwise reported as not allowed.
-      schema:
-        type: integer
-        minimum: 1
-        maximum: 1024
     LastEventId:
       name: Last-Event-ID
       in: header
@@ -1981,18 +1933,18 @@ components:
         application/json:
           schema:
             $ref: "#/components/schemas/Project"
-    GpuCheck:
-      description: Whether the GPU box can be created now, and what would work if not.
+    BoxOptions:
+      description: What the caller's plan allows a box to ask for.
       content:
         application/json:
           schema:
-            $ref: "#/components/schemas/GpuCheck"
-    BoxSizePage:
-      description: The box sizes the caller's plan offers, in plan order.
+            $ref: "#/components/schemas/BoxOptions"
+    BoxCheck:
+      description: Whether the plan allows exactly this box, and what it costs.
       content:
         application/json:
           schema:
-            $ref: "#/components/schemas/BoxSizePage"
+            $ref: "#/components/schemas/BoxCheck"
     ProjectPage:
       description: Opaque cursor page of projects.
       content:
@@ -2024,7 +1976,7 @@ components:
           schema:
             $ref: "#/components/schemas/SessionPage"
     SessionSshAccess:
-      description: A short-lived SSH grant for one running v2 box. The body carries a live credential and is never cached.
+      description: A short-lived SSH grant for one running box. The body carries a live credential and is never cached.
       headers:
         Cache-Control:
           description: "`no-store`: the body carries a live credential."
@@ -2256,7 +2208,7 @@ components:
           schema:
             $ref: "#/components/schemas/AuthorizeHop"
     OAuthToken:
-      description: The token pair Better Auth's OAuth provider issues.
+      description: The token pair Better Auth's OAuth server issues.
       headers:
         Cache-Control:
           description: "`no-store`: the body carries a live credential."
@@ -2267,7 +2219,7 @@ components:
           schema:
             $ref: "#/components/schemas/OAuthTokenResponse"
     OAuthTokenRefused:
-      description: "A refused token or revocation call: RFC 6749's `error` and `error_description` beside the Worker's own `code`, `reasonCode`, `message`, `nextStep`, `retryable` and `requestId`. A 401 from the provider carries `www-authenticate: Basic realm=\"oauth\"`; a 400 answers `invalid_grant`, `invalid_request`, `unsupported_grant_type`, `invalid_scope` or `invalid_client` as the case is."
+      description: "A refused token or revocation call: RFC 6749's `error` and `error_description` beside the Worker's own `code`, `reasonCode`, `message`, `nextStep`, `retryable` and `requestId`. A 401 from the auth service carries `www-authenticate: Basic realm=\"oauth\"`; a 400 answers `invalid_grant`, `invalid_request`, `unsupported_grant_type`, `invalid_scope` or `invalid_client` as the case is."
       headers:
         Cache-Control:
           description: "`no-store`."
@@ -2333,7 +2285,7 @@ components:
                 enum:
                   - true
     OAuthRevoked:
-      description: Revocation answered 200. A token that belonged to the caller is deleted and the body is empty; a token that names another client is left alone and the body is the JSON literal `null` (the provider's revoke endpoint returns null for that case and serialises it as `null`). RFC 7009 asks clients to ignore the body either way.
+      description: Revocation answered 200. A token that belonged to the caller is deleted and the body is empty; a token that names another client is left alone and the body is the JSON literal `null` (the auth service's revoke endpoint returns null for that case and serialises it as `null`). RFC 7009 asks clients to ignore the body either way.
       headers:
         Cache-Control:
           description: "`no-store`."
@@ -2384,7 +2336,7 @@ components:
           schema:
             $ref: "#/components/schemas/BillingState"
     BillingUrl:
-      description: A billing-provider page to send the customer to.
+      description: A billing-service page to send the customer to.
       content:
         application/json:
           schema:
@@ -2805,17 +2757,23 @@ components:
         gpuAlternatives:
           type: array
           maxItems: 5
-          description: The GPU sizes free right now, when a refused GPU create names them. Each carries only its size id and GPU type and count; the refusal never picks one, the caller chooses with requestedSpec.sizeId. Absent on every other refusal.
+          description: The GPU boxes free right now, when a refused GPU create or check names them. Each carries only its GPU type and count; the refusal never picks one, the caller chooses with requestedSpec.gpuType and requestedSpec.gpuCount. Absent on every other refusal.
           items:
             $ref: "#/components/schemas/GpuAlternative"
+        problems:
+          type: array
+          maxItems: 10
+          description: Every problem with a refused box request, at most 10, when the refusal is box_request_refused or the check refuses the shape. Absent on every other refusal.
+          items:
+            $ref: "#/components/schemas/BoxProblem"
         providerCode:
           type: string
           maxLength: 64
           pattern: "^[a-z0-9_:.-]{1,64}$"
-          description: The provider's own closed code, when the refusal names one. Never provider text. A capacity refusal carries `gpu_capacity_exhausted` here, so an operator can tell it from a plain refusal the product words the same way.
+          description: The box service's own closed code, when the refusal names one. Never internal text. A capacity refusal carries `gpu_capacity_exhausted` here, so an operator can tell it from a plain refusal the product words the same way.
         reason:
           type: string
-          description: Safe provider failure category; contains no provider coordinates or messages.
+          description: Safe box-service failure category; contains no internal coordinates or messages.
           enum:
             - provider_region_unavailable
             - provider_toolbox_unreachable
@@ -3192,7 +3150,7 @@ components:
               type: string
               maxLength: 64
               pattern: "^[a-z0-9_:.-]{1,64}$"
-              description: The provider's own closed code, when the refusal names one. Never provider text.
+              description: The box service's own closed code, when the refusal names one. Never internal text.
     ResourceLink:
       type: object
       additionalProperties: false
@@ -3749,194 +3707,326 @@ components:
           type: boolean
           enum:
             - true
-    BoxSizePrice:
+    BoxRequest:
       type: object
       additionalProperties: false
-      required:
-        - microUsdPerHour
+      description: What the box needs. Leave a field out for its default; {} gives your plan's default box. For a GPU box gpuType alone is enough. box_options lists what your plan allows; box_check prices a request without creating it.
       properties:
-        microUsdPerHour:
+        cpu:
           type: integer
-          minimum: 0
-          description: The size's hourly price in whole micro-USD; never negative.
-    BoxSize:
-      type: object
-      additionalProperties: false
-      required:
-        - id
-        - gpuType
-        - gpuCount
-        - cpuMillicores
-        - memoryBytes
-        - diskBytes
-        - maxLifetimeSeconds
-        - price
-      properties:
-        id:
-          type: string
-          minLength: 1
-          maxLength: 64
-          pattern: ^[a-z][a-z0-9_-]*$
+          minimum: 1
+          description: "vCPU. Left out: a CPU box takes the plan's default; a GPU box takes the GPU's default × count."
+        memoryGib:
+          type: integer
+          minimum: 1
+          description: "memory in GiB. Left out: a CPU box takes the plan's default; a GPU box takes the GPU's default × count."
+        diskGib:
+          type: integer
+          minimum: 1
+          description: "disk in GiB. Left out: a CPU box takes the plan's default; a GPU box takes the GPU's default × count."
         gpuType:
-          type:
-            - string
-            - "null"
-          maxLength: 64
-          description: The OCB-facing GPU type; null for a CPU size.
+          type: string
+          pattern: ^[a-z][a-z0-9_-]{0,63}$
+          description: "a type listed by box_options, for example h200. Left out: no GPU."
         gpuCount:
           type: integer
-          minimum: 0
-          maximum: 8
-        cpuMillicores:
+          minimum: 1
+          description: "number of GPUs. Left out: 1 when gpuType is given."
+        lifetimeSeconds:
           type: integer
           minimum: 1
-        memoryBytes:
-          type: integer
-          minimum: 1
-        diskBytes:
-          type: integer
-          minimum: 1
-        maxLifetimeSeconds:
-          type: integer
-          minimum: 1
-          description: The longest life this size may run under the caller's plan.
-        price:
-          $ref: "#/components/schemas/BoxSizePrice"
-    GpuShape:
-      type: object
-      additionalProperties: false
-      required:
-        - type
-        - count
-      properties:
-        type:
-          type: string
-          maxLength: 64
-        count:
-          type: integer
-          minimum: 1
-    GpuCheckProblem:
+          description: "the box is deleted after this. Left out: the longest your plan allows for this box."
+    BoxProblem:
       type: object
       additionalProperties: false
       required:
         - field
         - reason
         - message
-        - requested
-        - availableNow
       properties:
         field:
           type: string
-          enum:
-            - gpu.type
-            - gpu.count
-            - gpu
-            - lifetimeSeconds
-            - gpuHours
-            - cpu
-            - memory
-            - disk
+          minLength: 1
+          maxLength: 64
+          description: The request field the problem names, or requestedSpec when it names the whole request.
         reason:
           type: string
           enum:
-            - size_not_in_plan
-            - lifetime_over_limit
-            - gpu_budget_exhausted
-            - gpu_unavailable
-            - spec_not_allowed
+            - unknown_field
+            - wrong_type
+            - out_of_range
+            - not_offered
+            - needs_gpu_type
         message:
           type: string
-        requested:
-          type: string
-        availableNow:
-          type: array
-          items:
-            type: string
-    GpuAlternative:
-      type: object
-      additionalProperties: false
-      required:
-        - sizeId
-        - gpu
-      properties:
-        sizeId:
+          minLength: 1
+          maxLength: 512
+          description: What is wrong and what to send instead.
+        use:
           type: string
           minLength: 1
           maxLength: 64
-        gpu:
-          $ref: "#/components/schemas/GpuShape"
-    GpuCheckAlternative:
+          description: The field to send instead of an unknown one.
+        requested:
+          oneOf:
+            - type: number
+            - type: string
+          description: What was sent, when it is a finite number or a GPU type id.
+        min:
+          type: integer
+        max:
+          type: integer
+        values:
+          type: array
+          items:
+            oneOf:
+              - type: number
+              - type: string
+          description: The values the plan offers for this field.
+        limitedBy:
+          type: string
+          enum:
+            - plan
+            - catalog
+          description: plan when a bigger plan would allow the value; catalog when nobody can have it.
+    BoxOptions:
       type: object
       additionalProperties: false
       required:
-        - sizeId
-        - gpu
-        - maxLifetimeSeconds
-        - price
-        - capacityKnown
+        - cpuBox
+        - gpuTypes
       properties:
-        sizeId:
-          type: string
-        gpu:
-          $ref: "#/components/schemas/GpuShape"
-        maxLifetimeSeconds:
+        cpuBox:
+          type: object
+          additionalProperties: false
+          required:
+            - cpu
+            - memoryGib
+            - diskGib
+            - lifetimeSeconds
+            - examples
+          properties:
+            cpu:
+              $ref: "#/components/schemas/BoxRange"
+            memoryGib:
+              $ref: "#/components/schemas/BoxRange"
+            diskGib:
+              $ref: "#/components/schemas/BoxRange"
+            lifetimeSeconds:
+              $ref: "#/components/schemas/BoxRange"
+            examples:
+              type: array
+              items:
+                $ref: "#/components/schemas/BoxExample"
+        gpuTypes:
+          type: array
+          items:
+            $ref: "#/components/schemas/BoxGpuOption"
+    BoxRange:
+      type: object
+      additionalProperties: false
+      required:
+        - min
+        - max
+        - default
+      properties:
+        min:
           type: integer
           minimum: 1
-        price:
-          $ref: "#/components/schemas/BoxSizePrice"
-        capacityKnown:
+        max:
+          type: integer
+          minimum: 1
+        default:
+          type: integer
+          minimum: 1
+    BoxExample:
+      type: object
+      additionalProperties: false
+      required:
+        - cpu
+        - memoryGib
+        - diskGib
+        - usdPerHour
+        - planHoursPerHour
+      properties:
+        cpu:
+          type: integer
+          minimum: 1
+        memoryGib:
+          type: integer
+          minimum: 1
+        diskGib:
+          type: integer
+          minimum: 1
+        usdPerHour:
+          type: number
+          minimum: 0
+          description: What the customer pays while the box runs, in dollars an hour.
+        planHoursPerHour:
+          type: number
+          minimum: 0
+          description: CPU boxes only. How many plan hours one running hour uses, to two decimals. On a plan paid by monthly hours every running hour counts as one; on a plan paid by credit it is the box price relative to a 4 CPU, 8 GiB box.
+    BoxShape:
+      type: object
+      additionalProperties: false
+      required:
+        - cpu
+        - memoryGib
+        - diskGib
+      properties:
+        cpu:
+          type: integer
+          minimum: 1
+        memoryGib:
+          type: integer
+          minimum: 1
+        diskGib:
+          type: integer
+          minimum: 1
+    BoxGpuOption:
+      type: object
+      additionalProperties: false
+      required:
+        - gpuType
+        - gpuCounts
+        - perGpu
+        - adjustable
+        - lifetimeSeconds
+        - usdPerGpuHour
+      properties:
+        gpuType:
+          type: string
+          minLength: 1
+          maxLength: 64
+        gpuCounts:
+          type: array
+          items:
+            type: integer
+            minimum: 1
+        perGpu:
+          $ref: "#/components/schemas/BoxShape"
+        adjustable:
           type: boolean
-    GpuCheck:
+          description: False while CPU, memory and disk follow the GPU count.
+        lifetimeSeconds:
+          $ref: "#/components/schemas/BoxRange"
+        usdPerGpuHour:
+          type: number
+          minimum: 0
+          description: What the customer pays per GPU while the box runs, in dollars an hour.
+    BoxCheckBox:
+      type: object
+      additionalProperties: false
+      required:
+        - cpu
+        - memoryGib
+        - diskGib
+        - lifetimeSeconds
+      properties:
+        cpu:
+          type: integer
+          minimum: 1
+        memoryGib:
+          type: integer
+          minimum: 1
+        diskGib:
+          type: integer
+          minimum: 1
+        gpuType:
+          type: string
+          minLength: 1
+          maxLength: 64
+        gpuCount:
+          type: integer
+          minimum: 1
+        lifetimeSeconds:
+          type: integer
+          minimum: 1
+    BoxCheckAccepted:
       type: object
       additionalProperties: false
       required:
         - ok
+        - box
+        - usdPerHour
         - message
       properties:
         ok:
           type: boolean
-        message:
-          type: string
-        sizeId:
-          type: string
-        gpu:
-          $ref: "#/components/schemas/GpuShape"
-        lifetimeSeconds:
-          type: integer
-          minimum: 1
-        maxLifetimeSeconds:
-          type: integer
-          minimum: 1
-        price:
-          $ref: "#/components/schemas/BoxSizePrice"
-        capacityKnown:
-          type: boolean
-        reason:
+          enum:
+            - true
+        box:
+          $ref: "#/components/schemas/BoxCheckBox"
+        usdPerHour:
+          type: number
+          minimum: 0
+          description: What the customer pays while the box runs, in dollars an hour.
+        planHoursPerHour:
+          type: number
+          minimum: 0
+          description: CPU boxes only. How many plan hours one running hour uses, to two decimals. On a plan paid by monthly hours every running hour counts as one; on a plan paid by credit it is the box price relative to a 4 CPU, 8 GiB box.
+        capacity:
           type: string
           enum:
-            - size_not_in_plan
-            - lifetime_over_limit
-            - gpu_budget_exhausted
-            - gpu_unavailable
-            - spec_not_allowed
-        problems:
-          type: array
-          items:
-            $ref: "#/components/schemas/GpuCheckProblem"
-        alternatives:
-          type: array
-          items:
-            $ref: "#/components/schemas/GpuCheckAlternative"
-    BoxSizePage:
+            - free
+            - unknown
+          description: GPU boxes only, whether free capacity is available now.
+        message:
+          type: string
+          minLength: 1
+    BoxCheckRefused:
       type: object
       additionalProperties: false
       required:
-        - data
+        - ok
+        - reasonCode
+        - message
+        - nextStep
+        - problems
       properties:
-        data:
+        ok:
+          type: boolean
+          enum:
+            - false
+        reasonCode:
+          type: string
+          minLength: 1
+          maxLength: 128
+          pattern: ^[a-z][a-z0-9_]*$
+        message:
+          type: string
+          minLength: 1
+        nextStep:
+          type: string
+          minLength: 1
+        problems:
           type: array
+          maxItems: 10
           items:
-            $ref: "#/components/schemas/BoxSize"
+            $ref: "#/components/schemas/BoxProblem"
+        gpuAlternatives:
+          type: array
+          maxItems: 5
+          items:
+            $ref: "#/components/schemas/GpuAlternative"
+    BoxCheck:
+      oneOf:
+        - $ref: "#/components/schemas/BoxCheckAccepted"
+        - $ref: "#/components/schemas/BoxCheckRefused"
+    GpuAlternative:
+      type: object
+      additionalProperties: false
+      required:
+        - gpuType
+        - gpuCount
+      properties:
+        gpuType:
+          type: string
+          minLength: 1
+          maxLength: 64
+        gpuCount:
+          type: integer
+          minimum: 1
     ProjectPage:
       type: object
       additionalProperties: false
@@ -4006,17 +4096,17 @@ components:
           type: string
           minLength: 1
           maxLength: 253
-          description: The SSH gateway host of this box's region.
+          description: The SSH gateway host for this box.
         port:
           type: integer
           minimum: 1
           maximum: 65535
-          description: The SSH gateway port of this box's region.
+          description: The SSH gateway port for this box.
         user:
           type: string
           minLength: 1
           maxLength: 128
-          description: "The provider sandbox id. Connect with `<user>#<token>@<host>`; remote forwarding (-R) is unsupported."
+          description: "The box's SSH user name; connect with `<user>#<token>@<host>`. Remote forwarding (-R) is unsupported."
         token:
           type: string
           format: password
@@ -4044,7 +4134,7 @@ components:
         sizeBytes:
           type: integer
           minimum: 0
-          description: The snapshot's disk or stored size in bytes, when the provider reported one. The v2 provider returns no disk size today, so a v2 snapshot carries none; absent when unreported, never zero for an unreported one.
+          description: The snapshot's disk or stored size in bytes. Absent when the size was not reported; never zero for an unreported size.
         memoryBytes:
           type: integer
           minimum: 0
@@ -4152,59 +4242,7 @@ components:
       additionalProperties: false
       properties:
         requestedSpec:
-          type: object
-          additionalProperties: false
-          description: Closed allowlist of non-authoritative runtime knobs. Billing authority is server-side only; BYOK/managed is never client-selectable, so byok and billingMode are not part of this schema and are rejected. The MCP `session_create` requestedSpec is a stricter typed subset (integer cpu/memory, no region); see the API reference.
-          properties:
-            lifetimeSeconds:
-              type: integer
-              minimum: 300
-              maximum: 86400
-              description: Optional shorter lifetime in seconds; must also be at or below the size's maxLifetimeSeconds from GET /v1/sizes and the resolved account entitlement. The absolute safety ceiling is one day.
-            gpuType:
-              type: string
-              minLength: 1
-              maxLength: 64
-              pattern: ^[a-z][a-z0-9_-]*$
-              description: GPU type to create, from GET /v1/sizes. Give it with gpuCount and without sizeId. GET /v1/gpu-check says first whether the box is possible.
-            gpuCount:
-              type: integer
-              minimum: 1
-              maximum: 64
-              description: GPUs in the box. Give it with gpuType.
-            sizeId:
-              type: string
-              minLength: 1
-              maxLength: 64
-              pattern: ^[a-z][a-z0-9_-]*$
-              description: Optional box size id from GET /v1/sizes. The size fixes the box's snapshot and resources; omit for the plan's default size. A size the plan does not offer is refused with reasonCode size_not_in_plan.
-            diskGib:
-              type: integer
-              minimum: 1
-              maximum: 1024
-              description: Disk in GiB for a GPU box. It applies only where custom GPU shapes are enabled for the account and is otherwise refused with reasonCode spec_not_allowed.
-            cpu:
-              type: string
-              minLength: 1
-              maxLength: 64
-              description: vCPU count as a whole number. On a GPU box it applies only where custom GPU shapes are enabled for the account and is otherwise refused with reasonCode spec_not_allowed.
-            image:
-              type: string
-              minLength: 1
-              maxLength: 512
-            memory:
-              type: string
-              minLength: 1
-              maxLength: 64
-              description: Memory in MiB as a whole number. On a GPU box it applies only where custom GPU shapes are enabled for the account and is otherwise refused with reasonCode spec_not_allowed.
-            region:
-              type: string
-              minLength: 1
-              maxLength: 64
-            runtime:
-              type: string
-              minLength: 1
-              maxLength: 64
+          $ref: "#/components/schemas/BoxRequest"
         secretReferenceIds:
           type: array
           maxItems: 32
@@ -4793,7 +4831,7 @@ components:
           type: string
           format: uri
           maxLength: 2048
-          description: "This deployment refuses any value: the provider runs with its JWT plugin disabled, and a registration that sends one answers 400 `invalid_client_metadata`."
+          description: "This deployment refuses any value: the auth service runs with its JWT plugin disabled, and a registration that sends one answers 400 `invalid_client_metadata`."
         backchannel_logout_session_required:
           type: boolean
           description: Refused together with `backchannel_logout_uri` for the same reason.
@@ -4927,7 +4965,7 @@ components:
         error:
           type: string
           maxLength: 64
-          description: RFC 6749 error, `invalid_client_metadata` for a registration the provider refused. Absent when the body could not be read.
+          description: RFC 6749 error, `invalid_client_metadata` for a registration the auth service refused. Absent when the body could not be read.
         error_description:
           type: string
           maxLength: 1024

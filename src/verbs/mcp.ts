@@ -4,7 +4,14 @@ import { serveStdio } from '@modelcontextprotocol/server/stdio'
 import * as z from 'zod'
 import manifest from '../../package.json' with { type: 'json' }
 import { Api } from '../account/api.js'
-import { createBox, deleteBox, listBoxes, listSizes, restBox } from '../account/boxes.js'
+import {
+  type BoxRequest,
+  boxOptions,
+  createBox,
+  deleteBox,
+  listBoxes,
+  restBox,
+} from '../account/boxes.js'
 import { closeConnections } from '../account/http.js'
 import { AccountError } from '../account/sign-in.js'
 import { chooseMachine, chosenMachine } from '../project/chosen.js'
@@ -13,7 +20,7 @@ import { runOnMachine } from '../project/run.js'
 import { ProjectError } from '../project/scan.js'
 import { TargetError } from '../targets/contract.js'
 import { openTarget } from '../targets/open.js'
-import { namedBox } from './boxes.js'
+import { namedBox, shapeLine } from './boxes.js'
 import { parseOptions, UsageError } from './options.js'
 import { count, currentProject, openPlace, type Project } from './project.js'
 
@@ -230,49 +237,90 @@ function buildServer(): McpServer {
     'create_box',
     {
       description:
-        'Create an OpenCloudBox box and use it for this project. It costs money while it runs ' +
-        'and stops by itself when it is not used. Needs a sign-in (`ocbox login`).',
-      inputSchema: z.object({
-        size: z.string().optional().describe('A size from list_boxes; the usual one if left out'),
-      }),
+        'Create an OpenCloudBox box and use it for this project. Say what it needs; leave a ' +
+        "field out for your plan's default. It costs money while it runs and stops by itself " +
+        'when it is not used. Needs a sign-in (`ocbox login`).',
+      inputSchema: z
+        .object({
+          cpu: z.number().int().min(1).optional(),
+          memoryGib: z.number().int().min(1).optional(),
+          diskGib: z.number().int().min(1).optional(),
+          gpuType: z.string().optional(),
+          gpuCount: z.number().int().min(1).optional(),
+          lifetimeSeconds: z.number().int().min(1).optional(),
+        })
+        .strict(),
     },
-    ({ size }, { mcpReq }) =>
+    (args, { mcpReq }) =>
       told(async () => {
         const { root, state } = currentProject()
+        const spec: Record<string, number | string> = {}
+        for (const field of [
+          'cpu',
+          'memoryGib',
+          'diskGib',
+          'gpuType',
+          'gpuCount',
+          'lifetimeSeconds',
+        ] as const) {
+          const value = args[field]
+          if (value !== undefined) spec[field] = value
+        }
         const box = await createBox(new Api(process.env), {
           project: basename(root),
-          spec: size === undefined ? {} : { sizeId: size },
+          spec: spec as BoxRequest,
           signal: mcpReq.signal,
         })
-        chooseMachine(state, `box:${box}`)
-        return answer(`This project now runs on box:${box}`)
+        chooseMachine(state, `box:${box.id}`)
+        const shape = shapeLine(box.effectiveSpec ?? {})
+        return answer(
+          shape === ''
+            ? `This project now runs on box:${box.id}`
+            : `This project now runs on box:${box.id}: ${shape}`,
+        )
       }),
+  )
+
+  server.registerTool(
+    'box_options',
+    {
+      description:
+        'What your plan lets you ask for: the range and default of each field, GPU types, ' +
+        'longest lifetime, and two priced examples.',
+      inputSchema: z.object({}),
+      annotations: { readOnlyHint: true },
+    },
+    (_, { mcpReq }) =>
+      told(async () =>
+        answer(JSON.stringify(await boxOptions(new Api(process.env), mcpReq.signal))),
+      ),
   )
 
   server.registerTool(
     'list_boxes',
     {
-      description: 'List your OpenCloudBox boxes, and the sizes you can create.',
+      description: 'List your OpenCloudBox boxes.',
       inputSchema: z.object({}),
       annotations: { readOnlyHint: true },
     },
     (_, { mcpReq }) =>
       told(async () => {
         const api = new Api(process.env)
-        const [boxes, sizes] = await Promise.all([
-          listBoxes(api, mcpReq.signal),
-          listSizes(api, mcpReq.signal),
-        ])
+        const boxes = await listBoxes(api, mcpReq.signal)
         return answer(
           JSON.stringify({
             boxes: boxes.map(({ id, normalizedState, effectiveSpec }) => ({
               id,
               state: normalizedState,
-              size: effectiveSpec?.sizeId,
-            })),
-            sizes: sizes.map(({ id, price }) => ({
-              id,
-              dollarsPerHour: price.microUsdPerHour / 1e6,
+              ...(effectiveSpec?.cpu === undefined ? {} : { cpu: effectiveSpec.cpu }),
+              ...(effectiveSpec?.memoryGib === undefined
+                ? {}
+                : { memoryGib: effectiveSpec.memoryGib }),
+              ...(effectiveSpec?.diskGib === undefined ? {} : { diskGib: effectiveSpec.diskGib }),
+              ...(effectiveSpec?.gpuType === undefined ? {} : { gpuType: effectiveSpec.gpuType }),
+              ...(effectiveSpec?.gpuCount === undefined
+                ? {}
+                : { gpuCount: effectiveSpec.gpuCount }),
             })),
           }),
         )

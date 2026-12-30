@@ -105,7 +105,7 @@ If you have no machine, create one. This is the only part that needs an account:
 
 ```sh
 ocbox login
-ocbox create          # `ocbox create --sizes` lists sizes and prices
+ocbox create          # `ocbox create --options` lists what your plan allows
 ocbox run npm test
 ocbox ls
 ocbox stop            # keeps the files, ends the programs
