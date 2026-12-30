@@ -557,8 +557,8 @@ paths:
       x-idempotency: none
       tags:
         - Sessions
-      summary: Mint short-lived SSH access to one running v2 box.
-      description: Returns the regional gateway, the provider sandbox user, an SSH-only token and its absolute expiry. The token has no toolbox or preview-port grant and reaches no other box. The default and the maximum lifetime are 60 minutes. Deleting the box revokes the token. Repeat calls mint independent credentials and are not idempotent.
+      summary: Mint short-lived SSH access to one running box.
+      description: Returns the SSH gateway host and port, the box's SSH user, an SSH-only token and its absolute expiry. The token has no toolbox or preview-port grant and reaches no other box. The default and the maximum lifetime are 60 minutes. Deleting the box revokes the token. Repeat calls mint independent credentials and are not idempotent.
       parameters:
         - $ref: "#/components/parameters/SessionId"
       requestBody:
@@ -890,105 +890,11 @@ paths:
           $ref: "#/components/responses/RateLimited"
         "503":
           $ref: "#/components/responses/ServiceUnavailable"
-  /sessions/{sessionId}/source/cas/plan:
-    post:
-      operationId: planSourceCas
-      summary: CAS v2 plan for object-owned boxes
-      description: Requires a sesdo_ session. Source bytes transfer directly to private EU object storage; retry the identical request key and body after response loss.
-      tags:
-        - Source
-      parameters:
-        - $ref: "#/components/parameters/SessionId"
-        - $ref: "#/components/parameters/IdempotencyKey"
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/CasPlanRequest"
-      responses:
-        "200":
-          description: Source plan or terminal apply receipt
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/CasSourceResult"
-        "202":
-          description: Apply pending; replay this same request to observe completion
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/CasSourceResult"
-        "401":
-          $ref: "#/components/responses/Unauthenticated"
-        "403":
-          $ref: "#/components/responses/Forbidden"
-        "404":
-          $ref: "#/components/responses/NotFound"
-        "409":
-          $ref: "#/components/responses/Conflict"
-        "413":
-          $ref: "#/components/responses/PayloadTooLarge"
-        "415":
-          $ref: "#/components/responses/ProductUnsupportedMediaType"
-        "422":
-          $ref: "#/components/responses/ValidationError"
-        "429":
-          $ref: "#/components/responses/RateLimited"
-        "503":
-          $ref: "#/components/responses/ServiceUnavailable"
-  /sessions/{sessionId}/source/cas/apply:
-    post:
-      operationId: applySourceCas
-      summary: CAS v2 apply for object-owned boxes
-      description: Requires a sesdo_ session. Source bytes transfer directly to private EU object storage; retry the identical request key and body after response loss.
-      tags:
-        - Source
-      parameters:
-        - $ref: "#/components/parameters/SessionId"
-        - $ref: "#/components/parameters/IdempotencyKey"
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/CasApplyRequest"
-      responses:
-        "200":
-          description: Source plan or terminal apply receipt
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/CasSourceResult"
-        "202":
-          description: Apply pending; replay this same request to observe completion
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/CasSourceResult"
-        "401":
-          $ref: "#/components/responses/Unauthenticated"
-        "403":
-          $ref: "#/components/responses/Forbidden"
-        "404":
-          $ref: "#/components/responses/NotFound"
-        "409":
-          $ref: "#/components/responses/Conflict"
-        "413":
-          $ref: "#/components/responses/PayloadTooLarge"
-        "415":
-          $ref: "#/components/responses/ProductUnsupportedMediaType"
-        "422":
-          $ref: "#/components/responses/ValidationError"
-        "429":
-          $ref: "#/components/responses/RateLimited"
-        "503":
-          $ref: "#/components/responses/ServiceUnavailable"
   /sessions/{sessionId}/source/files:
     post:
       operationId: pushSourceFiles
       summary: Push a small source tree in one call
-      description: "Requires a ses_ session. Without remove, the files are the whole project tree; send every project file each time. With remove, even an empty one, the request names only what changed; the last paragraph describes that. Files an earlier push wrote that the request leaves out are removed from the box, while files created in the box by commands are kept. A push that would replace or remove a file the box changed or made is refused with SYNC_CONFLICT (box_edited, with the paths) and applies nothing. To replace or remove them all the same, send the push again with a new key and the conflictVersions entries of the refusal as replace; when the refusal has a planId instead, apply that plan with overwriteBoxEdits. A tree that carries a .gitignore follows it with git's rules (root and nested files, negation, directory rules) and the built-in ignore list does not apply at all, so .env files and keys the .gitignore does not name ARE uploaded. A tree with none skips what the CLI's built-in ignore list covers (.git, dependency/build/cache directories, .env*, key material and credential stores), except .env.example, .env.sample and .env.template, which are sent. Skipped paths are counted in the OCB-Ignored-Paths response header, never as a body field; a browser reads that header because the API lists it in access-control-expose-headers. force: true sends everything except .git, .env files and keys included. The server builds the canonical CAS v2 manifest and pages, stores the blobs itself, applies the tree and returns the apply state. At most 200 files and 2 MiB decoded in total; use planSourceCas/applySourceCas for larger trees. Retry the identical request key and body after response loss. When remove is present, files are the ones to write, remove the ones to delete, and every file named in neither stays as it is. Each may carry base, the SHA-256 of the version you believe the box has; the box refuses the whole request with SYNC_CONFLICT (box_edited, with the paths) when it holds anything else, and applies all of it or nothing. A file that already has the new content is accepted, and a folder or a link in the place of a file is always refused. No ignore list applies, nothing under .git may be named, force is not allowed, and the 200 files include the removed ones. A box that cannot take changes this way answers SESSION_STATE_CONFLICT (api_source_changes_unavailable). That request applied nothing, but an earlier send of the same one may have."
+      description: "Requires a ses_ session. Without remove, the files are the whole project tree; send every project file each time. With remove, even an empty one, the request names only what changed; the last paragraph describes that. Files an earlier push wrote that the request leaves out are removed from the box, while files created in the box by commands are kept. A push that would replace or remove a file the box changed or made is refused with SYNC_CONFLICT (box_edited, with the paths) and applies nothing. To replace or remove them all the same, send the push again with a new key and the conflictVersions entries of the refusal as replace. A tree that carries a .gitignore follows it with git's rules (root and nested files, negation, directory rules) and the built-in ignore list does not apply at all, so .env files and keys the .gitignore does not name ARE uploaded. A tree with none skips what the CLI's built-in ignore list covers (.git, dependency/build/cache directories, .env*, key material and credential stores), except .env.example, .env.sample and .env.template, which are sent. Skipped paths are counted in the OCB-Ignored-Paths response header, never as a body field; a browser reads that header because the API lists it in access-control-expose-headers. force: true sends everything except .git, .env files and keys included. The server builds the canonical CAS v2 manifest and pages, stores the blobs itself, applies the tree and returns the apply state. At most 200 files and 2 MiB decoded in total; for a larger tree use ocbox, or run git clone in the box. Retry the identical request key and body after response loss. When remove is present, files are the ones to write, remove the ones to delete, and every file named in neither stays as it is. Each may carry base, the SHA-256 of the version you believe the box has; the box refuses the whole request with SYNC_CONFLICT (box_edited, with the paths) when it holds anything else, and applies all of it or nothing. A file that already has the new content is accepted, and a folder or a link in the place of a file is always refused. No ignore list applies, nothing under .git may be named, force is not allowed, and the 200 files include the removed ones. A box that cannot take changes this way answers SESSION_STATE_CONFLICT (api_source_changes_unavailable). That request applied nothing, but an earlier send of the same one may have."
       tags:
         - Source
       parameters:
@@ -1021,6 +927,47 @@ paths:
                 $ref: "#/components/schemas/CasSourceResult"
         "415":
           $ref: "#/components/responses/ProductUnsupportedMediaType"
+  /sessions/{sessionId}/source/pieces:
+    post:
+      operationId: sourcePieces
+      summary: Ask which source pieces the store holds and get short-lived addresses
+      description: Requires a ses_ session. The caller's box is checked as for a direct push; the box is never contacted or started, so it may be stopped. With for upload, each asked piece that the store does not hold with exactly that size answers a short-lived signed PUT address; a piece the store holds with that size answers url null. With for download, each piece the store holds with that size answers a short-lived signed GET address; one it does not hold answers url null. One to 128 pieces of 1 byte to 8 MiB, each named by its SHA-256 hash with no hash twice; unknown fields are refused. An upload asks for credit like a direct push; a download asks for none. Asking changes nothing, so no Idempotency-Key is needed. A box that is blocked or not allowed direct files answers SESSION_STATE_CONFLICT (api_source_read_unavailable); a store that cannot answer is retried with 503.
+      tags:
+        - Source
+      x-idempotency: none
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SourcePiecesRequest"
+      responses:
+        "200":
+          description: One answer per asked piece, in the order asked
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SourcePiecesResult"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/ProductUnsupportedMediaType"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
   /sessions/{sessionId}/source/read:
     post:
       operationId: readSourceFiles
@@ -1044,223 +991,6 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/SourceReadResult"
-        "401":
-          $ref: "#/components/responses/Unauthenticated"
-        "403":
-          $ref: "#/components/responses/Forbidden"
-        "404":
-          $ref: "#/components/responses/NotFound"
-        "409":
-          $ref: "#/components/responses/Conflict"
-        "413":
-          $ref: "#/components/responses/PayloadTooLarge"
-        "415":
-          $ref: "#/components/responses/ProductUnsupportedMediaType"
-        "422":
-          $ref: "#/components/responses/ValidationError"
-        "429":
-          $ref: "#/components/responses/RateLimited"
-        "503":
-          $ref: "#/components/responses/ServiceUnavailable"
-  /sessions/{sessionId}/source/cas/check:
-    post:
-      operationId: checkSourceCas
-      summary: CAS v3 check for object-owned boxes
-      description: Requires a sesdo_ session. Asks whether the box still holds the tree the client has; the answer is terminal in the same request and names the paths an agent edited inside the box.
-      tags:
-        - Source
-      parameters:
-        - $ref: "#/components/parameters/SessionId"
-        - $ref: "#/components/parameters/IdempotencyKey"
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/CasCheckRequest"
-      responses:
-        "200":
-          description: "The terminal answer: unchanged or changed"
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/CasCheckResult"
-        "401":
-          $ref: "#/components/responses/Unauthenticated"
-        "403":
-          $ref: "#/components/responses/Forbidden"
-        "404":
-          $ref: "#/components/responses/NotFound"
-        "409":
-          $ref: "#/components/responses/Conflict"
-        "413":
-          $ref: "#/components/responses/PayloadTooLarge"
-        "415":
-          $ref: "#/components/responses/ProductUnsupportedMediaType"
-        "422":
-          $ref: "#/components/responses/ValidationError"
-        "429":
-          $ref: "#/components/responses/RateLimited"
-        "503":
-          $ref: "#/components/responses/ServiceUnavailable"
-  /sessions/{sessionId}/source/cas/snapshot:
-    post:
-      operationId: createSourceSnapshot
-      summary: Read or refresh a source snapshot for object-owned boxes
-      description: Requires a ses_ session. Without refresh, returns the cached snapshot and its first page, or refuses with snapshot_missing when none is cached; with refresh true, runs a fresh snapshot and returns pending until it is terminal. Replay the identical request key and body after response loss. A legacy box is refused with source_snapshot_requires_cas.
-      tags:
-        - Source
-      parameters:
-        - $ref: "#/components/parameters/SessionId"
-        - $ref: "#/components/parameters/IdempotencyKey"
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/CasSnapshotRequest"
-      responses:
-        "200":
-          description: Cached or terminal snapshot receipt and its first page
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/CasSnapshotResult"
-        "202":
-          description: Snapshot pending; replay this same request to observe completion
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/CasSnapshotResult"
-        "401":
-          $ref: "#/components/responses/Unauthenticated"
-        "403":
-          $ref: "#/components/responses/Forbidden"
-        "404":
-          $ref: "#/components/responses/NotFound"
-        "409":
-          $ref: "#/components/responses/Conflict"
-        "413":
-          $ref: "#/components/responses/PayloadTooLarge"
-        "415":
-          $ref: "#/components/responses/ProductUnsupportedMediaType"
-        "422":
-          $ref: "#/components/responses/ValidationError"
-        "429":
-          $ref: "#/components/responses/RateLimited"
-        "503":
-          $ref: "#/components/responses/ServiceUnavailable"
-  /sessions/{sessionId}/source/cas/snapshot/page:
-    post:
-      operationId: readSourceSnapshotPage
-      summary: Read one page of a cached source snapshot
-      description: Requires a ses_ session and a snapshotId returned by createSourceSnapshot. Returns the immutable page, bounded by maxPageBytes. A legacy box is refused with source_snapshot_requires_cas.
-      tags:
-        - Source
-      parameters:
-        - $ref: "#/components/parameters/SessionId"
-        - $ref: "#/components/parameters/IdempotencyKey"
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/CasSnapshotPageRequest"
-      responses:
-        "200":
-          description: The requested snapshot page
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/CasSnapshotPageResult"
-        "401":
-          $ref: "#/components/responses/Unauthenticated"
-        "403":
-          $ref: "#/components/responses/Forbidden"
-        "404":
-          $ref: "#/components/responses/NotFound"
-        "409":
-          $ref: "#/components/responses/Conflict"
-        "413":
-          $ref: "#/components/responses/PayloadTooLarge"
-        "415":
-          $ref: "#/components/responses/ProductUnsupportedMediaType"
-        "422":
-          $ref: "#/components/responses/ValidationError"
-        "429":
-          $ref: "#/components/responses/RateLimited"
-        "503":
-          $ref: "#/components/responses/ServiceUnavailable"
-  /sessions/{sessionId}/source/cas/fast:
-    post:
-      operationId: fastApplySourceCas
-      summary: CAS v3 fast apply for object-owned boxes
-      description: "Requires a sesdo_ session. Applies the changed files of the client's tree without the v2 cycle; the answer is terminal in the same request and names the blobs the store still lacks. The lane is the CLI's own: the client applies its .gitignore and the built-in ignore list before it uploads, so the answer keeps the exact v3 receipt shape and names no skipped count."
-      tags:
-        - Source
-      parameters:
-        - $ref: "#/components/parameters/SessionId"
-        - $ref: "#/components/parameters/IdempotencyKey"
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/CasFastApplyRequest"
-      responses:
-        "200":
-          description: "The terminal answer: awaiting the blobs to upload, or the apply receipt"
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/CasFastApplyResult"
-        "401":
-          $ref: "#/components/responses/Unauthenticated"
-        "403":
-          $ref: "#/components/responses/Forbidden"
-        "404":
-          $ref: "#/components/responses/NotFound"
-        "409":
-          $ref: "#/components/responses/Conflict"
-        "413":
-          $ref: "#/components/responses/PayloadTooLarge"
-        "415":
-          $ref: "#/components/responses/ProductUnsupportedMediaType"
-        "422":
-          $ref: "#/components/responses/ValidationError"
-        "429":
-          $ref: "#/components/responses/RateLimited"
-        "503":
-          $ref: "#/components/responses/ServiceUnavailable"
-  /sessions/{sessionId}/source/cas/pull:
-    post:
-      operationId: createSourcePull
-      summary: Pull named source files from a box that supports snapshots into the store
-      description: Requires a ses_ session and a snapshotId returned by createSourceSnapshot. Names one or more snapshot paths; the Session checks which part blobs the store lacks, uploads only those through short-lived PUT capabilities, verifies the box tree still matches the snapshot, and returns short-lived GET capabilities for the blobs. Each reply carries as many GET capabilities as fit under maxPageBytes and nextCursor when more remain; repeat the same pull (same idempotency key and paths) with that cursor until nextCursor is null. An unchanged tree uploads zero bytes; a file changed after the snapshot fails with source_tree_changed and leaves the store untouched. Replay the identical request key and body after response loss. A legacy box is refused with source_snapshot_requires_cas.
-      tags:
-        - Source
-      parameters:
-        - $ref: "#/components/parameters/SessionId"
-        - $ref: "#/components/parameters/IdempotencyKey"
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/CasPullRequest"
-      responses:
-        "200":
-          description: The pull receipt and GET capabilities for the named blobs
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/CasPullResult"
-        "202":
-          description: Pull pending; replay this same request to observe completion
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/CasPullResult"
         "401":
           $ref: "#/components/responses/Unauthenticated"
         "403":
@@ -1420,7 +1150,7 @@ paths:
       operationId: createSecretReference
       tags:
         - Secrets
-      summary: Write a workload secret once to the provider store. The value transits a single no-store request and only metadata is persisted.
+      summary: Write a workload secret once to the secret store. The value transits a single no-store request and only metadata is persisted.
       parameters:
         - $ref: "#/components/parameters/EnvironmentId"
         - $ref: "#/components/parameters/IdempotencyKey"
@@ -1472,7 +1202,7 @@ paths:
       operationId: deleteSecretReference
       tags:
         - Secrets
-      summary: Revoke a workload secret at the provider. Failed provider deletion stays delete_pending until reconciliation verifies removal.
+      summary: Revoke a workload secret in the secret store. Failed secret deletion stays delete_pending until reconciliation verifies removal.
       description: "Deletes a workload secret: a successful answer means its value is cut off, and running boxes stop sending it within about 30 seconds; if a box still holds the secret, the answer reads `delete_pending` and the removal finishes by itself."
       parameters:
         - $ref: "#/components/parameters/SecretReferenceId"
@@ -1539,7 +1269,7 @@ paths:
       operationId: reconcileSecretReference
       tags:
         - Secrets
-      summary: Reconcile a delete_pending reference against the provider without replaying secret material.
+      summary: Reconcile a delete_pending reference against the secret store without replaying secret material.
       parameters:
         - $ref: "#/components/parameters/SecretReferenceId"
         - $ref: "#/components/parameters/IdempotencyKey"
@@ -1564,7 +1294,7 @@ paths:
       tags:
         - Billing
       summary: The account's plan, how it is paid, its credit and its box-hours this month.
-      description: Credit and box-hours come from the capacity object that meters boxes; the plan from the live plan reader, so a plan the billing provider or an operator just set shows within a second. Answers 404 when the deployment has no billing provider configured.
+      description: Credit and box-hours come from the capacity object that meters boxes; the plan from the live plan reader, so a plan the billing service or an operator just set shows within a second. Answers 404 when the deployment has no billing service configured.
       responses:
         "200":
           $ref: "#/components/responses/BillingState"
@@ -1581,8 +1311,8 @@ paths:
       operationId: createBillingCheckout
       tags:
         - Billing
-      summary: Start a billing-provider checkout for credit or the plan and answer its URL.
-      description: Nothing is granted here. The billing provider's webhook grants credit and sets the plan once the provider reports the order paid. Refused with api_billing_exempt for an account that is never billed and api_billing_already_subscribed for the plan on an account that has it; a provider that cannot be reached answers 503 billing_provider_unavailable.
+      summary: Start a billing-service checkout for credit or the plan and answer its URL.
+      description: Nothing is granted here. The billing service's webhook grants credit and sets the plan once the service reports the order paid. Refused with api_billing_exempt for an account that is never billed and api_billing_already_subscribed for the plan on an account that has it; a billing service that cannot be reached answers 503 billing_provider_unavailable.
       x-idempotency: none
       requestBody:
         required: true
@@ -1612,8 +1342,8 @@ paths:
       operationId: createBillingPortal
       tags:
         - Billing
-      summary: Open the billing provider's customer portal for this account (invoices, plan changes and cancellation).
-      description: Refused with api_billing_no_customer until the account has paid the billing provider once.
+      summary: Open the billing service's customer portal for this account (invoices, plan changes and cancellation).
+      description: Refused with api_billing_no_customer until the account has paid the billing service once.
       x-idempotency: none
       responses:
         "200":
@@ -1820,7 +1550,7 @@ paths:
       tags:
         - CLIAuth
       summary: Start an OAuth sign-in for the ocbox CLI or an MCP app.
-      description: "The authorization endpoint of the deployment's own OAuth server (Better Auth's OAuth provider, public client `ocb_cli`: authorization code with PKCE S256, a loopback or registered app callback, refresh tokens that rotate, revocation). A browser page load is answered with 302 to the server-rendered sign-in page or the consent page (`/oauth/consent`); a request made as a fetch (`sec-fetch-mode: cors`, or `Accept: application/json`) is answered 200 with `{redirect: true, url}` instead, and the client follows `url` itself. An unknown `client_id` or a missing required field redirects to the sign-in page with `error` and `error_description` in the query, never to the requested `redirect_uri`. The pages carry the provider's signed request (`sig`) back, and the provider checks it."
+      description: "The authorization endpoint of the deployment's own OAuth server (Better Auth's OAuth server, public client `ocb_cli`: authorization code with PKCE S256, a loopback or registered app callback, refresh tokens that rotate, revocation). A browser page load is answered with 302 to the server-rendered sign-in page or the consent page (`/oauth/consent`); a request made as a fetch (`sec-fetch-mode: cors`, or `Accept: application/json`) is answered 200 with `{redirect: true, url}` instead, and the client follows `url` itself. An unknown `client_id` or a missing required field redirects to the sign-in page with `error` and `error_description` in the query, never to the requested `redirect_uri`. The pages carry the auth service's signed request (`sig`) back, and the auth service checks it."
       security: []
       parameters:
         - $ref: "#/components/parameters/AuthResponseType"
@@ -1903,7 +1633,7 @@ paths:
       tags:
         - CLIAuth
       summary: Revoke an access or refresh token.
-      description: RFC 7009 revocation (`application/x-www-form-urlencoded` only). The client names itself with `client_id` and sends `token` with an optional `token_type_hint` (`access_token` or `refresh_token`); a confidential client registered with `client_secret_post` also sends `client_secret`, or uses HTTP Basic under `client_secret_basic`. A live token is deleted and the answer is 200 with an empty body; a token that belongs to another client answers 200 with the JSON literal `null` and is not revoked; a token that is not in the table is refused with 400 `invalid_request` and a static `error_description`; provider detail is not returned. Revoking a refresh token ends its family.
+      description: RFC 7009 revocation (`application/x-www-form-urlencoded` only). The client names itself with `client_id` and sends `token` with an optional `token_type_hint` (`access_token` or `refresh_token`); a confidential client registered with `client_secret_post` also sends `client_secret`, or uses HTTP Basic under `client_secret_basic`. A live token is deleted and the answer is 200 with an empty body; a token that belongs to another client answers 200 with the JSON literal `null` and is not revoked; a token that is not in the table is refused with 400 `invalid_request` and a static `error_description`; internal detail is not returned. Revoking a refresh token ends its family.
       security: []
       requestBody:
         required: true
@@ -1931,7 +1661,7 @@ paths:
       tags:
         - CLIAuth
       summary: Register an OAuth client (RFC 7591 dynamic client registration).
-      description: "Open registration for third-party MCP apps, which cannot be pre-registered. The body is RFC 7591 §2 client metadata as JSON; `redirect_uris` is required when `grant_types` includes `authorization_code` (the default), and every redirect must be an absolute URI: https, or http on a loopback host (`localhost`, `[::1]`, or the IPv4 loopback block), or a custom scheme for a native `application_type`. `token_endpoint_auth_method` is `none` for a public client (no secret is issued) or `client_secret_post` / `client_secret_basic` for a confidential one (a secret is issued once, in the 201 answer, and never returned again); `private_key_jwt` needs a `jwks` or `jwks_uri` (the client then proves itself with a signed assertion). The provider assigns `client_id`, and, for a confidential client, `client_secret`. Registered `scope` is capped to the MCP scopes (`mcp:read`, `mcp:write`, `mcp:execute`, `offline_access`); an unknown scope is refused with `invalid_scope`, and any `resources` entry is refused with `invalid_target`. A self-registered client is never granted a product, source, secrets or billing scope. Rate limited to 10 registrations per hour per client address: a 429 carries `Retry-After` seconds and `code: RATE_LIMITED`."
+      description: "Open registration for third-party MCP apps, which cannot be pre-registered. The body is RFC 7591 §2 client metadata as JSON; `redirect_uris` is required when `grant_types` includes `authorization_code` (the default), and every redirect must be an absolute URI: https, or http on a loopback host (`localhost`, `[::1]`, or the IPv4 loopback block), or a custom scheme for a native `application_type`. `token_endpoint_auth_method` is `none` for a public client (no secret is issued) or `client_secret_post` / `client_secret_basic` for a confidential one (a secret is issued once, in the 201 answer, and never returned again); `private_key_jwt` needs a `jwks` or `jwks_uri` (the client then proves itself with a signed assertion). The auth service assigns `client_id`, and, for a confidential client, `client_secret`. Registered `scope` is capped to the MCP scopes (`mcp:read`, `mcp:write`, `mcp:execute`, `offline_access`); an unknown scope is refused with `invalid_scope`, and any `resources` entry is refused with `invalid_target`. A self-registered client is never granted a product, source, secrets or billing scope. Rate limited to 10 registrations per hour per client address: a 429 carries `Retry-After` seconds and `code: RATE_LIMITED`."
       security: []
       requestBody:
         required: true
@@ -2246,7 +1976,7 @@ components:
           schema:
             $ref: "#/components/schemas/SessionPage"
     SessionSshAccess:
-      description: A short-lived SSH grant for one running v2 box. The body carries a live credential and is never cached.
+      description: A short-lived SSH grant for one running box. The body carries a live credential and is never cached.
       headers:
         Cache-Control:
           description: "`no-store`: the body carries a live credential."
@@ -2478,7 +2208,7 @@ components:
           schema:
             $ref: "#/components/schemas/AuthorizeHop"
     OAuthToken:
-      description: The token pair Better Auth's OAuth provider issues.
+      description: The token pair Better Auth's OAuth server issues.
       headers:
         Cache-Control:
           description: "`no-store`: the body carries a live credential."
@@ -2489,7 +2219,7 @@ components:
           schema:
             $ref: "#/components/schemas/OAuthTokenResponse"
     OAuthTokenRefused:
-      description: "A refused token or revocation call: RFC 6749's `error` and `error_description` beside the Worker's own `code`, `reasonCode`, `message`, `nextStep`, `retryable` and `requestId`. A 401 from the provider carries `www-authenticate: Basic realm=\"oauth\"`; a 400 answers `invalid_grant`, `invalid_request`, `unsupported_grant_type`, `invalid_scope` or `invalid_client` as the case is."
+      description: "A refused token or revocation call: RFC 6749's `error` and `error_description` beside the Worker's own `code`, `reasonCode`, `message`, `nextStep`, `retryable` and `requestId`. A 401 from the auth service carries `www-authenticate: Basic realm=\"oauth\"`; a 400 answers `invalid_grant`, `invalid_request`, `unsupported_grant_type`, `invalid_scope` or `invalid_client` as the case is."
       headers:
         Cache-Control:
           description: "`no-store`."
@@ -2555,7 +2285,7 @@ components:
                 enum:
                   - true
     OAuthRevoked:
-      description: Revocation answered 200. A token that belonged to the caller is deleted and the body is empty; a token that names another client is left alone and the body is the JSON literal `null` (the provider's revoke endpoint returns null for that case and serialises it as `null`). RFC 7009 asks clients to ignore the body either way.
+      description: Revocation answered 200. A token that belonged to the caller is deleted and the body is empty; a token that names another client is left alone and the body is the JSON literal `null` (the auth service's revoke endpoint returns null for that case and serialises it as `null`). RFC 7009 asks clients to ignore the body either way.
       headers:
         Cache-Control:
           description: "`no-store`."
@@ -2606,7 +2336,7 @@ components:
           schema:
             $ref: "#/components/schemas/BillingState"
     BillingUrl:
-      description: A billing-provider page to send the customer to.
+      description: A billing-service page to send the customer to.
       content:
         application/json:
           schema:
@@ -2705,6 +2435,74 @@ components:
           type: string
           minLength: 1
           maxLength: 128
+    SourcePiecesRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - for
+        - pieces
+      properties:
+        for:
+          type: string
+          enum:
+            - upload
+            - download
+          description: Ask for PUT addresses of pieces the store lacks, or GET addresses of pieces it holds.
+        pieces:
+          type: array
+          minItems: 1
+          maxItems: 128
+          items:
+            $ref: "#/components/schemas/SourcePiece"
+    SourcePiece:
+      type: object
+      additionalProperties: false
+      required:
+        - hash
+        - size
+      properties:
+        hash:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+          description: SHA-256 of the piece's bytes.
+        size:
+          type: integer
+          minimum: 1
+          maximum: 8388608
+    SourcePiecesResult:
+      type: object
+      additionalProperties: false
+      required:
+        - pieces
+      properties:
+        pieces:
+          type: array
+          items:
+            $ref: "#/components/schemas/SourcePieceAddress"
+    SourcePieceAddress:
+      type: object
+      additionalProperties: false
+      required:
+        - hash
+        - size
+        - url
+        - expiresAt
+      properties:
+        hash:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+        size:
+          type: integer
+          minimum: 1
+          maximum: 8388608
+        url:
+          type:
+            - string
+            - "null"
+          description: Short-lived signed PUT or GET capability, or null when the store already has or does not have the piece; never log or persist it.
+        expiresAt:
+          type: integer
+          description: When the signed address expires, in epoch milliseconds.
     SourceReadRequest:
       oneOf:
         - $ref: "#/components/schemas/SourceReadListRequest"
@@ -2828,291 +2626,6 @@ components:
           type: array
           items:
             type: string
-    CasPlanRequest:
-      type: object
-      additionalProperties: false
-      required:
-        - version
-        - manifest
-        - page
-      properties:
-        version:
-          type: integer
-          enum:
-            - 2
-        manifest:
-          type: object
-          additionalProperties: false
-          required:
-            - syncId
-            - pageHashes
-            - fileCount
-            - totalBytes
-          properties:
-            syncId:
-              type: string
-              pattern: ^[a-f0-9]{32}$
-            pageHashes:
-              type: array
-              minItems: 1
-              maxItems: 512
-              items:
-                type: string
-                pattern: ^[a-f0-9]{64}$
-            fileCount:
-              type: integer
-              minimum: 0
-              maximum: 100000
-            totalBytes:
-              type: integer
-              minimum: 0
-              maximum: 2147483648
-        page:
-          type: object
-          additionalProperties: false
-          required:
-            - index
-            - files
-            - blobs
-          properties:
-            index:
-              type: integer
-              minimum: 0
-              maximum: 511
-            files:
-              type: array
-              maxItems: 512
-              items:
-                type: object
-                description: "Exact directory {path,type:directory} or file {path,type:file,hash,size,mode,parts:[{hash,offset,size}]}. The Session validates topology, paths, bounds and slice integrity."
-                additionalProperties: true
-            blobs:
-              type: array
-              maxItems: 4096
-              items:
-                type: object
-                additionalProperties: false
-                required:
-                  - hash
-                  - size
-                properties:
-                  hash:
-                    type: string
-                    pattern: ^[a-f0-9]{64}$
-                  size:
-                    type: integer
-                    minimum: 0
-                    maximum: 16777216
-    CasApplyRequest:
-      type: object
-      additionalProperties: false
-      required:
-        - version
-        - planId
-      properties:
-        version:
-          type: integer
-          enum:
-            - 2
-        planId:
-          type: string
-          pattern: ^casdo_[a-f0-9]{30}$
-        overwriteBoxEdits:
-          type: boolean
-          default: false
-          description: Replace files the box edited since the last sync. When false or omitted, a sync that would replace such a file applies nothing and is refused with 409 SYNC_CONFLICT (reasonCode box_edited), which names the files. Send true on the same planId, with a new idempotency key, to replace them.
-    CasCheckRequest:
-      type: object
-      additionalProperties: false
-      required:
-        - version
-        - fingerprint
-      properties:
-        version:
-          type: integer
-          enum:
-            - 3
-        fingerprint:
-          type: string
-          pattern: ^[a-f0-9]{64}$
-          description: The content fingerprint of the client's source tree.
-        changedPaths:
-          type: array
-          maxItems: 1024
-          items:
-            type: string
-          description: The paths the client's tree changed since the tree it last pushed.
-    CasCheckResult:
-      type: object
-      additionalProperties: false
-      required:
-        - version
-        - state
-        - changedPaths
-        - changedCount
-        - editedPaths
-        - editedCount
-        - replayed
-      properties:
-        version:
-          type: integer
-          enum:
-            - 3
-        state:
-          type: string
-          enum:
-            - unchanged
-            - changed
-        changedPaths:
-          type: array
-          maxItems: 100
-          items:
-            type: string
-          description: The paths the client's tree changed since the tree the box applied.
-        changedCount:
-          type: integer
-          minimum: 0
-          description: How many paths the client's tree changed.
-        editedPaths:
-          type: array
-          maxItems: 100
-          items:
-            type: string
-          description: The paths an agent edited inside the box; never empty when the state is changed because of an edit.
-        editedCount:
-          type: integer
-          minimum: 0
-          description: How many owned paths no longer match the applied manifest.
-        replayed:
-          type: boolean
-          description: The answer replays the receipt of the same request key.
-    CasFastApplyRequest:
-      type: object
-      additionalProperties: false
-      required:
-        - version
-        - fingerprint
-        - files
-        - blobs
-      properties:
-        version:
-          type: integer
-          enum:
-            - 3
-        fingerprint:
-          type: string
-          pattern: ^[a-f0-9]{64}$
-          description: The content fingerprint of the client's whole tree after the change.
-        files:
-          type: array
-          maxItems: 512
-          items:
-            type: object
-            description: "Exact directory {path,type:directory} or file {path,type:file,hash,size,mode,parts:[{hash,offset,size}]}. The delta is validated with the v2 page rules, so it is a tree the v2 applier would also accept."
-            additionalProperties: true
-        blobs:
-          type: array
-          maxItems: 4096
-          items:
-            type: object
-            additionalProperties: false
-            required:
-              - hash
-              - size
-            properties:
-              hash:
-                type: string
-                pattern: ^[a-f0-9]{64}$
-              size:
-                type: integer
-                minimum: 0
-                maximum: 16777216
-        deletedPaths:
-          type: array
-          maxItems: 1024
-          items:
-            type: string
-          description: The owned paths the client's tree no longer has.
-    CasFastApplyResult:
-      type: object
-      additionalProperties: false
-      required:
-        - version
-        - state
-        - fingerprint
-        - missing
-        - writtenFiles
-        - linkedFiles
-        - removedFiles
-        - fetchedBlobs
-        - fetchedBytes
-        - replayed
-      properties:
-        version:
-          type: integer
-          enum:
-            - 3
-        state:
-          type: string
-          enum:
-            - awaiting_blobs
-            - applied
-            - changed
-          description: "`changed` names the owned paths an agent edited that the delta does not name and applies nothing; `editedPaths` and `editedCount` are present only on that answer."
-        fingerprint:
-          type: string
-          pattern: ^[a-f0-9]{64}$
-          description: The content fingerprint of the tree the box now holds; on a changed answer, the tree it held before the push.
-        missing:
-          type: array
-          items:
-            type: object
-            additionalProperties: false
-            required:
-              - hash
-              - size
-              - url
-            properties:
-              hash:
-                type: string
-                pattern: ^[a-f0-9]{64}$
-              size:
-                type: integer
-                minimum: 0
-              url:
-                type: string
-                description: Short-lived PUT capability; never log or persist it.
-        writtenFiles:
-          type: integer
-          minimum: 0
-          description: How many files the box rewrote.
-        linkedFiles:
-          type: integer
-          minimum: 0
-          description: How many files the box carried over with a link.
-        removedFiles:
-          type: integer
-          minimum: 0
-          description: How many owned paths the box deleted.
-        fetchedBlobs:
-          type: integer
-          minimum: 0
-        fetchedBytes:
-          type: integer
-          minimum: 0
-        replayed:
-          type: boolean
-          description: The answer replays the receipt of the same request key.
-        editedPaths:
-          type: array
-          maxItems: 100
-          items:
-            type: string
-          description: The owned paths an agent edited that the delta does not name; present only when the state is changed.
-        editedCount:
-          type: integer
-          minimum: 0
-          description: How many owned paths an agent edited that the delta does not name; present only when the state is changed.
     CasSourceResult:
       type: object
       additionalProperties: false
@@ -3163,284 +2676,6 @@ components:
               url:
                 type: string
                 description: Short-lived PUT capability; never log or persist it.
-    CasSnapshotRequest:
-      type: object
-      additionalProperties: false
-      required:
-        - version
-      properties:
-        version:
-          type: integer
-          enum:
-            - 2
-        sessionId:
-          type: string
-          pattern: ^ses_[a-f0-9]{30}$
-        idempotencyKey:
-          type: string
-          minLength: 1
-          maxLength: 128
-          pattern: "^[A-Za-z0-9._:-]{1,128}$"
-        refresh:
-          type: boolean
-        scope:
-          type: string
-          enum:
-            - owned
-            - all
-    CasSnapshotPageRequest:
-      type: object
-      additionalProperties: false
-      required:
-        - version
-        - snapshotId
-        - index
-      properties:
-        version:
-          type: integer
-          enum:
-            - 2
-        sessionId:
-          type: string
-          pattern: ^ses_[a-f0-9]{30}$
-        idempotencyKey:
-          type: string
-          minLength: 1
-          maxLength: 128
-          pattern: "^[A-Za-z0-9._:-]{1,128}$"
-        snapshotId:
-          type: string
-          pattern: ^cssnap_[a-f0-9]{30}$
-        index:
-          type: integer
-          minimum: 0
-          maximum: 511
-    CasSnapshotManifest:
-      type: object
-      additionalProperties: false
-      required:
-        - syncId
-        - pageHashes
-        - fileCount
-        - totalBytes
-      properties:
-        syncId:
-          type: string
-          pattern: ^[a-f0-9]{32}$
-        pageHashes:
-          type: array
-          minItems: 1
-          maxItems: 512
-          items:
-            type: string
-            pattern: ^[a-f0-9]{64}$
-        fileCount:
-          type: integer
-          minimum: 0
-          maximum: 100000
-        totalBytes:
-          type: integer
-          minimum: 0
-          maximum: 2147483648
-    CasSnapshotPage:
-      type: object
-      additionalProperties: false
-      required:
-        - index
-        - files
-        - blobs
-      properties:
-        index:
-          type: integer
-          minimum: 0
-          maximum: 511
-        files:
-          type: array
-          maxItems: 512
-          items:
-            type: object
-            description: "Exact directory {path,type:directory} or file {path,type:file,hash,size,mode,parts:[{hash,offset,size}]}."
-            additionalProperties: true
-        blobs:
-          type: array
-          maxItems: 4096
-          items:
-            type: object
-            additionalProperties: false
-            required:
-              - hash
-              - size
-            properties:
-              hash:
-                type: string
-                pattern: ^[a-f0-9]{64}$
-              size:
-                type: integer
-                minimum: 0
-                maximum: 16777216
-    CasSnapshotResult:
-      type: object
-      additionalProperties: false
-      required:
-        - version
-        - snapshotId
-        - state
-        - expiresAt
-        - replayed
-      properties:
-        version:
-          type: integer
-          enum:
-            - 2
-        snapshotId:
-          type: string
-          pattern: ^cssnap_[a-f0-9]{30}$
-        state:
-          type: string
-          enum:
-            - pending
-            - succeeded
-            - failed
-        expiresAt:
-          type: integer
-        replayed:
-          type: boolean
-        observedAt:
-          type: integer
-        stale:
-          type: boolean
-        manifest:
-          $ref: "#/components/schemas/CasSnapshotManifest"
-        page:
-          $ref: "#/components/schemas/CasSnapshotPage"
-        reason:
-          type: string
-    CasSnapshotPageResult:
-      type: object
-      additionalProperties: false
-      required:
-        - version
-        - snapshotId
-        - state
-      properties:
-        version:
-          type: integer
-          enum:
-            - 2
-        snapshotId:
-          type: string
-          pattern: ^cssnap_[a-f0-9]{30}$
-        state:
-          type: string
-          enum:
-            - pending
-            - succeeded
-            - failed
-        page:
-          $ref: "#/components/schemas/CasSnapshotPage"
-        reason:
-          type: string
-    CasPullRequest:
-      type: object
-      additionalProperties: false
-      required:
-        - version
-        - snapshotId
-        - paths
-      properties:
-        version:
-          type: integer
-          enum:
-            - 2
-        sessionId:
-          type: string
-          pattern: ^ses_[a-f0-9]{30}$
-        idempotencyKey:
-          type: string
-          minLength: 1
-          maxLength: 128
-          pattern: "^[A-Za-z0-9._:-]{1,128}$"
-        snapshotId:
-          type: string
-          pattern: ^cssnap_[a-f0-9]{30}$
-        paths:
-          type: array
-          minItems: 1
-          maxItems: 100000
-          items:
-            type: string
-            minLength: 1
-            maxLength: 4096
-        cursor:
-          type: string
-          minLength: 1
-          maxLength: 256
-          description: Opaque cursor from a previous reply's nextCursor; omit for the first page.
-    CasPullResult:
-      type: object
-      additionalProperties: false
-      required:
-        - version
-        - pullId
-        - snapshotId
-        - state
-        - expiresAt
-        - replayed
-      properties:
-        version:
-          type: integer
-          enum:
-            - 2
-        pullId:
-          type: string
-          pattern: ^caspull_[a-f0-9]{30}$
-        snapshotId:
-          type: string
-          pattern: ^cssnap_[a-f0-9]{30}$
-        state:
-          type: string
-          enum:
-            - pending
-            - succeeded
-            - failed
-        expiresAt:
-          type: integer
-        replayed:
-          type: boolean
-        blobs:
-          type: array
-          maxItems: 4096
-          items:
-            type: object
-            additionalProperties: false
-            required:
-              - hash
-              - size
-              - url
-            properties:
-              hash:
-                type: string
-                pattern: ^[a-f0-9]{64}$
-              size:
-                type: integer
-                minimum: 0
-                maximum: 16777216
-              url:
-                type: string
-                description: Short-lived GET capability; never log or persist it.
-        nextCursor:
-          type:
-            - string
-            - "null"
-          description: Opaque cursor for the next page of GET capabilities; null on the last page.
-        uploadedBlobs:
-          type: integer
-          minimum: 0
-        uploadedBytes:
-          type: integer
-          minimum: 0
-        reason:
-          type: string
     SafeError:
       type: object
       additionalProperties: false
@@ -3535,10 +2770,10 @@ components:
           type: string
           maxLength: 64
           pattern: "^[a-z0-9_:.-]{1,64}$"
-          description: The provider's own closed code, when the refusal names one. Never provider text. A capacity refusal carries `gpu_capacity_exhausted` here, so an operator can tell it from a plain refusal the product words the same way.
+          description: The box service's own closed code, when the refusal names one. Never internal text. A capacity refusal carries `gpu_capacity_exhausted` here, so an operator can tell it from a plain refusal the product words the same way.
         reason:
           type: string
-          description: Safe provider failure category; contains no provider coordinates or messages.
+          description: Safe box-service failure category; contains no internal coordinates or messages.
           enum:
             - provider_region_unavailable
             - provider_toolbox_unreachable
@@ -3915,7 +3150,7 @@ components:
               type: string
               maxLength: 64
               pattern: "^[a-z0-9_:.-]{1,64}$"
-              description: The provider's own closed code, when the refusal names one. Never provider text.
+              description: The box service's own closed code, when the refusal names one. Never internal text.
     ResourceLink:
       type: object
       additionalProperties: false
@@ -4499,7 +3734,7 @@ components:
           description: "number of GPUs. Left out: 1 when gpuType is given."
         lifetimeSeconds:
           type: integer
-          minimum: 300
+          minimum: 1
           description: "the box is deleted after this. Left out: the longest your plan allows for this box."
     BoxProblem:
       type: object
@@ -4630,7 +3865,7 @@ components:
         planHoursPerHour:
           type: number
           minimum: 0
-          description: How many plan hours one running hour uses, to two decimals.
+          description: CPU boxes only. How many plan hours one running hour uses, to two decimals. On a plan paid by monthly hours every running hour counts as one; on a plan paid by credit it is the box price relative to a 4 CPU, 8 GiB box.
     BoxShape:
       type: object
       additionalProperties: false
@@ -4706,7 +3941,7 @@ components:
           minimum: 1
         lifetimeSeconds:
           type: integer
-          minimum: 300
+          minimum: 1
     BoxCheckAccepted:
       type: object
       additionalProperties: false
@@ -4729,7 +3964,7 @@ components:
         planHoursPerHour:
           type: number
           minimum: 0
-          description: CPU boxes only, how many plan hours one running hour uses, to two decimals.
+          description: CPU boxes only. How many plan hours one running hour uses, to two decimals. On a plan paid by monthly hours every running hour counts as one; on a plan paid by credit it is the box price relative to a 4 CPU, 8 GiB box.
         capacity:
           type: string
           enum:
@@ -4861,17 +4096,17 @@ components:
           type: string
           minLength: 1
           maxLength: 253
-          description: The SSH gateway host of this box's region.
+          description: The SSH gateway host for this box.
         port:
           type: integer
           minimum: 1
           maximum: 65535
-          description: The SSH gateway port of this box's region.
+          description: The SSH gateway port for this box.
         user:
           type: string
           minLength: 1
           maxLength: 128
-          description: "The provider sandbox id. Connect with `<user>#<token>@<host>`; remote forwarding (-R) is unsupported."
+          description: "The box's SSH user name; connect with `<user>#<token>@<host>`. Remote forwarding (-R) is unsupported."
         token:
           type: string
           format: password
@@ -4899,7 +4134,7 @@ components:
         sizeBytes:
           type: integer
           minimum: 0
-          description: The snapshot's disk or stored size in bytes, when the provider reported one. The v2 provider returns no disk size today, so a v2 snapshot carries none; absent when unreported, never zero for an unreported one.
+          description: The snapshot's disk or stored size in bytes. Absent when the size was not reported; never zero for an unreported size.
         memoryBytes:
           type: integer
           minimum: 0
@@ -5596,7 +4831,7 @@ components:
           type: string
           format: uri
           maxLength: 2048
-          description: "This deployment refuses any value: the provider runs with its JWT plugin disabled, and a registration that sends one answers 400 `invalid_client_metadata`."
+          description: "This deployment refuses any value: the auth service runs with its JWT plugin disabled, and a registration that sends one answers 400 `invalid_client_metadata`."
         backchannel_logout_session_required:
           type: boolean
           description: Refused together with `backchannel_logout_uri` for the same reason.
@@ -5730,7 +4965,7 @@ components:
         error:
           type: string
           maxLength: 64
-          description: RFC 6749 error, `invalid_client_metadata` for a registration the provider refused. Absent when the body could not be read.
+          description: RFC 6749 error, `invalid_client_metadata` for a registration the auth service refused. Absent when the body could not be read.
         error_description:
           type: string
           maxLength: 1024
