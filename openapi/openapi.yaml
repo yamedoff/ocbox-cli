@@ -3907,7 +3907,7 @@ components:
           $ref: "#/components/schemas/BoxShape"
         adjustable:
           type: boolean
-          description: False while CPU, memory and disk follow the GPU count.
+          description: True while CPU, memory and disk may be chosen within the range of each GPU count.
         lifetimeSeconds:
           $ref: "#/components/schemas/BoxRange"
         usdPerGpuHour:
