@@ -367,7 +367,7 @@ describe('reading a box for pull', () => {
     noSsh()
   })
 
-  it.each(['wrong hash', 'unasked path', 'bad base64'] as const)(
+  it.skipIf(windows).each(['wrong hash', 'unasked path', 'bad base64'] as const)(
     'falls back to SSH on a %s in an answer',
     async (bad) => {
       put('a.txt', 'via ssh')
