@@ -25,6 +25,8 @@ export interface CallOptions {
   readonly key?: string
   readonly signal?: AbortSignal | undefined
   readonly timeoutMs?: number
+  /** Take a busy service's first answer: the caller has another way, which is faster than waiting. */
+  readonly once?: boolean
 }
 
 const ATTEMPTS = 5
@@ -114,7 +116,7 @@ export class Api {
       const busy =
         (answer.status === 503 && error.reason !== UNCONFIRMED) ||
         (answer.status === 429 && live === undefined)
-      if (busy && attempt < ATTEMPTS) {
+      if (busy && options.once !== true && attempt < ATTEMPTS) {
         const wait = Math.min(answer.retryAfterSeconds ?? 0.25 * 2 ** attempt, 10)
         await sleep(wait * 1000, undefined, { signal })
         continue

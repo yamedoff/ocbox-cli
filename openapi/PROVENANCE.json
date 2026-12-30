@@ -1,13 +1,13 @@
 {
   "artifact": "openapi.yaml",
   "source": "hosted-service",
-  "sourceCommit": "348bb68c60976aac40e366bb5eb9e2ccc57b575e",
+  "sourceCommit": "e75a46c21656069ab72d30d7cbb1016e18c791de",
   "sourcePath": "openapi/public/openapi.yaml",
-  "sha256": "39acdf491d0a4fa1744badaa94f77fca918a6c5e3a2f480be7f9d9d0a1f1ab22",
-  "bytes": 197225,
+  "sha256": "cdb383bcb110aa9214724e05752f6d11f2c47d8d7b7eba2e92cb840fc7538eb4",
+  "bytes": 202178,
   "openapi": "3.1.0",
   "title": "OpenCloudBox hosted API",
   "version": "0.1.0",
   "consumedAs": "published-contract-artifact-only",
-  "note": "Public API description exported by the hosted product from its private contract (scripts/contract/export-public-contract.mjs). Vendored at product commit 348bb68c60976aac40e366bb5eb9e2ccc57b575e, with resource requests and box options and box check replacing named sizes. Server-only operations and vendor/deployment names are removed by the exporter. The artifact is pinned by SHA-256 and byte length."
+  "note": "Public API description exported by the hosted product from its private contract (scripts/contract/export-public-contract.mjs). Vendored at product commit e75a46c21656069ab72d30d7cbb1016e18c791de, with a read of a running box's files over HTTPS, and the branch's resource requests, box options and box check applied on top (temporary: pending feat/g34-switch on staging). Server-only operations and vendor/deployment names are removed by the exporter. The artifact is pinned by SHA-256 and byte length."
 }
