@@ -920,6 +920,47 @@ paths:
                 $ref: "#/components/schemas/CasSourceResult"
         "415":
           $ref: "#/components/responses/ProductUnsupportedMediaType"
+  /sessions/{sessionId}/source/pieces:
+    post:
+      operationId: sourcePieces
+      summary: Ask which source pieces the store holds and get short-lived addresses
+      description: Requires a ses_ session. The caller's box is checked as for a direct push; the box is never contacted or started, so it may be stopped. With for upload, each asked piece that the store does not hold with exactly that size answers a short-lived signed PUT address; a piece the store holds with that size answers url null. With for download, each piece the store holds with that size answers a short-lived signed GET address; one it does not hold answers url null. One to 128 pieces of 1 byte to 8 MiB, each named by its SHA-256 hash with no hash twice; unknown fields are refused. An upload asks for credit like a direct push; a download asks for none. Asking changes nothing, so no Idempotency-Key is needed. A box that is blocked or not allowed direct files answers SESSION_STATE_CONFLICT (api_source_read_unavailable); a store that cannot answer is retried with 503.
+      tags:
+        - Source
+      x-idempotency: none
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SourcePiecesRequest"
+      responses:
+        "200":
+          description: One answer per asked piece, in the order asked
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SourcePiecesResult"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/ProductUnsupportedMediaType"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
   /sessions/{sessionId}/source/read:
     post:
       operationId: readSourceFiles
@@ -2442,6 +2483,74 @@ components:
           type: string
           minLength: 1
           maxLength: 128
+    SourcePiecesRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - for
+        - pieces
+      properties:
+        for:
+          type: string
+          enum:
+            - upload
+            - download
+          description: Ask for PUT addresses of pieces the store lacks, or GET addresses of pieces it holds.
+        pieces:
+          type: array
+          minItems: 1
+          maxItems: 128
+          items:
+            $ref: "#/components/schemas/SourcePiece"
+    SourcePiece:
+      type: object
+      additionalProperties: false
+      required:
+        - hash
+        - size
+      properties:
+        hash:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+          description: SHA-256 of the piece's bytes.
+        size:
+          type: integer
+          minimum: 1
+          maximum: 8388608
+    SourcePiecesResult:
+      type: object
+      additionalProperties: false
+      required:
+        - pieces
+      properties:
+        pieces:
+          type: array
+          items:
+            $ref: "#/components/schemas/SourcePieceAddress"
+    SourcePieceAddress:
+      type: object
+      additionalProperties: false
+      required:
+        - hash
+        - size
+        - url
+        - expiresAt
+      properties:
+        hash:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+        size:
+          type: integer
+          minimum: 1
+          maximum: 8388608
+        url:
+          type:
+            - string
+            - "null"
+          description: Short-lived signed PUT or GET capability, or null when the store already has or does not have the piece; never log or persist it.
+        expiresAt:
+          type: integer
+          description: When the signed address expires, in epoch milliseconds.
     SourceReadRequest:
       oneOf:
         - $ref: "#/components/schemas/SourceReadListRequest"
