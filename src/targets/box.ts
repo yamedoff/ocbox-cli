@@ -14,6 +14,7 @@ import { readBoxFiles } from './box-files.js'
 import {
   type Changes,
   type ConnectOptions,
+  type FileRemoval,
   type FileWrite,
   type Hash,
   type Machine,
@@ -23,7 +24,10 @@ import {
   type RunOutcome,
   type RunRequest,
   TargetError,
+  type WholeProject,
 } from './contract.js'
+import { type LargeOutcome, sendLarge } from './large-push.js'
+import { cutPieces, PiecesCutError, piecesPath } from './pieces.js'
 import { ShellMachine } from './shell-machine.js'
 
 const FOLDER = '~/workspace'
@@ -43,6 +47,13 @@ const OUTCOME_UNKNOWN = 'source_push_outcome_unknown'
 const PUSH_ATTEMPTS = 3
 /** Not a request the service knows, as with an older one, or one it finds too large. */
 const NOT_TAKEN = [400, 404, 413, 422]
+/** A whole project above this, with changes under a tenth of it, is cheaper over SSH. */
+const LARGE_PROJECT_BYTES = 256 * 1024 * 1024
+/** The most paths and bytes a large push takes; above it SSH stays. */
+const WHOLE_MAX_FILES = 200_000
+const WHOLE_MAX_BYTES = 10 * 1024 * 1024 * 1024
+/** Removals before a large push go over the direct road, this many paths at a time. */
+const REMOVALS_AT_ONCE = 200
 
 const REFUSED = 'ocb: the command did not run: '
 const REFUSED_EXIT = 97
@@ -264,8 +275,19 @@ class Box implements Machine {
    * has to do it, because they are too large, or the box or the service does not offer this.
    */
   async #push({ changes, signal }: RunRequest): Promise<RunOutcome | 'applied' | 'elsewhere'> {
-    if (!fitsOnePush(changes)) return 'elsewhere'
-    const files = await sendable(changes.write)
+    if (!fitsOnePush(changes)) return this.#pushLarge({ changes, signal })
+    return this.#pushFiles(changes, signal)
+  }
+
+  /**
+   * Sends what `fitsOnePush` allows: files and removals, or removals alone. The box takes all of
+   * them or none.
+   */
+  async #pushFiles(
+    { write, remove }: Pick<Changes, 'write' | 'remove'>,
+    signal: AbortSignal,
+  ): Promise<RunOutcome | 'applied' | 'elsewhere'> {
+    const files = await sendable(write)
     const key = randomUUID()
     const push = () =>
       // Not stopped halfway: whether the files arrived must be known, or the next run would take
@@ -276,7 +298,7 @@ class Box implements Machine {
         {
           body: {
             files,
-            remove: changes.remove.map(({ path, base }) => ({
+            remove: remove.map(({ path, base }) => ({
               path,
               ...(base === 'any' ? {} : { base }),
             })),
@@ -313,6 +335,71 @@ class Box implements Machine {
     throw new TargetError(
       'The box did not confirm that it took the files, so the command did not run. Run it again: ocbox then finds out what arrived.',
     )
+  }
+
+  /**
+   * The changes do not fit one push: sends the whole project in pieces when that is cheaper, after
+   * any removals. `elsewhere` when the changes are small beside a large project, the project is
+   * beyond the limits, or the service does not take it this way.
+   */
+  async #pushLarge({
+    changes,
+    signal,
+  }: Pick<RunRequest, 'changes' | 'signal'>): Promise<RunOutcome | 'applied' | 'elsewhere'> {
+    const whole = changes.whole
+    if (whole === undefined) return 'elsewhere'
+    const files = whole.files
+    const bytes = files.reduce((sum, file) => sum + file.size, 0)
+    const changed = changes.write.reduce((sum, file) => sum + file.size, 0)
+    if (bytes > LARGE_PROJECT_BYTES && changed * 10 < bytes) return 'elsewhere'
+    if (files.length > WHOLE_MAX_FILES || bytes > WHOLE_MAX_BYTES) return 'elsewhere'
+    if (!files.every((file) => piecesPath(file.path))) return 'elsewhere'
+    const removal = await this.#removeFirst(changes.remove, signal)
+    if (removal !== 'applied') return removal
+    const outcome = await this.#sendWhole(whole, signal)
+    if (outcome.kind === 'applied') return 'applied'
+    if (outcome.kind === 'refused') return { kind: 'refused', paths: outcome.paths }
+    return 'elsewhere'
+  }
+
+  /** Removes paths in groups of at most `REMOVALS_AT_ONCE`, over the direct road. */
+  async #removeFirst(
+    remove: readonly FileRemoval[],
+    signal: AbortSignal,
+  ): Promise<RunOutcome | 'applied' | 'elsewhere'> {
+    for (let at = 0; at < remove.length; at += REMOVALS_AT_ONCE) {
+      const group = remove.slice(at, at + REMOVALS_AT_ONCE)
+      const sent = await this.#pushFiles({ write: [], remove: group }, signal)
+      if (sent !== 'applied') return sent
+    }
+    return 'applied'
+  }
+
+  /** Cuts the whole project and lets `sendLarge` put it in the box, waking a stopped one. */
+  async #sendWhole(whole: WholeProject, signal: AbortSignal): Promise<LargeOutcome> {
+    const sources = whole.files.map((file) => ({
+      path: file.path,
+      size: file.size,
+      mode: file.executable ? 493 : 420,
+      open: () => file.open(),
+    }))
+    try {
+      return await this.#awake(
+        () =>
+          sendLarge({
+            api: this.#api,
+            box: this.#box,
+            cut: () => cutPieces(sources, { signal }),
+            mayReplace: whole.sentBefore,
+            keep: whole.keep,
+            signal,
+          }),
+        signal,
+      )
+    } catch (error) {
+      if (error instanceof PiecesCutError) throw new TargetError(`${error.message}. Run it again.`)
+      throw error
+    }
   }
 
   read(

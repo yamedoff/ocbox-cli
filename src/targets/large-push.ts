@@ -15,7 +15,7 @@ export type CutEvent =
     }
   | {
       readonly kind: 'head'
-      readonly head: { readonly fingerprint: string; readonly [field: string]: unknown }
+      readonly head: { readonly fingerprint: string }
     }
 
 export type LargeOutcome =
