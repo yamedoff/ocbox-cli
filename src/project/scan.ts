@@ -118,24 +118,24 @@ export async function scanProject(
     changed.push({ path, modified: stats.mtimeMs, executable, size: stats.size })
   }
 
-  const kept = async (entry: Changed): Promise<[string, LocalFile] | undefined> => {
+  const wholeRead = async (
+    entry: Changed,
+    keepBytes: boolean,
+  ): Promise<[string, LocalFile] | undefined> => {
     const content = await readFile(join(root, entry.path)).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== 'ENOENT') throw error
       return undefined
     })
     // Deleted since it was listed, as an editor's temporary files are.
     if (content === undefined) return undefined
-    return [
-      entry.path,
-      {
-        hash: hashOf(content),
-        executable: entry.executable ?? shebang(content),
-        size: content.length,
-        // An edit right after this read can leave both size and time as they are.
-        modified: entry.modified < started - 2_000 ? entry.modified : 0,
-        content,
-      },
-    ]
+    const file = {
+      hash: hashOf(content),
+      executable: entry.executable ?? shebang(content),
+      size: content.length,
+      // An edit right after this read can leave both size and time as they are.
+      modified: entry.modified < started - 2_000 ? entry.modified : 0,
+    }
+    return [entry.path, keepBytes ? { ...file, content } : file]
   }
 
   const streamed = async (entry: Changed): Promise<[string, LocalFile] | undefined> => {
@@ -164,10 +164,10 @@ export async function scanProject(
   }
 
   const found = new Map<string, LocalFile>()
-  const readAll = async (
-    entries: readonly Changed[],
+  const readAll = async <T>(
+    entries: readonly T[],
     together: number,
-    readOne: (entry: Changed) => Promise<[string, LocalFile] | undefined>,
+    readOne: (entry: T) => Promise<[string, LocalFile] | undefined>,
   ): Promise<void> => {
     for (let at = 0; at < entries.length; at += together)
       for (const one of await Promise.all(entries.slice(at, at + together).map(readOne)))
@@ -195,18 +195,22 @@ export async function scanProject(
   }
   folder('')
 
-  // Count the budget in the order the files were found, before reading any of them.
+  // Files up to 1 MiB are always read whole, 64 at a time, even when their bytes are not kept:
+  // opening one is the slow part, not holding it. Only larger files are streamed.
   let keep = 0
-  const whole: Changed[] = []
+  const whole: { entry: Changed; keepBytes: boolean }[] = []
   const stream: Changed[] = []
   for (const entry of changed) {
-    if (entry.size <= WHOLE_UP_TO && keep + entry.size <= KEEP_BYTES) {
-      keep += entry.size
-      whole.push(entry)
-    } else stream.push(entry)
+    if (entry.size > WHOLE_UP_TO) {
+      stream.push(entry)
+      continue
+    }
+    const keepBytes = keep + entry.size <= KEEP_BYTES
+    if (keepBytes) keep += entry.size
+    whole.push({ entry, keepBytes })
   }
 
-  await readAll(whole, READ_TOGETHER, kept)
+  await readAll(whole, READ_TOGETHER, ({ entry, keepBytes }) => wholeRead(entry, keepBytes))
   await readAll(stream, STREAMS_TOGETHER, streamed)
   for (const entry of changed) {
     const one = found.get(entry.path)

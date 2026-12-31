@@ -31,6 +31,7 @@ import { refused } from '../../src/verbs/project.js'
 
 const windows = process.platform === 'win32'
 const opened = vi.hoisted(() => ({}) as Record<string, number>)
+const reads = vi.hoisted(() => ({ active: 0, most: 0 }))
 const countOpen = (path: unknown): void => {
   const name = String(path)
   const base = name.slice(name.lastIndexOf('/') + 1)
@@ -42,7 +43,21 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     ...actual,
     readFile: (...args: Parameters<typeof actual.readFile>) => {
       countOpen(args[0])
-      return actual.readFile(...args)
+      reads.active += 1
+      reads.most = Math.max(reads.most, reads.active)
+      const done = () => {
+        reads.active -= 1
+      }
+      return actual.readFile(...args).then(
+        (bytes) => {
+          done()
+          return bytes
+        },
+        (error: unknown) => {
+          done()
+          throw error
+        },
+      )
     },
   }
 })
@@ -636,6 +651,21 @@ describe('files that are not kept in memory', () => {
     } finally {
       platform.mockRestore()
     }
+  })
+
+  it('reads files up to 1 MiB more than 8 at a time, also when their bytes are not kept', async () => {
+    const count = 300
+    const size = 64 * 1024
+    const block = Buffer.alloc(size, 0x63)
+    for (let at = 0; at < count; at += 1)
+      writeFileSync(join(root, `f${String(at).padStart(3, '0')}`), block)
+    // 300 x 64 KiB is 18.75 MiB: most files do not fit in the 8 MiB kept in memory.
+    reads.active = 0
+    reads.most = 0
+    const scan = await scanProject(root, new Map())
+    expect(scan.files.size).toBe(count)
+    expect(reads.most).toBeGreaterThan(8)
+    expect([...scan.files.values()].some((file) => file.content === undefined)).toBe(true)
   })
 
   it('fails with a TargetError when a file changes or disappears before it is read', async () => {
