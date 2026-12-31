@@ -353,7 +353,7 @@ class Box implements Machine {
     if (!(error instanceof AccountError)) return error
     const message = `${error.message}\n${this.#look()}`
     return error instanceof ApiError
-      ? new ApiError(error.status, error.reason, message, error.paths)
+      ? new ApiError(error.status, error.reason, message, error.paths, error.versions)
       : new AccountError(message)
   }
 

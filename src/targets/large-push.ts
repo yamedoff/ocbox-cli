@@ -59,6 +59,8 @@ export const PATIENCE = {
   stillMs: 120_000,
   /** The wait between two looks at the box while it fetches. */
   fetchPauseMs: 500,
+  /** The first wait before the same request is asked again after no answer or a 5xx answer. */
+  retryMs: 500,
 }
 
 const FAILED_UPLOAD =
@@ -133,6 +135,7 @@ export async function sendLarge({
   signal,
   progress,
 }: LargeOptions): Promise<LargeOutcome> {
+  signal.throwIfAborted()
   const source = `sessions/${box}/source`
   const key = randomUUID()
   const done = new Set<string>()
@@ -190,10 +193,11 @@ export async function sendLarge({
     for (let attempt = 1; ; attempt += 1) {
       signal.throwIfAborted()
       try {
+        // Step B never stops a request half sent: only its answer says what arrived.
         const answer = await api.call<Answer>('POST', path, {
           body: payload,
           ...(options.key === undefined ? {} : { key: options.key }),
-          signal: options.now ? active : signal,
+          ...(options.now ? { signal: active } : {}),
           ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
         })
         options.first.still = false
@@ -218,7 +222,7 @@ export async function sendLarge({
         const now = Date.now()
         failingSince ??= now
         if (now - failingSince >= PATIENCE.lostMs) throw new TargetError(UNCONFIRMED)
-        await pause(Math.min(500 * attempt, 2_000), active)
+        await pause(Math.min(PATIENCE.retryMs * attempt, 2_000), active)
       }
     }
   }
@@ -315,13 +319,35 @@ export async function sendLarge({
     const iterator = cut()[Symbol.asyncIterator]()
     let head: { readonly fingerprint: string } | undefined
     let pending: CutEvent | undefined
+    /** Ends at once when stopped, even while the cutter is still reading a piece. */
+    const withStop = <Answer>(work: Promise<Answer>): Promise<Answer> =>
+      new Promise<Answer>((resolve, reject) => {
+        const onAbort = (): void => {
+          reject(active.reason)
+        }
+        if (active.aborted) {
+          onAbort()
+          return
+        }
+        active.addEventListener('abort', onAbort, { once: true })
+        work.then(
+          (value) => {
+            active.removeEventListener('abort', onAbort)
+            resolve(value)
+          },
+          (error: unknown) => {
+            active.removeEventListener('abort', onAbort)
+            reject(error)
+          },
+        )
+      })
     const take = async (): Promise<CutEvent | undefined> => {
       if (pending !== undefined) {
         const event = pending
         pending = undefined
         return event
       }
-      const next = await iterator.next()
+      const next = await withStop(iterator.next())
       return next.done === true ? undefined : next.value
     }
     const nextGroup = async (): Promise<{
@@ -396,7 +422,8 @@ export async function sendLarge({
       }
       while (tasks.size > 0) await Promise.race(tasks)
     } finally {
-      await iterator.return?.().catch(() => {})
+      // A cutter still reading ends when it can; nothing waits for it after a stop.
+      void iterator.return?.()?.catch(() => {})
     }
     if (signal.aborted) throw signal.reason
     if (failure !== undefined) throw failure.error
@@ -421,6 +448,7 @@ export async function sendLarge({
         now: false,
         timeoutMs: 30_000,
       })
+      signal.throwIfAborted()
       if (answer.state === 'succeeded') return { kind: 'applied' }
       if (answer.state === 'fetching') {
         const piecesInBox = answer.piecesInBox ?? 0
