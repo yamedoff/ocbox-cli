@@ -41,7 +41,7 @@ export async function runOnMachine(options: RunOptions): Promise<RunResult> {
     for (const path of doubted) known.delete(path)
     const scan = await scanProject(root, known)
     if (first) options.skipped?.(scan.skipped)
-    const guesses = changesInDoubt(scan, files, doubts, options.replace)
+    const guesses = changesInDoubt(scan, files, doubts, options.replace, root, record)
     // Every guess leaves the same, so they are one push: what is written, and no file at the rest.
     const left = new Map<string, Hash | null>()
     for (const path of doubted) if (!scan.files.has(path)) left.set(path, null)

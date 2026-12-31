@@ -30,9 +30,24 @@ export interface FileRemoval {
   readonly base: Hash | 'any'
 }
 
+export interface WholeProject {
+  readonly files: readonly {
+    readonly path: string
+    readonly size: number
+    readonly executable: boolean
+    open(): NodeJS.ReadableStream
+  }[]
+  /** Paths left out here; the machine leaves them as they are. */
+  readonly keep: readonly string[]
+  /** Whether the machine may hold `hash` of `path` from a push of this computer. */
+  sentBefore(path: string, hash: Hash | null): boolean
+}
+
 export interface Changes {
   readonly write: readonly FileWrite[]
   readonly remove: readonly FileRemoval[]
+  /** The whole project, for a machine that takes it at once instead of the changes. */
+  readonly whole?: WholeProject
 }
 
 export interface RunRequest {
