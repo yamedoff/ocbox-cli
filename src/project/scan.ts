@@ -198,19 +198,16 @@ export async function scanProject(
   // Count the budget in the order the files were found, before reading any of them.
   let keep = 0
   const whole: Changed[] = []
-  const small: Changed[] = []
-  const large: Changed[] = []
+  const stream: Changed[] = []
   for (const entry of changed) {
-    if (entry.size > WHOLE_UP_TO) large.push(entry)
-    else if (keep + entry.size <= KEEP_BYTES) {
+    if (entry.size <= WHOLE_UP_TO && keep + entry.size <= KEEP_BYTES) {
       keep += entry.size
       whole.push(entry)
-    } else small.push(entry)
+    } else stream.push(entry)
   }
 
   await readAll(whole, READ_TOGETHER, kept)
-  await readAll(small, READ_TOGETHER, streamed)
-  await readAll(large, STREAMS_TOGETHER, streamed)
+  await readAll(stream, STREAMS_TOGETHER, streamed)
   for (const entry of changed) {
     const one = found.get(entry.path)
     if (one !== undefined) files.set(entry.path, one)
