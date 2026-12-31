@@ -524,7 +524,7 @@ describe('ocbox push', () => {
       }))
       expect(wholeLimit(wholeOf(tooMany))).toBe(`more than ${PIECES_MAX_FILES} files`)
       expect(wholeLimit(wholeOf([{ path: 'big.bin', size: PIECES_MAX_TOTAL_BYTES + 1 }]))).toBe(
-        `more than ${PIECES_MAX_TOTAL_BYTES} bytes`,
+        'more than 10.0 GB',
       )
       expect(wholeLimit(wholeOf([{ path: 'a.txt', size: 1 }]))).toBeUndefined()
     })
