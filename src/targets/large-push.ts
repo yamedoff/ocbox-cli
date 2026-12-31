@@ -28,8 +28,11 @@ export interface LargeOptions {
   readonly box: string
   /** May be called more than once; gives the same pieces every time. */
   readonly cut: () => AsyncIterable<CutEvent>
-  /** Replace the files the box edited, as the refusal names them. */
-  readonly replace?: boolean
+  /**
+   * Whether a version the box holds of a path is one this caller put there itself, so a push may
+   * replace it instead of refusing.
+   */
+  readonly mayReplace?: (path: string, base: string | null) => boolean
   readonly keep?: readonly string[]
   readonly signal: AbortSignal
   readonly progress?: (state: {
@@ -41,6 +44,8 @@ export interface LargeOptions {
 /** The service's own limits for one group of pieces, and for uploads at once. */
 const MAX_PIECES = 16
 const MAX_GROUP_BYTES = 32 * 1024 * 1024
+/** No piece is larger, so a group stops with this much left: no piece is ever read for a full group. */
+const MAX_PIECE_BYTES = 8 * 1024 * 1024
 const MAX_GROUPS = 2
 const MAX_PUTS = 8
 const MAX_TRIES = 5
@@ -141,7 +146,7 @@ export async function sendLarge({
   api,
   box,
   cut,
-  replace = false,
+  mayReplace,
   keep,
   signal,
   progress,
@@ -299,6 +304,7 @@ export async function sendLarge({
               ? 'forbidden'
               : 'failed'
       } catch {
+        // An error names the address, which is a secret, so it is never kept or shown.
         active.throwIfAborted()
         outcome = 'failed'
       }
@@ -358,28 +364,14 @@ export async function sendLarge({
       readonly pieces: Piece[]
       readonly bytes: Map<string, Buffer>
     }
-    /** A piece read one step too far: it starts the next group. */
-    let pending: Extract<CutEvent, { kind: 'piece' }> | undefined
     /** Reads one group, of at most 16 pieces or 32 MiB, with its bytes; `end` at the cutter's end. */
     const takeGroup = async (): Promise<{ readonly group: Group; readonly end: boolean }> => {
       const group: Group = { pieces: [], bytes: new Map() }
       let bytes = 0
-      const fits = (piece: Piece): boolean =>
-        group.pieces.length === 0 ||
-        (group.pieces.length < MAX_PIECES && bytes + piece.stored <= MAX_GROUP_BYTES)
-      const add = (piece: Extract<CutEvent, { kind: 'piece' }>): boolean => {
-        if (!fits(piece)) return false
-        claimed.add(piece.hash)
-        group.pieces.push({ hash: piece.hash, stored: piece.stored })
-        group.bytes.set(piece.hash, piece.bytes)
-        bytes += piece.stored
-        return true
-      }
-      if (pending !== undefined) {
-        if (!add(pending)) return { group, end: false }
-        pending = undefined
-      }
       for (;;) {
+        // A full group stops before the next piece is read: nothing is read ahead.
+        if (group.pieces.length >= MAX_PIECES || bytes > MAX_GROUP_BYTES - MAX_PIECE_BYTES)
+          return { group, end: false }
         const next = await withStop(iterator.next())
         if (next.done === true) return { group, end: true }
         const event = next.value
@@ -389,11 +381,10 @@ export async function sendLarge({
         }
         if (only !== undefined && !only.has(event.hash)) continue
         if (claimed.has(event.hash) || done.has(event.hash)) continue
-        if (!add(event)) {
-          // Not this group, and not dropped: the next one starts with it.
-          pending = event
-          return { group, end: false }
-        }
+        claimed.add(event.hash)
+        group.pieces.push({ hash: event.hash, stored: event.stored })
+        group.bytes.set(event.hash, event.bytes)
+        bytes += event.stored
       }
     }
     const uploadGroup = async ({ pieces, bytes }: Group): Promise<void> => {
@@ -461,6 +452,21 @@ export async function sendLarge({
     let seen: { readonly pieces: number; readonly bytes: number } | undefined
     let lastGrew = Date.now()
     let uploadRounds = 0
+    /**
+     * What a refusal says the box holds. All of it has to be a version this caller put there, or
+     * the push is refused, naming the paths it may not replace.
+     */
+    const replaceable = (error: Refused): boolean => {
+      if (mayReplace === undefined || error.versions.length === 0) return false
+      const held = new Map(error.versions.map(({ path, base }) => [path, base]))
+      const named = error.paths.length > 0 ? error.paths : [...held.keys()]
+      const denied = named.filter((path) => {
+        if (!held.has(path)) return true
+        return !mayReplace(path, held.get(path) ?? null)
+      })
+      if (denied.length === 0) return true
+      throw new Refused(denied, error.versions)
+    }
     await announce('placing')
     for (;;) {
       signal.throwIfAborted()
@@ -480,11 +486,12 @@ export async function sendLarge({
           timeoutMs: PATIENCE.placeTimeoutMs,
         })
       } catch (error) {
-        if (error instanceof Refused && replace && error.versions.length > 0) {
+        if (error instanceof Refused && replaceable(error)) {
           for (const { path, base } of error.versions) versions.set(path, base)
           replaceRounds += 1
-          if (versions.size <= MAX_REPLACE_PATHS && replaceRounds <= MAX_REPLACE_ROUNDS) continue
-          throw error
+          if (versions.size > MAX_REPLACE_PATHS || replaceRounds > MAX_REPLACE_ROUNDS)
+            throw new Elsewhere()
+          continue
         }
         throw error
       }
