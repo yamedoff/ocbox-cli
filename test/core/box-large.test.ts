@@ -6,9 +6,8 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { closeConnections } from '../../src/account/http.js'
-import { changesToSend } from '../../src/project/changes.js'
 import { type RunResult, runOnMachine } from '../../src/project/run.js'
-import { hashOf, scanProject, type SentFile } from '../../src/project/scan.js'
+import { hashOf, type SentFile } from '../../src/project/scan.js'
 import { projectStateFolder, SentFiles } from '../../src/project/sent.js'
 import { openBox } from '../../src/targets/box.js'
 import {
@@ -93,11 +92,10 @@ const refuse = (status: number, reasonCode: string, more: object = {}): Answer =
   { error: { code: 'X', reasonCode, message: 'no', ...more } },
 ]
 
-const serviceCalls = (): Call[] => calls.filter(({ line }) => !line.startsWith('PUT '))
 const putCalls = (): Call[] => calls.filter(({ line }) => line.startsWith('PUT '))
+const serviceCalls = (): Call[] => calls.filter(({ line }) => !line.startsWith('PUT '))
 const lines = (): string[] => serviceCalls().map(({ line }) => line)
 const largeCalls = (): Call[] => calls.filter(({ line }) => line === LARGE)
-const pieceCalls = (): Call[] => calls.filter(({ line }) => line === PIECES)
 
 interface Want {
   readonly bytes: Buffer
@@ -235,9 +233,6 @@ function wholeOf(files: readonly { readonly path: string; readonly size: number 
     sentBefore: () => false,
   }
 }
-
-const declaredFiles = (count: number, size: number): FileWrite[] =>
-  Array.from({ length: count }, (_, at) => declaredFile(`f${at}.txt`, size))
 
 const childEnvironment = (): NodeJS.ProcessEnv => {
   const { OCBOX_TOKEN: _token, OCBOX_ON: _on, ...clean } = process.env
@@ -400,7 +395,7 @@ describe('a large push from a box', () => {
     const ran = await runOn(root)
     expect(ran.result).toEqual({ kind: 'finished', exitCode: 0 })
     expect(lines()).toEqual([FILES, FILES, PIECES, LARGE, START])
-    const pushes = serviceCalls().filter(({ line }) => line === FILES)
+    const pushes = calls.filter(({ line }) => line === FILES)
     expect(pushes[0]?.body['files']).toEqual([])
     expect(pushes[1]?.body['files']).toEqual([])
     const sentBases = pushes.flatMap((call) => call.body['remove'] as readonly FileRemoval[])
@@ -413,6 +408,7 @@ describe('a large push from a box', () => {
 
   it.each([
     ['the pieces are not offered', PIECES, 409, 'api_source_large_unavailable'],
+    ['a large push is not offered', LARGE, 409, 'api_source_large_unavailable'],
     ['the service does not know a large push', LARGE, 404, 'not_found'],
   ] as const)('goes over SSH when %s', async (_, route, status, reason) => {
     const expected = fixture300('elsewhere')
@@ -479,18 +475,13 @@ describe('a large push from a box', () => {
     const expected = fixture300('stop')
     const root = projectOf(expected)
     const stop = new AbortController()
-    let seen: () => void = () => {}
-    const uploading = new Promise<void>((resolve) => {
-      seen = resolve
-    })
     onPut = () => {
-      seen()
       stop.abort()
+      // Holds the upload back, as a slow store does; the stop ends it.
       return new Promise<boolean>(() => {})
     }
-    const failed = await runOn(root, { signal: stop.signal }).catch((error: unknown) => error)
-    expect(failed).toBeInstanceOf(Error)
-    await uploading
+    await expect(runOn(root, { signal: stop.signal })).rejects.toThrow()
+    expect(putCalls().length).toBeGreaterThan(0)
     expect(lines()).not.toContain(START)
     expect(largeCalls()).toHaveLength(0)
     expect(service.applied).toBeUndefined()
@@ -532,7 +523,7 @@ describe('a large push from a box', () => {
     const replaced = largeCalls()[1]?.body['replace'] as readonly { path: string; base: string }[]
     expect(replaced).toHaveLength(300)
     for (const { path, base } of replaced)
-      expect(base, path).toBe(hashOf(expected.get(path)?.bytes))
+      expect(base, path).toBe(hashOf(expected.get(path)?.bytes ?? Buffer.alloc(0)))
     expect((await recordFor(root)).unclear).toEqual([])
   })
 
