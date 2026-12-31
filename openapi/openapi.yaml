@@ -927,6 +927,55 @@ paths:
                 $ref: "#/components/schemas/CasSourceResult"
         "415":
           $ref: "#/components/responses/ProductUnsupportedMediaType"
+  /sessions/{sessionId}/source/large:
+    post:
+      operationId: pushSourceLarge
+      summary: Push a large source tree whose pieces are in the store
+      description: Requires a ses_ session. The files are the whole project, up to 200,000 files and 10 GB; an account may have less. Cut the project into pieces and upload to the store the pieces it lacks through source/pieces, then send this request and repeat it with the same key and body while it answers 202. While answering 202, state fetching means the box is still taking pieces, and state upload names the pieces the store does not have any more. The box takes all the project or nothing. Files an earlier push wrote that are left out are removed, while files made in the box by commands stay. The edits of the box refuse the push with box_edited and conflictVersions, which go back as replace with the same key. keep names paths that were passed over and stay as they are. ocbox does all of this by itself. A box that cannot take it answers SESSION_STATE_CONFLICT (api_source_large_unavailable), and more than the account may send answers INVALID_REQUEST (api_source_large_too_large).
+      tags:
+        - Source
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SourceLargePushRequest"
+      responses:
+        "200":
+          description: The applied source receipt
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CasSourceResult"
+        "202":
+          description: The push is not applied yet; repeat this same request to move it forward
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/SourceLargeFetching"
+                  - $ref: "#/components/schemas/SourceLargeUpload"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/ProductUnsupportedMediaType"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
   /sessions/{sessionId}/source/pieces:
     post:
       operationId: sourcePieces
@@ -2435,6 +2484,147 @@ components:
           type: string
           minLength: 1
           maxLength: 128
+    SourceLargePushRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - head
+      properties:
+        head:
+          $ref: "#/components/schemas/SourcePiecesHead"
+        replace:
+          type: array
+          maxItems: 2000
+          description: The files edited in the box that this push may replace or remove, each only while the box still has the version named; take them from conflictVersions of the refusal. Send these entries together with the ones you sent before; for the same path the newest counts. A refusal lists at most 50, and conflictCount is the full number. At most 400 different paths. An edit that is not named, or changed again, refuses the push as before.
+          items:
+            $ref: "#/components/schemas/SourceFileVersion"
+        keep:
+          type: array
+          maxItems: 20000
+          description: Paths the client passed over; the box leaves them as they are. In ascending byte order, no path twice, at most 4096 bytes of UTF-8 each.
+          items:
+            type: string
+            maxLength: 4096
+        idempotencyKey:
+          type: string
+          minLength: 1
+          maxLength: 128
+    SourcePiecesHead:
+      type: object
+      additionalProperties: false
+      required:
+        - version
+        - files
+        - bytes
+        - pieces
+        - list
+        - fingerprint
+      description: "One large push cut into pieces, version 1. A project of at most 10 GB is cut into pieces of at most 8 MiB (8388608 bytes) of raw content. A piece is stored raw or gzip level 1, named by the SHA-256 of the stored bytes, and never stored larger than 8 MiB; a piece is stored gzip level 1 when gzip level 1 shrinks its first 64 KiB by at least 10 percent and the whole gzip output is smaller than the raw bytes, and raw otherwise. Files are taken in the byte order of their paths; files above 8 MiB are cut alone in raw steps of 8 MiB, and smaller files are bundled in that order until the next file would not fit, or a file whose SHA-256 (first four bytes, big endian) is divisible by 512 closes the bundle once it holds at least 1 MiB. The list is one JSON line per file, cut into raw steps of 8 MiB and stored by the same rule: each line is an object with path, size, mode (420 or 493), the whole-file sha256, and parts, a list of [piece, offset, length] where piece is the index into pieces and offset and length are bytes within that piece. The head lists every content piece in pieces (their raw sizes add up to bytes), the list text's own pieces in list, and fingerprint, the SHA-256 of the canonical JSON (keys sorted) of version, files, bytes, pieces and list, small enough for one request."
+      properties:
+        version:
+          type: integer
+          enum:
+            - 1
+        files:
+          type: integer
+          minimum: 0
+          maximum: 200000
+          description: Number of files in the project, each one line of the list.
+        bytes:
+          type: integer
+          minimum: 0
+          maximum: 10737418240
+          description: Total size of the project in bytes; the raw sizes of pieces add up to it.
+        pieces:
+          type: array
+          maxItems: 4096
+          description: The content pieces, in cut order.
+          items:
+            $ref: "#/components/schemas/SourcePieceSummary"
+        list:
+          type: array
+          maxItems: 16
+          description: The pieces holding the list text, in order; every one but the last holds exactly 8388608 raw bytes. Empty when files is 0.
+          items:
+            $ref: "#/components/schemas/SourcePieceSummary"
+        fingerprint:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+    SourcePieceSummary:
+      type: object
+      additionalProperties: false
+      required:
+        - hash
+        - stored
+        - raw
+        - how
+      properties:
+        hash:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+          description: SHA-256 of the stored piece bytes.
+        stored:
+          type: integer
+          minimum: 1
+          maximum: 8388608
+          description: Size of the stored piece in bytes; equal to raw when how is raw, smaller when how is gzip.
+        raw:
+          type: integer
+          minimum: 1
+          maximum: 8388608
+          description: Size of the piece before compression, or the stored size for a raw piece.
+        how:
+          type: string
+          enum:
+            - raw
+            - gzip
+    SourceLargeFetching:
+      type: object
+      additionalProperties: false
+      required:
+        - state
+        - pieces
+        - piecesInBox
+        - bytes
+        - bytesInBox
+      properties:
+        state:
+          type: string
+          enum:
+            - fetching
+        pieces:
+          type: integer
+          minimum: 0
+          description: Pieces the head names, content and list together, counted once each.
+        piecesInBox:
+          type: integer
+          minimum: 0
+          description: Pieces the box already holds.
+        bytes:
+          type: integer
+          minimum: 0
+          description: Raw bytes of the whole project.
+        bytesInBox:
+          type: integer
+          minimum: 0
+          description: Raw bytes of the pieces the box already holds.
+    SourceLargeUpload:
+      type: object
+      additionalProperties: false
+      required:
+        - state
+        - missing
+      properties:
+        state:
+          type: string
+          enum:
+            - upload
+        missing:
+          type: array
+          items:
+            type: string
+            pattern: ^[a-f0-9]{64}$
+          description: Hashes of pieces the store does not hold any more; upload them through source/pieces, then repeat this request.
     SourcePiecesRequest:
       type: object
       additionalProperties: false
