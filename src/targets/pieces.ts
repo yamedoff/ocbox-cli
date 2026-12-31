@@ -192,18 +192,53 @@ const encodePiece = async (
 const changedWhileReading = (path: string): PiecesCutError =>
   new PiecesCutError(`file changed while being read: ${path}`)
 
-const readExact = async (source: PiecesSource, expected: number): Promise<Buffer> => {
-  const stream = await source.open()
-  const out = Buffer.allocUnsafe(expected)
-  let total = 0
-  for await (const chunk of stream) {
-    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as unknown as Uint8Array)
-    if (total + buffer.length > expected) throw changedWhileReading(source.path)
-    if (buffer.length > 0) buffer.copy(out, total)
-    total += buffer.length
+const stopReason = (signal: AbortSignal | undefined): unknown =>
+  signal?.aborted === true ? signal.reason : undefined
+
+/** A stream that closes if the signal aborts while it is being read. */
+const whileOpen = async <T>(
+  stream: NodeJS.ReadableStream,
+  signal: AbortSignal | undefined,
+  read: () => Promise<T>,
+): Promise<T> => {
+  if (signal === undefined) return read()
+  const stop = (): void => {
+    const closable = stream as { destroy?: () => void }
+    closable.destroy?.()
   }
-  if (total !== expected) throw changedWhileReading(source.path)
-  return out
+  signal.addEventListener('abort', stop, { once: true })
+  try {
+    return await read()
+  } finally {
+    signal.removeEventListener('abort', stop)
+  }
+}
+
+const aborted = (signal: AbortSignal | undefined): void => {
+  if (signal?.aborted === true) throw signal.reason
+}
+
+const readExact = async (
+  source: PiecesSource,
+  expected: number,
+  signal?: AbortSignal,
+): Promise<Buffer> => {
+  aborted(signal)
+  const stream = await source.open()
+  return whileOpen(stream, signal, async () => {
+    const out = Buffer.allocUnsafe(expected)
+    let total = 0
+    for await (const chunk of stream) {
+      aborted(signal)
+      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as unknown as Uint8Array)
+      if (total + buffer.length > expected) throw changedWhileReading(source.path)
+      if (buffer.length > 0) buffer.copy(out, total)
+      total += buffer.length
+    }
+    aborted(signal)
+    if (total !== expected) throw changedWhileReading(source.path)
+    return out
+  })
 }
 
 /**
@@ -247,8 +282,10 @@ const summaryOf = (encoded: PiecesPieceBytes): PiecesPiece => ({
  */
 export async function* cutPieces(
   sources: readonly PiecesSource[],
-  options: { readonly maxFiles?: number } = {},
+  options: { readonly maxFiles?: number; readonly signal?: AbortSignal } = {},
 ): AsyncGenerator<PiecesCutEvent, void, void> {
+  const { signal } = options
+  aborted(signal)
   const maxFiles = options.maxFiles ?? PIECES_MAX_FILES
   if (!whole(maxFiles, PIECES_MAX_FILES, 0))
     throw new PiecesCutError(`maxFiles must be a whole number from 0 to ${PIECES_MAX_FILES}`)
@@ -370,7 +407,7 @@ export async function* cutPieces(
         const next = ordered[nextIndex] as PiecesSource
         if (next.size > PIECE_RAW_BYTES) break
         nextIndex += 1
-        const result = readExact(next, next.size)
+        const result = readExact(next, next.size, signal)
         // A failure is reported when this file's turn comes; keep it from going unhandled.
         result.catch(() => undefined)
         readAhead.push({ source: next, result })
@@ -379,6 +416,7 @@ export async function* cutPieces(
     }
 
     for (;;) {
+      aborted(signal)
       if (readAhead.length === 0) fillReadAhead()
       let source: PiecesSource
       let prefetched: Promise<Buffer> | undefined
@@ -409,47 +447,61 @@ export async function* cutPieces(
         entries.push(entry)
         const hash = createHash('sha256')
         const stream = await source.open()
-        let pending: Buffer[] = []
-        let pendingBytes = 0
-        let readBytes = 0
-        const emitStep = async (raw: Buffer): Promise<void> => {
-          const job = addContentPiece(raw)
-          entry.parts.push([contentJobs.length - 1, 0, raw.length])
-          await emit(job)
-        }
-        for await (const chunk of stream) {
-          const buffer = Buffer.isBuffer(chunk)
-            ? chunk
-            : Buffer.from(chunk as unknown as Uint8Array)
-          if (readBytes + buffer.length > source.size) throw changedWhileReading(source.path)
-          readBytes += buffer.length
-          hash.update(buffer)
-          let offset = 0
-          while (offset < buffer.length) {
-            const take = Math.min(PIECE_RAW_BYTES - pendingBytes, buffer.length - offset)
-            pending.push(buffer.subarray(offset, offset + take))
-            pendingBytes += take
-            offset += take
-            if (pendingBytes === PIECE_RAW_BYTES) {
+        try {
+          await whileOpen(stream, signal, async () => {
+            let pending: Buffer[] = []
+            let pendingBytes = 0
+            let readBytes = 0
+            const emitStep = async (raw: Buffer): Promise<void> => {
+              const job = addContentPiece(raw)
+              entry.parts.push([contentJobs.length - 1, 0, raw.length])
+              await emit(job)
+            }
+            for await (const chunk of stream) {
+              aborted(signal)
+              const buffer = Buffer.isBuffer(chunk)
+                ? chunk
+                : Buffer.from(chunk as unknown as Uint8Array)
+              if (readBytes + buffer.length > source.size) throw changedWhileReading(source.path)
+              readBytes += buffer.length
+              hash.update(buffer)
+              let offset = 0
+              while (offset < buffer.length) {
+                const take = Math.min(PIECE_RAW_BYTES - pendingBytes, buffer.length - offset)
+                pending.push(buffer.subarray(offset, offset + take))
+                pendingBytes += take
+                offset += take
+                if (pendingBytes === PIECE_RAW_BYTES) {
+                  const raw =
+                    pending.length === 1
+                      ? (pending[0] as Buffer)
+                      : Buffer.concat(pending, pendingBytes)
+                  pending = []
+                  pendingBytes = 0
+                  await emitStep(raw)
+                }
+              }
+            }
+            aborted(signal)
+            if (readBytes !== source.size) throw changedWhileReading(source.path)
+            if (pendingBytes > 0) {
               const raw =
                 pending.length === 1 ? (pending[0] as Buffer) : Buffer.concat(pending, pendingBytes)
-              pending = []
-              pendingBytes = 0
               await emitStep(raw)
             }
-          }
-        }
-        if (readBytes !== source.size) throw changedWhileReading(source.path)
-        if (pendingBytes > 0) {
-          const raw =
-            pending.length === 1 ? (pending[0] as Buffer) : Buffer.concat(pending, pendingBytes)
-          await emitStep(raw)
+          })
+        } catch (error) {
+          // Close the file on the way out of a failed or aborted read.
+          const closable = stream as { destroy?: () => void }
+          closable.destroy?.()
+          throw error
         }
         entry.sha256 = hash.digest('hex')
         totalFileBytes += source.size
         continue
       }
-      const content = prefetched ? await prefetched : await readExact(source, source.size)
+      aborted(signal)
+      const content = prefetched ? await prefetched : await readExact(source, source.size, signal)
       const fileHash = sha256Hex(content)
       const entry: PiecesListFile = {
         path: source.path,
@@ -525,6 +577,8 @@ export async function* cutPieces(
 
   let producerDone = false
   let producerFailure: unknown
+  if (signal !== undefined && !signal.aborted)
+    signal.addEventListener('abort', wakeConsumer, { once: true })
   const producer = runCut().then(
     () => {
       producerDone = true
@@ -542,6 +596,7 @@ export async function* cutPieces(
         await new Promise<void>((resolve) => {
           consumerWake = resolve
         })
+      aborted(signal)
       const event = outbox.shift()
       if (event === undefined) break
       const wakeRoom = roomWake
@@ -549,11 +604,13 @@ export async function* cutPieces(
       wakeRoom?.()
       yield await event
     }
+    aborted(signal)
     await producer
+    aborted(signal)
     if (producerFailure !== undefined) throw producerFailure
-  } catch (error) {
+  } finally {
+    if (signal !== undefined) signal.removeEventListener('abort', wakeConsumer)
     // Stop the reading if the caller left early; the open file is closed by its reader.
     void producer
-    throw error
   }
 }
