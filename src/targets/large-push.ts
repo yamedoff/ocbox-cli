@@ -193,7 +193,7 @@ export async function sendLarge({
         const answer = await api.call<Answer>('POST', path, {
           body: payload,
           ...(options.key === undefined ? {} : { key: options.key }),
-          ...(options.now ? { signal: active } : {}),
+          signal: options.now ? active : signal,
           ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
         })
         options.first.still = false
@@ -369,14 +369,18 @@ export async function sendLarge({
     const tasks = new Set<Promise<void>>()
     let failure: { readonly error: unknown } | undefined
     const launch = (group: readonly Piece[]): void => {
-      const task = uploadGroup(group).catch((error: unknown) => {
-        if (failure === undefined) {
-          failure = { error }
-          stop.abort(error)
-        }
-      })
+      let task: Promise<void> | undefined
+      task = uploadGroup(group)
+        .catch((error: unknown) => {
+          if (failure === undefined) {
+            failure = { error }
+            stop.abort(error)
+          }
+        })
+        .finally(() => {
+          if (task !== undefined) tasks.delete(task)
+        })
       tasks.add(task)
-      void task.finally(() => void tasks.delete(task))
     }
     try {
       for (;;) {
