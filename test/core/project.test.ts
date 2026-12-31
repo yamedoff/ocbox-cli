@@ -30,6 +30,33 @@ import { parseOptions } from '../../src/verbs/options.js'
 import { refused } from '../../src/verbs/project.js'
 
 const windows = process.platform === 'win32'
+const opened = vi.hoisted(() => ({}) as Record<string, number>)
+const countOpen = (path: unknown): void => {
+  const name = String(path)
+  const base = name.slice(name.lastIndexOf('/') + 1)
+  opened[base] = (opened[base] ?? 0) + 1
+}
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>()
+  return {
+    ...actual,
+    readFile: (...args: Parameters<typeof actual.readFile>) => {
+      countOpen(args[0])
+      return actual.readFile(...args)
+    },
+  }
+})
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>()
+  return {
+    ...actual,
+    createReadStream: (...args: Parameters<typeof actual.createReadStream>) => {
+      countOpen(args[0])
+      return actual.createReadStream(...args)
+    },
+  }
+})
+
 let root: string
 const write = (path: string, text = path): void => {
   mkdirSync(dirname(join(root, path)), { recursive: true })
@@ -552,6 +579,104 @@ it('goes on when files are deleted while the project is read', async () => {
   const scan = scanProject(root, new Map())
   for (let at = 0; at < 200; at += 1) rmSync(join(root, `f${at}`))
   expect((await scan).files.size).toBeLessThan(200)
+})
+
+describe('files that are not kept in memory', () => {
+  const MiB = 1024 * 1024
+  /** The sum of all bytes the scan kept for its files. */
+  const kept = (files: ReadonlyMap<string, { content?: Buffer }>): number =>
+    [...files.values()].reduce((sum, file) => sum + (file.content?.length ?? 0), 0)
+
+  it('keeps at most 8 MiB of small files, and sends them all with the right bytes', async () => {
+    // 8.5 MiB of 1 KiB files, written in name order so the scan finds them that way.
+    const count = 8_704
+    for (let at = 0; at < count; at += 1) {
+      const name = `f${String(at).padStart(5, '0')}`
+      write(name, `${name}:${'x'.repeat(1000 - name.length - 1)}`)
+    }
+    const scan = await scanProject(root, new Map())
+    expect(scan.files.size).toBe(count)
+    expect(kept(scan.files)).toBeLessThanOrEqual(8 * MiB)
+    expect(kept(scan.files)).toBeGreaterThan(7 * MiB)
+    const { write: writes } = changesToSend(scan, new Map())
+    expect(writes).toHaveLength(count)
+    let streamed = 0
+    let small = 0
+    for (const file of writes) {
+      if (scan.files.get(file.path)?.content === undefined) streamed += 1
+      else small += 1
+      const bytes = await file.read()
+      expect(bytes.toString(), file.path).toBe(
+        `${file.path}:${'x'.repeat(1000 - file.path.length - 1)}`,
+      )
+      expect(hashOf(bytes), file.path).toBe(file.hash)
+      expect(bytes.length, file.path).toBe(file.size)
+    }
+    expect(small).toBeGreaterThan(0)
+    expect(streamed).toBeGreaterThan(0)
+  })
+
+  it('does not keep a 20 MiB file, lets go of its bytes, and reads the first two bytes for executable', async () => {
+    const content = Buffer.alloc(20 * MiB, 0x61)
+    content[0] = 0x23
+    content[1] = 0x21
+    writeFileSync(join(root, 'big'), content)
+    const platform = vi.spyOn(process, 'platform', 'get')
+    try {
+      // On another computer there is no executable bit, so the first two bytes say.
+      platform.mockReturnValue('win32')
+      const scan = await scanProject(root, new Map())
+      const file = scan.files.get('big')
+      expect(file).toBeDefined()
+      expect(file?.content).toBeUndefined()
+      expect(file?.size).toBe(20 * MiB)
+      expect(file?.hash).toBe(hashOf(content))
+      expect(file?.executable).toBe(true)
+      expect((await scan.read('big')).equals(content)).toBe(true)
+    } finally {
+      platform.mockRestore()
+    }
+  })
+
+  it('fails with a TargetError when a file changes or disappears before it is read', async () => {
+    const content = Buffer.alloc(2 * MiB, 0x62)
+    writeFileSync(join(root, 'gone'), content)
+    writeFileSync(join(root, 'changed'), content)
+    const scan = await scanProject(root, new Map())
+    const changes = changesToSend(scan, new Map())
+    writeFileSync(join(root, 'changed'), Buffer.concat([content, Buffer.from('!')]))
+    rmSync(join(root, 'gone'))
+    const said = async (path: string) =>
+      changes.write
+        .find((file) => file.path === path)
+        ?.read()
+        .catch((error: unknown) => error)
+    for (const path of ['changed', 'gone']) {
+      const error = await said(path)
+      expect(error).toBeInstanceOf(TargetError)
+      expect((error as Error).message).toBe(
+        `${path} changed while it was being sent. Run it again.`,
+      )
+    }
+  })
+
+  it('opens each unchanged file zero times and the changed one once for an ordinary edit', async () => {
+    for (const path of ['a.txt', 'b.txt', 'c.txt']) write(path, 'one')
+    const past = new Date(Date.now() - 60_000)
+    for (const path of ['a.txt', 'b.txt', 'c.txt']) utimesSync(join(root, path), past, past)
+    const first = await scanProject(root, new Map())
+    write('b.txt', 'two')
+    const edited = new Date(Date.now() - 30_000)
+    utimesSync(join(root, 'b.txt'), edited, edited)
+    for (const name of Object.keys(opened)) delete opened[name]
+    const second = await scanProject(root, first.files)
+    expect(opened['a.txt'] ?? 0).toBe(0)
+    expect(opened['c.txt'] ?? 0).toBe(0)
+    expect(opened['b.txt']).toBe(1)
+    const changed = changesToSend(second, first.files).write
+    expect(changed.map(({ path }) => path)).toEqual(['b.txt'])
+    expect((await changed[0]?.read())?.toString()).toBe('two')
+  })
 })
 
 it('remembers what each machine got, and keeps two savers apart', () => {

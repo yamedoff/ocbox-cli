@@ -74,11 +74,14 @@ export async function packRequest(
       ]),
     ]),
   )
-  // Read one after the other, so no more than one file's bytes are held for packing.
-  const parts: Buffer[] = []
+  // Read one after the other, so the files are asked for one at a time.
+  const entries: { path: string; content: Buffer; executable: boolean }[] = []
   for (const { path, executable, read } of write)
-    parts.push(...writeTar([{ path, executable, content: await read() }]))
-  const files = write.length === 0 ? Buffer.alloc(0) : gzipSync(Buffer.concat(parts), { level: 1 })
+    entries.push({ path, executable, content: await read() })
+  const files =
+    write.length === 0
+      ? Buffer.alloc(0)
+      : gzipSync(Buffer.concat([...writeTar(entries)]), { level: 1 })
   return { first: instructions.length, payload: Buffer.concat([instructions, files]) }
 }
 

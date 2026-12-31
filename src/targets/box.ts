@@ -97,7 +97,7 @@ interface SshAccess {
   readonly token: string
 }
 
-interface SentFile {
+interface Sent {
   readonly path: string
   readonly content: string
   readonly mode: number
@@ -105,23 +105,27 @@ interface SentFile {
   readonly encoding?: 'base64'
 }
 
-async function sendable(files: readonly FileWrite[]): Promise<SentFile[]> {
-  const sent: SentFile[] = []
-  for (const { path, read, executable, base } of files) {
+/** The files as the service takes them; read one after the other, so a failure stops the rest. */
+async function sendable(files: readonly FileWrite[]): Promise<Sent[]> {
+  const sent: Sent[] = []
+  for (const { path, read, executable, base } of files)
     sent.push({
       path,
       content: (await read()).toString('base64'),
       mode: executable ? 0o755 : 0o644,
       ...(base === 'any' ? {} : { base }),
     })
-  }
   return sent
 }
 
-/** The files that go with the command, read and packed once to see whether they fit. */
-type Packed = { readonly files: readonly SentFile[] }
+/** The same for files that go with a command, which may also be text there. */
+const withCommand = async (files: readonly FileWrite[]): Promise<Sent[]> =>
+  (await sendable(files)).map((file) => ({ ...file, encoding: 'base64' }))
 
-/** Whether the files and the command fit in one web request; the files read are what gets sent. */
+/** What `fitsOneRequest` read to measure, so the command sends the same files without reading again. */
+type Packed = { readonly files: readonly Sent[] }
+
+/** Whether the files and the command fit in one web request. Reads nothing when the sizes say no. */
 async function fitsOneRequest(
   { changes }: RunRequest,
   command: string,
@@ -132,18 +136,8 @@ async function fitsOneRequest(
   const size = Buffer.byteLength(command)
   if (size > MAX_COMMAND) return undefined
   if (write.length === 0) return { files: [] }
-  if (write.reduce((sum, { size }) => sum + size, 0) > 1024 * 1024) return undefined
-  // One at a time: only small files reach this point, and the fail-fast read fails as it should.
-  const files: SentFile[] = []
-  for (const { path, read, executable, base } of write) {
-    files.push({
-      path,
-      content: (await read()).toString('base64'),
-      mode: executable ? 0o755 : 0o644,
-      ...(base === 'any' ? {} : { base }),
-      encoding: 'base64',
-    })
-  }
+  if (write.reduce((sum, file) => sum + file.size, 0) > 1024 * 1024) return undefined
+  const files = await withCommand(write)
   const packed = Math.ceil(deflateSync(JSON.stringify(files)).length / 3) * 4
   return packed <= MAX_PACKED && packed + size <= MAX_PACKED_AND_COMMAND ? { files } : undefined
 }
