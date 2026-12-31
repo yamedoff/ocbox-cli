@@ -63,6 +63,11 @@ export interface RunRequest {
   applied(): void
   stdout(chunk: Uint8Array): void
   stderr(chunk: Uint8Array): void
+  /**
+   * What is happening while the files are sent, as a line for a person watching, or `undefined`
+   * when it is over. Shown only on a terminal, and only after it has taken a while.
+   */
+  progress?(text: string | undefined): void
 }
 
 export type RunOutcome =

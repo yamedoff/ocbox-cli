@@ -9,6 +9,7 @@ import { keepTunnel, listenerLine } from '../remote-agent/tunnel.js'
 import { hasTerminal, runAttached } from '../targets/attached.js'
 import { parseOptions } from './options.js'
 import { connector, currentProject, note, openPlace, refused } from './project.js'
+import { progressLine } from './progress.js'
 
 export const help = (
   name: AgentName,
@@ -63,6 +64,7 @@ export async function agent(
         there += Buffer.from(chunk).toString()
       },
       stderr: (chunk) => void process.stderr.write(chunk),
+      progress: progressLine(),
     })
     if (sent.kind === 'refused') return refused(sent.paths)
     if (sent.exitCode !== 0) return sent.exitCode

@@ -40,6 +40,8 @@ export interface ShellMachineOptions {
 }
 
 export const SKIPPED = ['.git', 'node_modules', '.venv', '__pycache__', '.cache']
+/** The archive is held in memory, so a file above this is refused before anything is sent. */
+const MAX_ARCHIVE_FILE_BYTES = 256 * 1024 * 1024
 
 function line(script: string, args: readonly string[]): string {
   return ['sh', '-c', script, 'ocbox', ...args].map(shellQuote).join(' ')
@@ -53,6 +55,11 @@ export async function packRequest(
   readonly payload: Buffer
 }> {
   const { write, remove } = request.changes
+  for (const { path, size } of write)
+    if (size > MAX_ARCHIVE_FILE_BYTES)
+      throw new TargetError(
+        `${path} is larger than 256 MB, which this machine cannot take. Add it to .gitignore or .ocboxignore.`,
+      )
   const text = (path: string, lines: readonly string[]) => ({
     path,
     content: Buffer.from(lines.map((entry) => `${entry}\n`).join('')),

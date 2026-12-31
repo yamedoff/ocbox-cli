@@ -38,7 +38,7 @@ export interface Scan {
   read(path: string): Promise<Buffer>
 }
 
-export const MAX_FILE_BYTES = 256 * 1024 * 1024
+export const MAX_FILE_BYTES = 10 * 1024 * 1024 * 1024
 
 export class ProjectError extends Error {
   override readonly name = 'ProjectError'
@@ -101,7 +101,7 @@ export async function scanProject(
 
   const file = (path: string, stats: Stats): void => {
     if (stats.size > MAX_FILE_BYTES) {
-      skipped.push({ path, reason: 'larger than 256 MB' })
+      skipped.push({ path, reason: 'larger than 10 GB' })
       return
     }
     const before = sent.get(path)

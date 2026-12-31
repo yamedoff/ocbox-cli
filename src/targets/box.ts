@@ -27,7 +27,13 @@ import {
   type WholeProject,
 } from './contract.js'
 import { type LargeOutcome, sendLarge } from './large-push.js'
-import { cutPieces, PiecesCutError, piecesPath } from './pieces.js'
+import {
+  cutPieces,
+  PIECES_MAX_FILES,
+  PIECES_MAX_TOTAL_BYTES,
+  PiecesCutError,
+  piecesPath,
+} from './pieces.js'
 import { ShellMachine } from './shell-machine.js'
 
 const FOLDER = '~/workspace'
@@ -49,9 +55,6 @@ const PUSH_ATTEMPTS = 3
 const NOT_TAKEN = [400, 404, 413, 422]
 /** A whole project above this, with changes under a tenth of it, is cheaper over SSH. */
 const LARGE_PROJECT_BYTES = 256 * 1024 * 1024
-/** The most paths and bytes a large push takes; above it SSH stays. */
-const WHOLE_MAX_FILES = 200_000
-const WHOLE_MAX_BYTES = 10 * 1024 * 1024 * 1024
 /** Removals before a large push go over the direct road, this many paths at a time. */
 const REMOVALS_AT_ONCE = 200
 
@@ -274,9 +277,9 @@ class Box implements Machine {
    * Sends the changes alone. The box takes all of them or none. `elsewhere`: it took none and SSH
    * has to do it, because they are too large, or the box or the service does not offer this.
    */
-  async #push({ changes, signal }: RunRequest): Promise<RunOutcome | 'applied' | 'elsewhere'> {
-    if (!fitsOnePush(changes)) return this.#pushLarge({ changes, signal })
-    return this.#pushFiles(changes, signal)
+  async #push(request: RunRequest): Promise<RunOutcome | 'applied' | 'elsewhere'> {
+    if (!fitsOnePush(request.changes)) return this.#pushLarge(request)
+    return this.#pushFiles(request.changes, request.signal)
   }
 
   /**
@@ -342,21 +345,19 @@ class Box implements Machine {
    * any removals. `elsewhere` when the changes are small beside a large project, the project is
    * beyond the limits, or the service does not take it this way.
    */
-  async #pushLarge({
-    changes,
-    signal,
-  }: Pick<RunRequest, 'changes' | 'signal'>): Promise<RunOutcome | 'applied' | 'elsewhere'> {
+  async #pushLarge(request: RunRequest): Promise<RunOutcome | 'applied' | 'elsewhere'> {
+    const { changes, signal } = request
     const whole = changes.whole
     if (whole === undefined) return 'elsewhere'
     const files = whole.files
     const bytes = files.reduce((sum, file) => sum + file.size, 0)
     const changed = changes.write.reduce((sum, file) => sum + file.size, 0)
     if (bytes > LARGE_PROJECT_BYTES && changed * 10 < bytes) return 'elsewhere'
-    if (files.length > WHOLE_MAX_FILES || bytes > WHOLE_MAX_BYTES) return 'elsewhere'
+    if (files.length > PIECES_MAX_FILES || bytes > PIECES_MAX_TOTAL_BYTES) return 'elsewhere'
     if (!files.every((file) => piecesPath(file.path))) return 'elsewhere'
     const removal = await this.#removeFirst(changes.remove, signal)
     if (removal !== 'applied') return removal
-    const outcome = await this.#sendWhole(whole, signal)
+    const outcome = await this.#sendWhole(whole, files, request)
     if (outcome.kind === 'applied') return 'applied'
     if (outcome.kind === 'refused') return { kind: 'refused', paths: outcome.paths }
     return 'elsewhere'
@@ -376,13 +377,19 @@ class Box implements Machine {
   }
 
   /** Cuts the whole project and lets `sendLarge` put it in the box, waking a stopped one. */
-  async #sendWhole(whole: WholeProject, signal: AbortSignal): Promise<LargeOutcome> {
-    const sources = whole.files.map((file) => ({
+  async #sendWhole(
+    whole: WholeProject,
+    files: WholeProject['files'],
+    request: RunRequest,
+  ): Promise<LargeOutcome> {
+    const { signal } = request
+    const sources = files.map((file) => ({
       path: file.path,
       size: file.size,
       mode: file.executable ? 493 : 420,
       open: () => file.open(),
     }))
+    const total = files.reduce((sum, file) => sum + file.size, 0)
     try {
       return await this.#awake(
         () =>
@@ -393,12 +400,20 @@ class Box implements Machine {
             mayReplace: whole.sentBefore,
             keep: whole.keep,
             signal,
+            progress: ({ sentBytes, stage }) =>
+              request.progress?.(
+                stage === 'sending'
+                  ? `Sending ${sizeInBytes(sentBytes)} of ${sizeInBytes(total)}`
+                  : 'The box is putting the files in place',
+              ),
           }),
         signal,
       )
     } catch (error) {
       if (error instanceof PiecesCutError) throw new TargetError(`${error.message}. Run it again.`)
       throw error
+    } finally {
+      request.progress?.(undefined)
     }
   }
 
@@ -829,6 +844,14 @@ async function sooner(start: Start, signal: AbortSignal): Promise<Started> {
     if (!(error instanceof AggregateError)) throw error
     throw error.errors.find((one) => one instanceof Unanswered) ?? error.errors[0]
   }
+}
+
+/** Bytes as a person reads them: whole MB, one decimal of a GB. */
+function sizeInBytes(bytes: number): string {
+  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GB`
+  if (bytes >= 1024 ** 2) return `${Math.round(bytes / 1024 ** 2)} MB`
+  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`
+  return `${bytes} B`
 }
 
 export function sshAccess(api: Api, box: string, signal?: AbortSignal): Promise<SshAccess> {

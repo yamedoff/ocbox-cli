@@ -5,13 +5,13 @@ import { type LiveEvent, readEvents } from './live.js'
 import { AccountError, accessToken, apiAddress, type Environment, notConnected } from './sign-in.js'
 import { tooOld, USER_AGENT } from './version.js'
 
-/** The service answered with a refusal. */
 /** A file as the box has it, or `null` when the box deleted it. */
 export interface FileVersion {
   readonly path: string
   readonly base: string | null
 }
 
+/** The service answered with a refusal. */
 export class ApiError extends AccountError {
   constructor(
     readonly status: number,

@@ -15,6 +15,8 @@ export interface RunOptions {
   readonly signal: AbortSignal
   stdout(chunk: Uint8Array): void
   stderr(chunk: Uint8Array): void
+  /** A line to show while the files are sent, or `undefined` when it is over. */
+  progress?(text: string | undefined): void
   /** Called when the files are in place. */
   sent?(count: {
     readonly written: number
@@ -80,6 +82,7 @@ export async function runOnMachine(options: RunOptions): Promise<RunResult> {
       signal: options.signal,
       stdout: options.stdout,
       stderr: options.stderr,
+      ...(options.progress === undefined ? {} : { progress: options.progress }),
       applied: () => {
         const newTime = [...scan.files].some(([path, file]) => record.files.get(path) !== file)
         if (push !== undefined || newTime) record.answered(push, scan.files)
