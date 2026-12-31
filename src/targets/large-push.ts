@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { type Api, ApiError } from '../account/api.js'
+import { type Api, ApiError, type FileVersion } from '../account/api.js'
 import { send } from '../account/http.js'
 import { AccountError, NotReached } from '../account/sign-in.js'
 import { TargetError } from './contract.js'
@@ -28,7 +28,8 @@ export interface LargeOptions {
   readonly box: string
   /** May be called more than once; gives the same pieces every time. */
   readonly cut: () => AsyncIterable<CutEvent>
-  readonly replace?: 'any' | Readonly<Record<string, string | null>>
+  /** Replace the files the box edited, as the refusal names them. */
+  readonly replace?: boolean
   readonly keep?: readonly string[]
   readonly signal: AbortSignal
   readonly progress?: (state: {
@@ -43,6 +44,9 @@ const MAX_GROUP_BYTES = 32 * 1024 * 1024
 const MAX_GROUPS = 2
 const MAX_PUTS = 8
 const MAX_TRIES = 5
+/** How far a push that may replace edited files goes before it gives up. */
+const MAX_REPLACE_PATHS = 400
+const MAX_REPLACE_ROUNDS = 20
 /** At most four progress calls a second. */
 const PROGRESS_MS = 250
 
@@ -61,6 +65,8 @@ export const PATIENCE = {
   fetchPauseMs: 500,
   /** The first wait before the same request is asked again after no answer or a 5xx answer. */
   retryMs: 500,
+  /** How long the service may take to answer a finish request. */
+  placeTimeoutMs: 30_000,
 }
 
 const FAILED_UPLOAD =
@@ -92,16 +98,19 @@ class Limiter {
 
 /** The service refuses because the box changed, as `#push` does. */
 class Refused {
-  constructor(readonly paths: readonly string[]) {}
+  constructor(
+    readonly paths: readonly string[],
+    readonly versions: readonly FileVersion[],
+  ) {}
 }
 
 /** The service or the box does not take a project this way, so SSH has to. */
 class Elsewhere {}
 
+/** What is needed to upload one piece, and nothing of its bytes. */
 interface Piece {
   readonly hash: string
   readonly stored: number
-  readonly bytes: Buffer
 }
 
 interface Address {
@@ -117,7 +126,9 @@ interface First {
 interface LargeAnswer {
   readonly state: string
   readonly reason?: string
+  readonly pieces?: number
   readonly piecesInBox?: number
+  readonly bytes?: number
   readonly bytesInBox?: number
   readonly missing?: readonly string[]
 }
@@ -130,7 +141,7 @@ export async function sendLarge({
   api,
   box,
   cut,
-  replace,
+  replace = false,
   keep,
   signal,
   progress,
@@ -166,11 +177,11 @@ export async function sendLarge({
     pieces: { still: true },
     large: { still: true },
   }
+  /** What a push that may replace edited files sends back, the newest version of each path. */
+  const versions = new Map<string, string | null>()
+  let replaceRounds = 0
   const body = {
     head: undefined as unknown,
-    ...(replace === undefined || (typeof replace !== 'string' && Object.keys(replace).length === 0)
-      ? {}
-      : { replace }),
     ...(keep === undefined || keep.length === 0 ? {} : { keep }),
   }
 
@@ -209,7 +220,7 @@ export async function sendLarge({
             const wasFirst = options.first.still
             options.first.still = false
             if (error.reason === 'box_edited' && error.paths.length > 0)
-              throw new Refused(error.paths)
+              throw new Refused(error.paths, error.versions)
             if (wasFirst && (error.reason === NOT_OFFERED || [404, 422].includes(error.status)))
               throw new Elsewhere()
             throw error
@@ -253,7 +264,7 @@ export async function sendLarge({
     return { url: answer.url, expiresAt: answer.expiresAt }
   }
 
-  const put = async (piece: Piece, address: Address): Promise<void> => {
+  const put = async (piece: Piece, address: Address, bytes: Buffer): Promise<void> => {
     let current = address
     let tries = 0
     let retries = 0
@@ -276,7 +287,7 @@ export async function sendLarge({
             method: 'PUT',
             url: new URL(current.url),
             headers: { 'content-type': 'application/octet-stream' },
-            body: piece.bytes,
+            body: bytes,
             signal: active,
             timeoutMs: PATIENCE.putTimeoutMs,
           }),
@@ -293,7 +304,7 @@ export async function sendLarge({
       }
       if (outcome === 'ok') {
         done.add(piece.hash)
-        sentBytes += piece.bytes.length
+        sentBytes += bytes.length
         maybeReport('sending')
         return
       }
@@ -311,14 +322,16 @@ export async function sendLarge({
     }
   }
 
-  /** Uploads the pieces `only` names, or all of them; gives back the head the cutter gave. */
+  /**
+   * Uploads the pieces `only` names, or all of them; gives back the head the cutter gave. The
+   * bytes of a piece are kept only while its group is being sent, and not after its PUT is over.
+   */
   const upload = async (
     only?: ReadonlySet<string>,
   ): Promise<{ readonly head?: { readonly fingerprint: string } }> => {
     await announce('sending')
     const iterator = cut()[Symbol.asyncIterator]()
     let head: { readonly fingerprint: string } | undefined
-    let pending: CutEvent | undefined
     /** Ends at once when stopped, even while the cutter is still reading a piece. */
     const withStop = <Answer>(work: Promise<Answer>): Promise<Answer> =>
       new Promise<Answer>((resolve, reject) => {
@@ -341,60 +354,72 @@ export async function sendLarge({
           },
         )
       })
-    const take = async (): Promise<CutEvent | undefined> => {
-      if (pending !== undefined) {
-        const event = pending
-        pending = undefined
-        return event
-      }
-      const next = await withStop(iterator.next())
-      return next.done === true ? undefined : next.value
+    interface Group {
+      readonly pieces: Piece[]
+      readonly bytes: Map<string, Buffer>
     }
-    const nextGroup = async (): Promise<{
-      readonly pieces: readonly Piece[]
-      readonly end: boolean
-    }> => {
-      const group: Piece[] = []
+    /** A piece read one step too far: it starts the next group. */
+    let pending: Extract<CutEvent, { kind: 'piece' }> | undefined
+    /** Reads one group, of at most 16 pieces or 32 MiB, with its bytes; `end` at the cutter's end. */
+    const takeGroup = async (): Promise<{ readonly group: Group; readonly end: boolean }> => {
+      const group: Group = { pieces: [], bytes: new Map() }
       let bytes = 0
+      const fits = (piece: Piece): boolean =>
+        group.pieces.length === 0 ||
+        (group.pieces.length < MAX_PIECES && bytes + piece.stored <= MAX_GROUP_BYTES)
+      const add = (piece: Extract<CutEvent, { kind: 'piece' }>): boolean => {
+        if (!fits(piece)) return false
+        claimed.add(piece.hash)
+        group.pieces.push({ hash: piece.hash, stored: piece.stored })
+        group.bytes.set(piece.hash, piece.bytes)
+        bytes += piece.stored
+        return true
+      }
+      if (pending !== undefined) {
+        if (!add(pending)) return { group, end: false }
+        pending = undefined
+      }
       for (;;) {
-        const event = await take()
-        if (event === undefined) return { pieces: group, end: true }
+        const next = await withStop(iterator.next())
+        if (next.done === true) return { group, end: true }
+        const event = next.value
         if (event.kind === 'head') {
           head = event.head
           continue
         }
         if (only !== undefined && !only.has(event.hash)) continue
-        if (claimed.has(event.hash)) continue
-        if (
-          group.length > 0 &&
-          (group.length >= MAX_PIECES || bytes + event.stored > MAX_GROUP_BYTES)
-        ) {
+        if (claimed.has(event.hash) || done.has(event.hash)) continue
+        if (!add(event)) {
+          // Not this group, and not dropped: the next one starts with it.
           pending = event
-          return { pieces: group, end: false }
+          return { group, end: false }
         }
-        claimed.add(event.hash)
-        group.push({ hash: event.hash, stored: event.stored, bytes: event.bytes })
-        bytes += event.stored
       }
     }
-    const uploadGroup = async (group: readonly Piece[]): Promise<void> => {
-      const answers = await askPieces(group)
-      const byHash = new Map(group.map((piece) => [piece.hash, piece]))
+    const uploadGroup = async ({ pieces, bytes }: Group): Promise<void> => {
+      const answers = await askPieces(pieces)
+      const byHash = new Map(pieces.map((piece) => [piece.hash, piece]))
       await Promise.all(
         answers.map(async (address) => {
           const piece = byHash.get(address.hash)
           if (piece === undefined) return
+          // The bytes are taken out for the PUT and nothing keeps them afterwards.
+          const data = bytes.get(piece.hash)
+          bytes.delete(piece.hash)
           if (address.url === null) {
             done.add(piece.hash)
             return
           }
-          await put(piece, { url: address.url, expiresAt: address.expiresAt })
+          if (data === undefined) return
+          await put(piece, { url: address.url, expiresAt: address.expiresAt }, data)
         }),
       )
+      // Nothing of this group's bytes is kept once its uploads are over.
+      bytes.clear()
     }
     const tasks = new Set<Promise<void>>()
     let failure: { readonly error: unknown } | undefined
-    const launch = (group: readonly Piece[]): void => {
+    const launch = (group: Group): void => {
       let task: Promise<void> | undefined
       task = uploadGroup(group)
         .catch((error: unknown) => {
@@ -416,9 +441,9 @@ export async function sendLarge({
         while (tasks.size >= MAX_GROUPS) await Promise.race(tasks)
         if (failure !== undefined) break
         active.throwIfAborted()
-        const group = await nextGroup()
-        if (group.pieces.length > 0) launch(group.pieces)
-        if (group.end) break
+        const { group, end } = await takeGroup()
+        if (group.pieces.length > 0) launch(group)
+        if (end) break
       }
       while (tasks.size > 0) await Promise.race(tasks)
     } finally {
@@ -435,19 +460,34 @@ export async function sendLarge({
     let head = firstCut.head
     let seen: { readonly pieces: number; readonly bytes: number } | undefined
     let lastGrew = Date.now()
-    let rounds = 0
+    let uploadRounds = 0
+    await announce('placing')
     for (;;) {
       signal.throwIfAborted()
       if (head === undefined)
         throw new TargetError('The files could not be sent: the project was cut without a head.')
       body.head = head
-      await announce('placing')
-      const answer = await ask<LargeAnswer>(`${source}/large`, body, {
-        first: first.large,
-        key,
-        now: false,
-        timeoutMs: 30_000,
-      })
+      const listed = [...versions.entries()]
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+        .map(([path, base]) => ({ path, base }))
+      const payload = { ...body, ...(listed.length === 0 ? {} : { replace: listed }) }
+      let answer: LargeAnswer
+      try {
+        answer = await ask<LargeAnswer>(`${source}/large`, payload, {
+          first: first.large,
+          key,
+          now: false,
+          timeoutMs: PATIENCE.placeTimeoutMs,
+        })
+      } catch (error) {
+        if (error instanceof Refused && replace && error.versions.length > 0) {
+          for (const { path, base } of error.versions) versions.set(path, base)
+          replaceRounds += 1
+          if (versions.size <= MAX_REPLACE_PATHS && replaceRounds <= MAX_REPLACE_ROUNDS) continue
+          throw error
+        }
+        throw error
+      }
       signal.throwIfAborted()
       if (answer.state === 'succeeded') return { kind: 'applied' }
       if (answer.state === 'fetching') {
@@ -464,8 +504,8 @@ export async function sendLarge({
         continue
       }
       if (answer.state === 'upload') {
-        rounds += 1
-        if (rounds > 3) throw new TargetError(FAILED_UPLOAD)
+        uploadRounds += 1
+        if (uploadRounds > 3) throw new TargetError(FAILED_UPLOAD)
         const missing = new Set<string>(answer.missing ?? [])
         for (const hash of missing) {
           done.delete(hash)
