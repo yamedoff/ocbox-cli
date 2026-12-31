@@ -6,7 +6,7 @@ export interface HttpRequest {
   readonly method: string
   readonly url: URL
   readonly headers: Readonly<Record<string, string>>
-  readonly body?: string
+  readonly body?: string | Buffer
   readonly signal?: AbortSignal | undefined
   /** How long the server may stay silent. */
   readonly timeoutMs?: number
