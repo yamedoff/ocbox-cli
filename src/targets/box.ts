@@ -351,7 +351,7 @@ class Box implements Machine {
     if (!files.every((file) => piecesPath(file.path))) return 'elsewhere'
     const removal = await this.#removeFirst(changes.remove, signal)
     if (removal !== 'applied') return removal
-    const outcome = await this.#sendWhole(whole, files, request)
+    const outcome = await this.#sendWhole(whole, request)
     if (outcome.kind === 'applied') return 'applied'
     if (outcome.kind === 'refused') return { kind: 'refused', paths: outcome.paths }
     return 'elsewhere'
@@ -371,11 +371,7 @@ class Box implements Machine {
   }
 
   /** Sends the whole project in pieces with `sendWhole`, waking a stopped box. */
-  async #sendWhole(
-    whole: WholeProject,
-    files: WholeProject['files'],
-    request: RunRequest,
-  ): Promise<WholeOutcome> {
+  #sendWhole(whole: WholeProject, request: RunRequest): Promise<WholeOutcome> {
     const { signal } = request
     return this.#awake(
       () =>
