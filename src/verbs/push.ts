@@ -30,6 +30,8 @@ interface Right {
 
 const PREFIX = 'ocbpush_'
 const BASE64URL = /^[A-Za-z0-9_-]+$/u
+/** The box a right names, as a box's id is written. */
+const BOX_ID = /^[A-Za-z0-9_-]+$/u
 const NOT_RIGHT = 'That is not a push right. Copy the whole command you were given.'
 const EXPIRED = 'This push right has expired. Ask for a new one.'
 const REFUSED_RIGHT = 'The service refused this push right. Ask for a new one.'
@@ -61,19 +63,18 @@ export function parseRight(text: string): Right {
     typeof owner !== 'string' ||
     owner === '' ||
     typeof box !== 'string' ||
-    box === '' ||
+    !BOX_ID.test(box) ||
     typeof exp !== 'number' ||
     !Number.isSafeInteger(exp)
   )
     throw new UsageError(NOT_RIGHT)
-  if (exp < Math.floor(Date.now() / 1000)) throw new TargetError(EXPIRED)
+  if (exp <= Math.floor(Date.now() / 1000)) throw new TargetError(EXPIRED)
   return { box, exp }
 }
 
 export async function push(args: readonly string[], signal: AbortSignal): Promise<number> {
   const { switches, rest } = parseOptions(args, { switches: ['force'] })
-  if (rest.length === 0)
-    throw new UsageError('Say what to push, for example `ocbox push ocbpush_…`')
+  if (rest.length === 0) throw new UsageError('Say what to push, for example `ocbox push <right>`')
   if (rest.length > 1) throw new UsageError(NOT_RIGHT)
   const right = rest[0] ?? ''
   const { box } = parseRight(right)
@@ -94,7 +95,7 @@ export async function push(args: readonly string[], signal: AbortSignal): Promis
       api,
       box,
       whole,
-      ...(force ? { mayReplace: () => true } : { mayReplace: whole.sentBefore }),
+      ...(force ? { mayReplace: () => true } : {}),
       signal,
       progress,
     })
