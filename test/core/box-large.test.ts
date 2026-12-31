@@ -530,6 +530,13 @@ describe('a large push from a box', () => {
   it('writes nothing on stderr when stderr is not a terminal', async () => {
     const expected = fixture300('quiet')
     const root = projectOf(expected)
+    // Slow enough that the progress line would be due after two seconds.
+    let held = false
+    onPut = () => {
+      if (held) return true
+      held = true
+      return new Promise<boolean>((resolve) => setTimeout(() => resolve(true), 2_300))
+    }
     const ran = await cli(['run', '--on', 'box:ses_1', 'echo', 'hi'], root)
     expect(ran.status).toBe(0)
     expect(ran.stdout).toBe('ran')
