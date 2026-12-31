@@ -237,37 +237,34 @@ describe('a large push', () => {
 
   it('never reads more than two groups ahead while the upload is slow', async () => {
     uploadDelayMs = 20
-    const { cut, pieces } = makeCut(48)
+    const { cut, pieces } = makeCut(64)
     let read = 0
-    const slow = (): AsyncIterable<CutEvent> =>
+    let mostWhileUploading = 0
+    let putsDone = 0
+    onPut = (call, response) => {
+      stored.set(hashOf(call.bytes), call.bytes)
+      putsDone += 1
+      response.writeHead(200)
+      response.end()
+    }
+    const timer = setInterval(() => {
+      // Before the first group's uploads are over, nothing past two groups may have been read.
+      if (putsDone < 16) mostWhileUploading = Math.max(mostWhileUploading, read)
+    }, 2)
+    const watching = (): AsyncIterable<CutEvent> =>
       (async function* () {
         for await (const event of cut()) {
           if (event.kind === 'piece') read += 1
           yield event
         }
       })()
-    let mostEverRead = 0
-    let done = false
-    const watching = (): AsyncIterable<CutEvent> =>
-      (async function* () {
-        for await (const event of slow()) {
-          mostEverRead = Math.max(mostEverRead, read)
-          yield event
-        }
-        done = true
-      })()
-    const timer = setInterval(() => {
-      if (!done) mostEverRead = Math.max(mostEverRead, read)
-    }, 2)
     try {
       expect(await push({ cut: watching })).toEqual({ kind: 'applied' })
     } finally {
       clearInterval(timer)
     }
     expect(putCalls).toHaveLength(pieces.length)
-    // Two groups of 16 at most, and no more than one more group read beyond them at a time.
-    expect(mostEverRead).toBeLessThanOrEqual(48)
-    expect(mostEverRead).toBeGreaterThan(16)
+    expect(mostWhileUploading).toBeLessThanOrEqual(32)
   })
 
   it('sends a PUT that fails twice again after a pause', async () => {
