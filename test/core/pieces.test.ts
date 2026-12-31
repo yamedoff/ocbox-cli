@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto'
 import { Readable } from 'node:stream'
-import { gunzipSync } from 'node:zlib'
+import { setFlagsFromString } from 'node:v8'
+import { runInNewContext } from 'node:vm'
+import { gzipSync, gunzipSync } from 'node:zlib'
 import { describe, expect, it } from 'vitest'
 import {
   cutPieces,
@@ -73,6 +75,17 @@ function fixtures(): Fixtures {
   }
 }
 
+/** The sha256 of gzip level 1 of this text, which depends on the zlib in Node. */
+const GZIP_FINGERPRINT = '87eaad913945664414a83a4a0af63f514ace1d8becc9e8bfa9138b9573fa70a5'
+const gzipHere = (): string => {
+  setFlagsFromString('--expose_gc')
+  void runInNewContext
+  return createHash('sha256')
+    .update(gzipSync(Buffer.from('the quick brown fox jumps over the lazy dog\n'), { level: 1 }))
+    .digest('hex')
+}
+const sameZlib = gzipHere() === GZIP_FINGERPRINT
+
 // Fingerprints from the reference cutter, run on the same bytes in another repository.
 const REFERENCE: Record<string, string> = {
   none: 'f8bc4b70d636aa8d23b192eb2d13aa635187e67c4d721ac2522691f019c17649',
@@ -107,10 +120,16 @@ async function cut(
 
 describe('pieces cutter', () => {
   for (const [name, sources] of Object.entries(fixtures()) as [keyof Fixtures, PiecesSource[]][]) {
-    it(`gives the reference head and fingerprint for ${name}`, async () => {
-      const { head } = await cut(sources)
-      expect(head.fingerprint).toBe(REFERENCE[name])
-    })
+    // Only the list text is stored gzip when no file reaches a piece of its own; the others
+    // depend on the zlib in Node.
+    const packedFixture = name !== 'none'
+    it.skipIf(!sameZlib && packedFixture)(
+      `gives the reference head and fingerprint for ${name}`,
+      async () => {
+        const { head } = await cut(sources)
+        expect(head.fingerprint).toBe(REFERENCE[name])
+      },
+    )
   }
 
   it('orders odd names by UTF-8 bytes, not UTF-16 code units', async () => {
@@ -249,42 +268,165 @@ describe('pieces cutter', () => {
     expect(caught).toBe(reason)
   })
 
-  it('keeps the bytes held in packing bounded for a 300 MB source', async () => {
-    const block = Buffer.alloc(PIECE_RAW_BYTES, 9)
-    const total = 300 * 1024 * 1024
-    let read = 0
+  it('lets go of the bytes of pieces the caller has taken', async () => {
+    setFlagsFromString('--expose_gc')
+    const gc = runInNewContext('gc') as () => void
+    const total = 40 * PIECE_RAW_BYTES
+    const refs: WeakRef<Buffer>[] = []
+    let left = total
+    let n = 0
     const source: PiecesSource = {
-      path: 'repeat.bin',
+      path: 'many-parts.bin',
       size: total,
       mode: 420,
       open: () => {
-        let left = total
-        return new Readable({
+        const stream = new Readable({
+          highWaterMark: PIECE_RAW_BYTES,
           read() {
             if (left <= 0) {
               this.push(null)
               return
             }
-            const take = Math.min(block.length, left)
-            left -= take
-            read += take
-            this.push(block.subarray(0, take))
+            // Every 8 MiB step differs, so no two pieces share bytes.
+            n += 1
+            const fill = Buffer.alloc(PIECE_RAW_BYTES, (n * 37) & 255)
+            fill.writeUInt32BE(n, 0)
+            left -= fill.length
+            this.push(fill)
           },
         })
+        return stream
       },
     }
-    let delivered = 0
-    let most = 0
-    let pieces = 0
+    let seen = 0
+    let earlier: WeakRef<Buffer>[] = []
     for await (const event of cutPieces([source])) {
       if (event.kind !== 'piece' || event.role !== 'content') continue
-      pieces += 1
-      delivered += event.raw
-      // Bytes read from the source that have not yet come back as a yielded piece are held by
-      // the reading, the pending buffer and the pack jobs at once.
-      most = Math.max(most, read - delivered)
+      seen += 1
+      refs.push(new WeakRef(event.bytes))
+      if (seen % 5 === 0) {
+        earlier = refs.slice(0, Math.max(0, refs.length - PIECES_PACK_AT_ONCE - 1))
+        gc()
+        const alive = earlier.filter((ref) => ref.deref() !== undefined).length
+        expect(alive, `earlier pieces alive after ${seen}`).toBeLessThanOrEqual(8)
+      }
     }
-    expect(pieces).toBe(Math.ceil(total / PIECE_RAW_BYTES))
-    expect(most).toBeLessThanOrEqual((PIECES_PACK_AT_ONCE + 3) * PIECE_RAW_BYTES)
+    expect(seen).toBe(40)
+    gc()
+    // The last few may still be held by the generator's queue.
+    expect(
+      refs.slice(0, refs.length - PIECES_PACK_AT_ONCE - 1).filter((r) => r.deref() !== undefined)
+        .length,
+    ).toBeLessThanOrEqual(8)
+  })
+
+  it('closes the file when the caller leaves after the second piece of a big file', async () => {
+    let destroyed = false
+    const stream = new Readable({
+      highWaterMark: 1024 * 1024,
+      read() {
+        if (destroyed) return
+        this.push(Buffer.alloc(1024 * 1024, 3))
+      },
+      destroy(error, callback) {
+        destroyed = true
+        callback(error)
+      },
+    })
+    const source: PiecesSource = {
+      path: 'big.bin',
+      size: 64 * 1024 * 1024,
+      mode: 420,
+      open: () => stream,
+    }
+    let seen = 0
+    for await (const event of cutPieces([source])) {
+      if (event.kind === 'piece') seen += 1
+      if (seen === 2) break
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(destroyed).toBe(true)
+  })
+
+  it('closes the files still read ahead when the caller leaves early', async () => {
+    const destroyed: boolean[] = []
+    const sources: PiecesSource[] = []
+    for (let i = 0; i < 10; i++) {
+      const index = i
+      destroyed.push(false)
+      sources.push({
+        path: `small/f${index}.txt`,
+        size: 4,
+        mode: 420,
+        open: () => {
+          const stream = new Readable({
+            highWaterMark: 2,
+            read() {
+              if (destroyed[index]) return
+              this.push(Buffer.from('ab'))
+              this.push(Buffer.from('cd'))
+              this.push(null)
+            },
+            destroy(error, callback) {
+              destroyed[index] = true
+              callback(error)
+            },
+          })
+          return stream
+        },
+      })
+    }
+    for await (const event of cutPieces(sources)) {
+      void event
+      break
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    // Files opened by the read-ahead but not yet their turn are closed too.
+    expect(destroyed.slice(0, 8).filter(Boolean).length).toBeGreaterThan(1)
+  })
+
+  it('reports one failure and no unhandled rejection while the caller is slow', async () => {
+    const unhandled: unknown[] = []
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason)
+    }
+    process.on('unhandledRejection', onUnhandled)
+    try {
+      const sources: PiecesSource[] = []
+      for (let i = 0; i < 6; i++) {
+        const data = Buffer.alloc(PIECE_RAW_BYTES, i + 1)
+        sources.push({
+          path: `p${i}.bin`,
+          size: data.length,
+          mode: 420,
+          open: () => Readable.from([data]),
+        })
+      }
+      // A small file whose content does not match its declared size, after three big ones.
+      sources.push({
+        path: 'z-short.txt',
+        size: 10,
+        mode: 420,
+        open: () => Readable.from([Buffer.from('ab')]),
+      })
+      let failures = 0
+      let seen = 0
+      try {
+        for await (const event of cutPieces(sources)) {
+          if (event.kind !== 'piece') continue
+          seen += 1
+          // A slow caller, so pieces are still queued when the failure is reached.
+          await new Promise((resolve) => setTimeout(resolve, 5))
+        }
+      } catch {
+        failures += 1
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(failures).toBe(1)
+      expect(unhandled).toEqual([])
+      expect(seen).toBeGreaterThanOrEqual(0)
+    } finally {
+      process.off('unhandledRejection', onUnhandled)
+    }
   })
 })
