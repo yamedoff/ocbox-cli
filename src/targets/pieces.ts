@@ -192,9 +192,6 @@ const encodePiece = async (
 const changedWhileReading = (path: string): PiecesCutError =>
   new PiecesCutError(`file changed while being read: ${path}`)
 
-const stopReason = (signal: AbortSignal | undefined): unknown =>
-  signal?.aborted === true ? signal.reason : undefined
-
 /** A stream that closes if the signal aborts while it is being read. */
 const whileOpen = async <T>(
   stream: NodeJS.ReadableStream,
