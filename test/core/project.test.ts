@@ -213,7 +213,7 @@ describe('after a push without an answer', () => {
       if (answer === 'lost') throw new TargetError('no answer')
       // What is on the disk now is all that a killed ocbox leaves.
       if (answer === 'killed') cpSync(state, `${state}-left`, { recursive: true })
-      for (const { path, content } of files) there.set(path, content.toString())
+      for (const { path, read } of files) there.set(path, (await read()).toString())
       for (const { path } of remove) there.delete(path)
       if (answer === 'arrived') throw new TargetError('no answer')
       if (answer === 'slow') await slow

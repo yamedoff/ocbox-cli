@@ -15,6 +15,7 @@ import {
   type Changes,
   type ConnectOptions,
   type FileWrite,
+  type Hash,
   type Machine,
   type MachineFile,
   type OpenTarget,
@@ -96,35 +97,61 @@ interface SshAccess {
   readonly token: string
 }
 
-function sendable(files: readonly FileWrite[]) {
-  return files.map(({ path, content, executable, base }) => ({
-    path,
-    content: content.toString('base64'),
-    mode: executable ? 0o755 : 0o644,
-    ...(base === 'any' ? {} : { base }),
-  }))
+interface SentFile {
+  readonly path: string
+  readonly content: string
+  readonly mode: number
+  readonly base?: Hash | null
+  readonly encoding?: 'base64'
 }
-/** The same for files that go with a command, which may also be text there. */
-const withCommand = (files: readonly FileWrite[]) =>
-  sendable(files).map((file) => ({ ...file, encoding: 'base64' }))
 
-/** Whether the files and the command fit in one web request. */
-function fitsOneRequest({ changes }: RunRequest, command: string): boolean {
+async function sendable(files: readonly FileWrite[]): Promise<SentFile[]> {
+  const sent: SentFile[] = []
+  for (const { path, read, executable, base } of files) {
+    sent.push({
+      path,
+      content: (await read()).toString('base64'),
+      mode: executable ? 0o755 : 0o644,
+      ...(base === 'any' ? {} : { base }),
+    })
+  }
+  return sent
+}
+
+/** The files that go with the command, read and packed once to see whether they fit. */
+type Packed = { readonly files: readonly SentFile[] }
+
+/** Whether the files and the command fit in one web request; the files read are what gets sent. */
+async function fitsOneRequest(
+  { changes }: RunRequest,
+  command: string,
+): Promise<Packed | undefined> {
   const { write, remove } = changes
   // The request can write files but not remove them.
-  if (remove.length > 0 || write.length > MAX_FILES) return false
+  if (remove.length > 0 || write.length > MAX_FILES) return undefined
   const size = Buffer.byteLength(command)
-  if (size > MAX_COMMAND) return false
-  if (write.length === 0) return true
-  if (write.reduce((sum, { content }) => sum + content.length, 0) > 1024 * 1024) return false
-  const packed = Math.ceil(deflateSync(JSON.stringify(withCommand(write))).length / 3) * 4
-  return packed <= MAX_PACKED && packed + size <= MAX_PACKED_AND_COMMAND
+  if (size > MAX_COMMAND) return undefined
+  if (write.length === 0) return { files: [] }
+  if (write.reduce((sum, { size }) => sum + size, 0) > 1024 * 1024) return undefined
+  // One at a time: only small files reach this point, and the fail-fast read fails as it should.
+  const files: SentFile[] = []
+  for (const { path, read, executable, base } of write) {
+    files.push({
+      path,
+      content: (await read()).toString('base64'),
+      mode: executable ? 0o755 : 0o644,
+      ...(base === 'any' ? {} : { base }),
+      encoding: 'base64',
+    })
+  }
+  const packed = Math.ceil(deflateSync(JSON.stringify(files)).length / 3) * 4
+  return packed <= MAX_PACKED && packed + size <= MAX_PACKED_AND_COMMAND ? { files } : undefined
 }
 
 /** Whether the service takes these changes in one request of their own, before the command. */
 function fitsOnePush({ write, remove }: Changes): boolean {
   const count = write.length + remove.length
-  const size = write.reduce((sum, { content }) => sum + content.length, 0)
+  const size = write.reduce((sum, { size }) => sum + size, 0)
   return count > 0 && count <= MAX_CHANGES && size <= MAX_CHANGES_BYTES
 }
 
@@ -151,7 +178,8 @@ class Box implements Machine {
       request.folder === ''
         ? request.command
         : `cd ${shellQuote(request.folder)} || exit\n${request.command}`
-    if (!fitsOneRequest(request, command)) {
+    const together = await fitsOneRequest(request, command)
+    if (together === undefined) {
       const sent =
         Buffer.byteLength(command) > MAX_COMMAND ? 'elsewhere' : await this.#push(request)
       if (sent === 'elsewhere')
@@ -165,7 +193,7 @@ class Box implements Machine {
 
     const { write } = request.changes
     const key = randomUUID()
-    const body = { command, ...(write.length === 0 ? {} : { files: withCommand(write) }) }
+    const body = { command, ...(write.length === 0 ? {} : { files: together.files }) }
     /** Whether the service may have the command, although it gave no answer about it. */
     let sent = false
     const asked = async (ask: () => Promise<Started>, signal?: AbortSignal): Promise<Started> => {
@@ -243,6 +271,7 @@ class Box implements Machine {
    */
   async #push({ changes, signal }: RunRequest): Promise<RunOutcome | 'applied' | 'elsewhere'> {
     if (!fitsOnePush(changes)) return 'elsewhere'
+    const files = await sendable(changes.write)
     const key = randomUUID()
     const push = () =>
       // Not stopped halfway: whether the files arrived must be known, or the next run would take
@@ -252,7 +281,7 @@ class Box implements Machine {
         `sessions/${this.#box}/source/files`,
         {
           body: {
-            files: sendable(changes.write),
+            files,
             remove: changes.remove.map(({ path, base }) => ({
               path,
               ...(base === 'any' ? {} : { base }),

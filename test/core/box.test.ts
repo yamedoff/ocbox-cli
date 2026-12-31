@@ -159,10 +159,19 @@ function project(): string {
   return root
 }
 
-const file = (path: string, base: string | null) => {
-  const content = Buffer.from(path)
-  return { path, content, hash: hashOf(content), executable: path.endsWith('.sh'), base }
+/** A FileWrite for a test: the bytes are in memory and read every time they are asked for. */
+const written = (path: string, content: string | Buffer, base: string | null = null) => {
+  const bytes = Buffer.from(content)
+  return {
+    path,
+    size: bytes.length,
+    read: () => Promise.resolve(bytes),
+    hash: hashOf(bytes),
+    executable: path.endsWith('.sh'),
+    base,
+  }
 }
+const file = (path: string, base: string | null) => written(path, path, base)
 
 describe('a hosted box', () => {
   it('sends small edits and the command in one request', async () => {
@@ -321,7 +330,7 @@ describe('a hosted box', () => {
 
     it('uses SSH at once for what is too large for a request', async () => {
       service(taken)
-      const large = { ...file('large', null), content: Buffer.alloc(2 * 1024 * 1024 + 1) }
+      const large = written('large', Buffer.alloc(2 * 1024 * 1024 + 1))
       const lots = Array.from({ length: 201 }, (_, at) => file(`f${at}`, null))
       for (const write of [[large], lots]) {
         calls = []

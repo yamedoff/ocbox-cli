@@ -46,10 +46,12 @@ function line(script: string, args: readonly string[]): string {
 }
 
 /** Two archives in one: the instructions, then the files. */
-export function packRequest(request: Pick<RunRequest, 'changes' | 'command' | 'folder'>): {
+export async function packRequest(
+  request: Pick<RunRequest, 'changes' | 'command' | 'folder'>,
+): Promise<{
   readonly first: number
   readonly payload: Buffer
-} {
+}> {
   const { write, remove } = request.changes
   const text = (path: string, lines: readonly string[]) => ({
     path,
@@ -72,10 +74,11 @@ export function packRequest(request: Pick<RunRequest, 'changes' | 'command' | 'f
       ]),
     ]),
   )
-  const files =
-    write.length === 0
-      ? Buffer.alloc(0)
-      : gzipSync(Buffer.concat([...writeTar(write)]), { level: 1 })
+  // Read one after the other, so no more than one file's bytes are held for packing.
+  const parts: Buffer[] = []
+  for (const { path, executable, read } of write)
+    parts.push(...writeTar([{ path, executable, content: await read() }]))
+  const files = write.length === 0 ? Buffer.alloc(0) : gzipSync(Buffer.concat(parts), { level: 1 })
   return { first: instructions.length, payload: Buffer.concat([instructions, files]) }
 }
 
@@ -144,7 +147,7 @@ export class ShellMachine implements Machine {
 
   async run(request: RunRequest): Promise<RunOutcome> {
     const marker = `ocbox-${randomBytes(9).toString('hex')}`
-    const { first, payload } = packRequest(request)
+    const { first, payload } = await packRequest(request)
     const reply = new Reply(marker)
     let ready = false
     let outcome: RunOutcome | undefined

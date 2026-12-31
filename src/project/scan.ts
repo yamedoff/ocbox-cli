@@ -118,19 +118,6 @@ export async function scanProject(
     changed.push({ path, modified: stats.mtimeMs, executable, size: stats.size })
   }
 
-  // Count the budget in the order the files were found, before reading any of them.
-  let keep = 0
-  const whole: Changed[] = []
-  const small: Changed[] = []
-  const large: Changed[] = []
-  for (const entry of changed) {
-    if (entry.size > WHOLE_UP_TO) large.push(entry)
-    else if (keep + entry.size <= KEEP_BYTES) {
-      keep += entry.size
-      whole.push(entry)
-    } else small.push(entry)
-  }
-
   const kept = async (entry: Changed): Promise<[string, LocalFile] | undefined> => {
     const content = await readFile(join(root, entry.path)).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== 'ENOENT') throw error
@@ -158,8 +145,7 @@ export async function scanProject(
     try {
       for await (const chunk of createReadStream(join(root, entry.path)) as AsyncIterable<Buffer>) {
         digest.update(chunk)
-        if (head.length < 2)
-          head = Buffer.concat([head, chunk.subarray(0, 2 - head.length)])
+        if (head.length < 2) head = Buffer.concat([head, chunk.subarray(0, 2 - head.length)])
         size += chunk.length
       }
     } catch (error) {
@@ -208,6 +194,20 @@ export async function scanProject(
     }
   }
   folder('')
+
+  // Count the budget in the order the files were found, before reading any of them.
+  let keep = 0
+  const whole: Changed[] = []
+  const small: Changed[] = []
+  const large: Changed[] = []
+  for (const entry of changed) {
+    if (entry.size > WHOLE_UP_TO) large.push(entry)
+    else if (keep + entry.size <= KEEP_BYTES) {
+      keep += entry.size
+      whole.push(entry)
+    } else small.push(entry)
+  }
+
   await readAll(whole, READ_TOGETHER, kept)
   await readAll(small, READ_TOGETHER, streamed)
   await readAll(large, STREAMS_TOGETHER, streamed)
