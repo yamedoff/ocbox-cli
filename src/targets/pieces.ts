@@ -60,6 +60,8 @@ export interface PiecesSource {
   path: string
   size: number
   mode: number
+  /** The whole-file sha256 the caller expects; a file read with another one stops the cut. */
+  sha256?: string
   open: () => Promise<NodeJS.ReadableStream> | NodeJS.ReadableStream
 }
 /** One piece yielded by the cutter. `bytes` is what is stored, either raw or gzip. */
@@ -280,8 +282,9 @@ const summaryOf = (encoded: PiecesPieceBytes): PiecesPiece => ({
  * and closes when the next file would not fit, or after a file whose sha256 (first four bytes,
  * big endian) is divisible by 512 once the bundle holds at least 1 MiB. A file above 8 MiB is
  * cut alone in raw steps of 8 MiB. The list is one JSON line per file; its text is cut into
- * raw pieces of 8 MiB. A file whose bytes or size differ from what the caller declared stops
- * the cut with `PiecesCutError` naming it.
+ * raw pieces of 8 MiB. A file whose bytes or size differ from what the caller declared, or whose
+ * bytes hash to something else than `sha256` when it is given, stops the cut with
+ * `PiecesCutError` naming it, and the head is never yielded after that.
  *
  * Pieces are packed a few at a time beside the reading and are yielded in the order they were
  * cut, so the reading of the next piece goes on while the last ones are packed.
@@ -461,13 +464,18 @@ export async function* cutPieces(
         } finally {
           reading.removeEventListener('abort', destroy)
         }
-        entry.sha256 = hash.digest('hex')
+        const fileHash = hash.digest('hex')
+        if (source.sha256 !== undefined && source.sha256 !== fileHash)
+          throw changedWhileReading(source.path)
+        entry.sha256 = fileHash
         totalFileBytes += source.size
         continue
       }
       aborted(reading)
       const content = prefetched ? await prefetched : await readExact(source, source.size, reading)
       const fileHash = sha256Hex(content)
+      if (source.sha256 !== undefined && source.sha256 !== fileHash)
+        throw changedWhileReading(source.path)
       const entry: PiecesListFile = {
         path: source.path,
         size: content.length,

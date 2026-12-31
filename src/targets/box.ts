@@ -26,15 +26,9 @@ import {
   TargetError,
   type WholeProject,
 } from './contract.js'
-import { type LargeOutcome, sendLarge } from './large-push.js'
-import {
-  cutPieces,
-  PIECES_MAX_FILES,
-  PIECES_MAX_TOTAL_BYTES,
-  PiecesCutError,
-  piecesPath,
-} from './pieces.js'
+import { PIECES_MAX_FILES, PIECES_MAX_TOTAL_BYTES, piecesPath } from './pieces.js'
 import { ShellMachine } from './shell-machine.js'
+import { sendWhole, type WholeOutcome } from './whole.js'
 
 const FOLDER = '~/workspace'
 /** The service's own limits for files that travel with a command. */
@@ -376,45 +370,25 @@ class Box implements Machine {
     return 'applied'
   }
 
-  /** Cuts the whole project and lets `sendLarge` put it in the box, waking a stopped one. */
+  /** Sends the whole project in pieces with `sendWhole`, waking a stopped box. */
   async #sendWhole(
     whole: WholeProject,
     files: WholeProject['files'],
     request: RunRequest,
-  ): Promise<LargeOutcome> {
+  ): Promise<WholeOutcome> {
     const { signal } = request
-    const sources = files.map((file) => ({
-      path: file.path,
-      size: file.size,
-      mode: file.executable ? 493 : 420,
-      open: () => file.open(),
-    }))
-    const total = files.reduce((sum, file) => sum + file.size, 0)
-    try {
-      return await this.#awake(
-        () =>
-          sendLarge({
-            api: this.#api,
-            box: this.#box,
-            cut: () => cutPieces(sources, { signal }),
-            mayReplace: whole.sentBefore,
-            keep: whole.keep,
-            signal,
-            progress: ({ sentBytes, stage }) =>
-              request.progress?.(
-                stage === 'sending'
-                  ? `Sending ${sizeInBytes(sentBytes)} of ${sizeInBytes(total)}`
-                  : 'The box is putting the files in place',
-              ),
-          }),
-        signal,
-      )
-    } catch (error) {
-      if (error instanceof PiecesCutError) throw new TargetError(`${error.message}. Run it again.`)
-      throw error
-    } finally {
-      request.progress?.(undefined)
-    }
+    return this.#awake(
+      () =>
+        sendWhole({
+          api: this.#api,
+          box: this.#box,
+          whole,
+          mayReplace: whole.sentBefore,
+          signal,
+          ...(request.progress === undefined ? {} : { progress: request.progress }),
+        }),
+      signal,
+    )
   }
 
   read(
@@ -844,14 +818,6 @@ async function sooner(start: Start, signal: AbortSignal): Promise<Started> {
     if (!(error instanceof AggregateError)) throw error
     throw error.errors.find((one) => one instanceof Unanswered) ?? error.errors[0]
   }
-}
-
-/** Bytes as a person reads them: whole MB, one decimal of a GB. */
-function sizeInBytes(bytes: number): string {
-  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GB`
-  if (bytes >= 1024 ** 2) return `${Math.round(bytes / 1024 ** 2)} MB`
-  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`
-  return `${bytes} B`
 }
 
 export function sshAccess(api: Api, box: string, signal?: AbortSignal): Promise<SshAccess> {
