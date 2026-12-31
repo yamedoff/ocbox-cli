@@ -56,10 +56,7 @@ describe('the progress line', () => {
     expect(stderr.writes).toEqual(['\rSending 1 MB of 2 MB\x1b[K'])
     say('Sending 2 MB of 2 MB')
     // The latest text goes on the same line; nothing stacks up.
-    expect(stderr.writes).toEqual([
-      '\rSending 1 MB of 2 MB\x1b[K',
-      '\rSending 2 MB of 2 MB\x1b[K',
-    ])
+    expect(stderr.writes).toEqual(['\rSending 1 MB of 2 MB\x1b[K', '\rSending 2 MB of 2 MB\x1b[K'])
     say(undefined)
     expect(stderr.writes).toEqual([
       '\rSending 1 MB of 2 MB\x1b[K',
@@ -77,9 +74,6 @@ describe('the progress line', () => {
     vi.advanceTimersByTime(1_000)
     expect(stderr.writes).toEqual(['\rThe box is putting the files in place\x1b[K'])
     say(undefined)
-    expect(stderr.writes).toEqual([
-      '\rThe box is putting the files in place\x1b[K',
-      '\r\x1b[K',
-    ])
+    expect(stderr.writes).toEqual(['\rThe box is putting the files in place\x1b[K', '\r\x1b[K'])
   })
 })
