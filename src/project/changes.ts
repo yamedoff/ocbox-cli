@@ -13,6 +13,7 @@ function wholeProject(root: string, scan: Scan, known: Known, replace: boolean):
       return [...scan.files].map(([path, file]) => ({
         path,
         size: file.size,
+        hash: file.hash,
         executable: file.executable,
         open: () => createReadStream(join(root, path)),
       }))

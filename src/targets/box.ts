@@ -387,6 +387,7 @@ class Box implements Machine {
       path: file.path,
       size: file.size,
       mode: file.executable ? 493 : 420,
+      sha256: file.hash,
       open: () => file.open(),
     }))
     const total = files.reduce((sum, file) => sum + file.size, 0)

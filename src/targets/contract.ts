@@ -34,6 +34,7 @@ export interface WholeProject {
   readonly files: readonly {
     readonly path: string
     readonly size: number
+    readonly hash: Hash
     readonly executable: boolean
     open(): NodeJS.ReadableStream
   }[]
