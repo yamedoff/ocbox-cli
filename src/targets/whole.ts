@@ -16,8 +16,8 @@ export interface SendWholeOptions {
   readonly box: string
   readonly whole: WholeProject
   /**
-   * Whether the box may hold a version of a path from this push: `sentBefore` of the project,
-   * or undefined to replace whatever the box holds (`--force`).
+   * Whether a version the box holds may be replaced: `sentBefore` of the project, or always with
+   * `--force`. Absent, no edit made in the box is ever replaced.
    */
   readonly mayReplace?: (path: string, base: string | null) => boolean
   readonly signal: AbortSignal
@@ -86,7 +86,7 @@ export function wholeLimit(whole: WholeProject): string | undefined {
   const files = whole.files
   const bytes = files.reduce((sum, file) => sum + file.size, 0)
   if (files.length > PIECES_MAX_FILES) return `more than ${PIECES_MAX_FILES} files`
-  if (bytes > PIECES_MAX_TOTAL_BYTES) return `more than ${PIECES_MAX_TOTAL_BYTES} bytes`
+  if (bytes > PIECES_MAX_TOTAL_BYTES) return `more than ${sizeInBytes(PIECES_MAX_TOTAL_BYTES)}`
   const bad = files.find((file) => !piecesPath(file.path))
   return bad === undefined ? undefined : `the path ${bad.path} cannot be sent`
 }
