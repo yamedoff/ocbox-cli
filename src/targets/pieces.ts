@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { gzipSync } from 'node:zlib'
+import { gzip, gzipSync } from 'node:zlib'
 
 /**
  * Piece format, version 1.
@@ -28,7 +28,7 @@ export const PIECES_EXEC_MODE = 493
 const PIECES_HEX = /^[a-f0-9]{64}$/
 /** Folders above one file of a push. The service has the same limit. */
 const PIECES_DEEPEST = 200
-/** The names of the box's own records, which no push may bring. */
+/** Names the service keeps for its own records, which no project path may bring. */
 const piecesOwnName = (part: string): boolean =>
   part.startsWith('.ocb-cas-') || part === '.ocb-command-files.json'
 
@@ -104,7 +104,7 @@ const fingerprintOf = (head: Omit<PiecesHead, 'fingerprint'>): string => casHash
 /**
  * Whether a path may be sent as part of a project: a relative path whose segments are not
  * empty, `.` or `..`, with no backslash, control character or unpaired surrogate, in NFC form,
- * at most 4096 bytes, and no segment above 255 bytes or named like a record of the box.
+ * at most 4096 bytes, and no segment above 255 bytes or named like a record of the service.
  */
 export function piecesPath(value: unknown): value is string {
   if (typeof value !== 'string') return false
@@ -151,9 +151,24 @@ export function pieceIsGzip(raw: Buffer): boolean {
   return packed.length <= sampleLength - Math.ceil(sampleLength * PIECE_MIN_SAVING)
 }
 
-const encodePiece = (raw: Buffer, role: PiecesPieceBytes['role']): PiecesPieceBytes => {
+/** How many pieces may be packed at once. */
+export const PIECES_PACK_AT_ONCE = 4
+
+const gzipBytes = (raw: Buffer): Promise<Buffer> =>
+  new Promise((resolve, reject) => {
+    gzip(raw, { level: 1 }, (error, packed) => {
+      if (error) reject(error)
+      else resolve(packed)
+    })
+  })
+
+// Whole pieces are packed off the reading path. The bytes are the same as gzipSync gives.
+const encodePiece = async (
+  raw: Buffer,
+  role: PiecesPieceBytes['role'],
+): Promise<PiecesPieceBytes> => {
   if (pieceIsGzip(raw)) {
-    const packed = gzipSync(raw, { level: 1 })
+    const packed = await gzipBytes(raw)
     if (packed.length < raw.length)
       return {
         hash: sha256Hex(packed),
@@ -226,6 +241,9 @@ const summaryOf = (encoded: PiecesPieceBytes): PiecesPiece => ({
  * cut alone in raw steps of 8 MiB. The list is one JSON line per file; its text is cut into
  * raw pieces of 8 MiB. A file whose bytes or size differ from what the caller declared stops
  * the cut with `PiecesCutError` naming it.
+ *
+ * Pieces are packed a few at a time beside the reading and are yielded in the order they were
+ * cut, so the reading of the next piece goes on while the last ones are packed.
  */
 export async function* cutPieces(
   sources: readonly PiecesSource[],
@@ -261,15 +279,65 @@ export async function* cutPieces(
   const bundle = newBundle()
   let totalFileBytes = 0
 
-  const addContentPiece = (raw: Buffer): PiecesPieceBytes => {
-    if (contentPieces.length >= PIECES_MAX_PIECES)
-      throw new PiecesCutError(`project needs more than ${PIECES_MAX_PIECES} pieces`)
-    const encoded = encodePiece(raw, 'content')
-    contentPieces.push(summaryOf(encoded))
-    return encoded
+  // Pieces are packed off the reading path. At most PIECES_PACK_AT_ONCE jobs pack at once, and
+  // the outbox holds at most that many pieces, so a slow caller stalls the reading instead of
+  // letting pieces pile up in memory. Pieces leave the outbox in the order they were cut.
+  const contentJobs: Promise<PiecesPieceBytes>[] = []
+  const listJobs: Promise<PiecesPieceBytes>[] = []
+  const outbox: (PiecesCutEvent | Promise<PiecesCutEvent>)[] = []
+  let consumerWake: (() => void) | undefined
+  let roomWake: (() => void) | undefined
+  let packingNow = 0
+  const packingWake: (() => void)[] = []
+  const wakeConsumer = (): void => {
+    const wake = consumerWake
+    consumerWake = undefined
+    wake?.()
   }
-
-  const closeBundle = (): PiecesPieceBytes | undefined => {
+  const waitForRoom = async (): Promise<void> => {
+    while (outbox.length >= PIECES_PACK_AT_ONCE)
+      await new Promise<void>((resolve) => {
+        roomWake = resolve
+      })
+  }
+  const pack = (raw: Buffer, role: PiecesPieceBytes['role']): Promise<PiecesPieceBytes> => {
+    const job = (async (): Promise<PiecesPieceBytes> => {
+      while (packingNow >= PIECES_PACK_AT_ONCE)
+        await new Promise<void>((resolve) => {
+          packingWake.push(resolve)
+        })
+      packingNow += 1
+      try {
+        return await encodePiece(raw, role)
+      } finally {
+        packingNow -= 1
+        packingWake.shift()?.()
+      }
+    })()
+    // A failure is reported when this piece's turn comes; keep it from going unhandled.
+    job.catch(() => undefined)
+    return job
+  }
+  const emit = async (job: Promise<PiecesPieceBytes>): Promise<void> => {
+    await waitForRoom()
+    outbox.push(job.then((encoded) => pieceEvent(encoded) as PiecesCutEvent))
+    wakeConsumer()
+  }
+  const addContentPiece = (raw: Buffer): Promise<PiecesPieceBytes> => {
+    if (contentJobs.length >= PIECES_MAX_PIECES)
+      throw new PiecesCutError(`project needs more than ${PIECES_MAX_PIECES} pieces`)
+    const job = pack(raw, 'content')
+    contentJobs.push(job)
+    return job
+  }
+  const addListPiece = (raw: Buffer): Promise<PiecesPieceBytes> => {
+    if (listJobs.length >= PIECES_MAX_LIST_PIECES)
+      throw new PiecesCutError(`list needs more than ${PIECES_MAX_LIST_PIECES} pieces`)
+    const job = pack(raw, 'list')
+    listJobs.push(job)
+    return job
+  }
+  const closeBundle = (): Promise<PiecesPieceBytes> | undefined => {
     if (bundle.bytes === 0) return undefined
     const raw =
       bundle.chunks.length === 1 && bundle.chunks[0]?.length === bundle.bytes
@@ -277,177 +345,215 @@ export async function* cutPieces(
         : Buffer.concat(bundle.chunks, bundle.bytes)
     bundle.chunks = []
     bundle.bytes = 0
-    const encoded = addContentPiece(raw)
-    const index = contentPieces.length - 1
+    const job = addContentPiece(raw)
+    const index = contentJobs.length - 1
     for (const part of bundle.parts) part.entry.parts.push([index, part.offset, part.length])
     bundle.parts = []
-    return encoded
+    return job
   }
 
-  // Small files are read a little ahead of their turn, within a fixed count and byte budget, so
-  // 20,000 tiny files do not wait for one open-and-read round-trip after another. A large file
-  // stops the read-ahead and is streamed alone, and files are still processed in path order.
-  const readAhead: { source: PiecesSource; result: Promise<Buffer> }[] = []
-  let nextIndex = 0
-  let aheadBytes = 0
-  const fillReadAhead = (): void => {
-    while (
-      nextIndex < ordered.length &&
-      readAhead.length < PIECES_READ_AHEAD &&
-      (readAhead.length === 0 ||
-        aheadBytes + (ordered[nextIndex] as PiecesSource).size <= PIECES_READ_AHEAD_BYTES)
-    ) {
-      const next = ordered[nextIndex] as PiecesSource
-      if (next.size > PIECE_RAW_BYTES) break
-      nextIndex += 1
-      const result = readExact(next, next.size)
-      // A failure is reported when this file's turn comes; keep it from going unhandled.
-      result.catch(() => undefined)
-      readAhead.push({ source: next, result })
-      aheadBytes += next.size
-    }
-  }
-
-  for (;;) {
-    if (readAhead.length === 0) fillReadAhead()
-    let source: PiecesSource
-    let prefetched: Promise<Buffer> | undefined
-    if (readAhead.length > 0) {
-      const item = readAhead.shift() as { source: PiecesSource; result: Promise<Buffer> }
-      aheadBytes -= item.source.size
-      source = item.source
-      prefetched = item.result
-    } else if (nextIndex < ordered.length) {
-      source = ordered[nextIndex] as PiecesSource
-      nextIndex += 1
-    } else {
-      break
-    }
-    const mode = normalizeMode(source.mode)
-    if (source.size > PIECE_RAW_BYTES) {
-      if (bundle.bytes > 0) {
-        const encoded = closeBundle()
-        if (encoded) yield pieceEvent(encoded)
+  const runCut = async (): Promise<void> => {
+    // Small files are read a little ahead of their turn, within a fixed count and byte budget,
+    // so 20,000 tiny files do not wait for one open-and-read round-trip after another. A large
+    // file stops the read-ahead and is streamed alone, and files are still processed in path
+    // order.
+    const readAhead: { source: PiecesSource; result: Promise<Buffer> }[] = []
+    let nextIndex = 0
+    let aheadBytes = 0
+    const fillReadAhead = (): void => {
+      while (
+        nextIndex < ordered.length &&
+        readAhead.length < PIECES_READ_AHEAD &&
+        (readAhead.length === 0 ||
+          aheadBytes + (ordered[nextIndex] as PiecesSource).size <= PIECES_READ_AHEAD_BYTES)
+      ) {
+        const next = ordered[nextIndex] as PiecesSource
+        if (next.size > PIECE_RAW_BYTES) break
+        nextIndex += 1
+        const result = readExact(next, next.size)
+        // A failure is reported when this file's turn comes; keep it from going unhandled.
+        result.catch(() => undefined)
+        readAhead.push({ source: next, result })
+        aheadBytes += next.size
       }
+    }
+
+    for (;;) {
+      if (readAhead.length === 0) fillReadAhead()
+      let source: PiecesSource
+      let prefetched: Promise<Buffer> | undefined
+      if (readAhead.length > 0) {
+        const item = readAhead.shift() as { source: PiecesSource; result: Promise<Buffer> }
+        aheadBytes -= item.source.size
+        source = item.source
+        prefetched = item.result
+      } else if (nextIndex < ordered.length) {
+        source = ordered[nextIndex] as PiecesSource
+        nextIndex += 1
+      } else {
+        break
+      }
+      const mode = normalizeMode(source.mode)
+      if (source.size > PIECE_RAW_BYTES) {
+        if (bundle.bytes > 0) {
+          const job = closeBundle()
+          if (job) await emit(job)
+        }
+        const entry: PiecesListFile = {
+          path: source.path,
+          size: source.size,
+          mode,
+          sha256: '',
+          parts: [],
+        }
+        entries.push(entry)
+        const hash = createHash('sha256')
+        const stream = await source.open()
+        let pending: Buffer[] = []
+        let pendingBytes = 0
+        let readBytes = 0
+        const emitStep = async (raw: Buffer): Promise<void> => {
+          const job = addContentPiece(raw)
+          entry.parts.push([contentJobs.length - 1, 0, raw.length])
+          await emit(job)
+        }
+        for await (const chunk of stream) {
+          const buffer = Buffer.isBuffer(chunk)
+            ? chunk
+            : Buffer.from(chunk as unknown as Uint8Array)
+          if (readBytes + buffer.length > source.size) throw changedWhileReading(source.path)
+          readBytes += buffer.length
+          hash.update(buffer)
+          let offset = 0
+          while (offset < buffer.length) {
+            const take = Math.min(PIECE_RAW_BYTES - pendingBytes, buffer.length - offset)
+            pending.push(buffer.subarray(offset, offset + take))
+            pendingBytes += take
+            offset += take
+            if (pendingBytes === PIECE_RAW_BYTES) {
+              const raw =
+                pending.length === 1 ? (pending[0] as Buffer) : Buffer.concat(pending, pendingBytes)
+              pending = []
+              pendingBytes = 0
+              await emitStep(raw)
+            }
+          }
+        }
+        if (readBytes !== source.size) throw changedWhileReading(source.path)
+        if (pendingBytes > 0) {
+          const raw =
+            pending.length === 1 ? (pending[0] as Buffer) : Buffer.concat(pending, pendingBytes)
+          await emitStep(raw)
+        }
+        entry.sha256 = hash.digest('hex')
+        totalFileBytes += source.size
+        continue
+      }
+      const content = prefetched ? await prefetched : await readExact(source, source.size)
+      const fileHash = sha256Hex(content)
       const entry: PiecesListFile = {
         path: source.path,
-        size: source.size,
+        size: content.length,
         mode,
-        sha256: '',
+        sha256: fileHash,
         parts: [],
       }
       entries.push(entry)
-      const hash = createHash('sha256')
-      const stream = await source.open()
-      let pending: Buffer[] = []
-      let pendingBytes = 0
-      let readBytes = 0
-      const emitStep = (raw: Buffer): PiecesPieceBytes => {
-        const encoded = addContentPiece(raw)
-        entry.parts.push([contentPieces.length - 1, 0, encoded.raw])
-        return encoded
+      totalFileBytes += content.length
+      if (content.length === 0) continue
+      if (bundle.bytes > 0 && bundle.bytes + content.length > PIECE_RAW_BYTES) {
+        const job = closeBundle()
+        if (job) await emit(job)
       }
-      for await (const chunk of stream) {
-        const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as unknown as Uint8Array)
-        if (readBytes + buffer.length > source.size) throw changedWhileReading(source.path)
-        readBytes += buffer.length
-        hash.update(buffer)
-        let offset = 0
-        while (offset < buffer.length) {
-          const take = Math.min(PIECE_RAW_BYTES - pendingBytes, buffer.length - offset)
-          pending.push(buffer.subarray(offset, offset + take))
-          pendingBytes += take
-          offset += take
-          if (pendingBytes === PIECE_RAW_BYTES) {
-            const raw =
-              pending.length === 1 ? (pending[0] as Buffer) : Buffer.concat(pending, pendingBytes)
-            pending = []
-            pendingBytes = 0
-            yield pieceEvent(emitStep(raw))
-          }
+      const offsetInBundle = bundle.bytes
+      bundle.chunks.push(content)
+      bundle.bytes += content.length
+      bundle.parts.push({ entry, offset: offsetInBundle, length: content.length })
+      if (bundle.bytes >= PIECE_BUNDLE_MIN_BYTES && isBundleBoundary(fileHash)) {
+        const job = closeBundle()
+        if (job) await emit(job)
+      }
+    }
+    if (bundle.bytes > 0) {
+      const job = closeBundle()
+      if (job) await emit(job)
+    }
+
+    let pendingLines: Buffer[] = []
+    let pendingLineBytes = 0
+    for (const entry of entries) {
+      const line = Buffer.from(`${JSON.stringify(entry)}\n`, 'utf8')
+      let offset = 0
+      while (offset < line.length) {
+        const take = Math.min(PIECE_RAW_BYTES - pendingLineBytes, line.length - offset)
+        pendingLines.push(line.subarray(offset, offset + take))
+        pendingLineBytes += take
+        offset += take
+        if (pendingLineBytes === PIECE_RAW_BYTES) {
+          const raw =
+            pendingLines.length === 1
+              ? (pendingLines[0] as Buffer)
+              : Buffer.concat(pendingLines, pendingLineBytes)
+          pendingLines = []
+          pendingLineBytes = 0
+          await emit(addListPiece(raw))
         }
       }
-      if (readBytes !== source.size) throw changedWhileReading(source.path)
-      if (pendingBytes > 0) {
-        const raw =
-          pending.length === 1 ? (pending[0] as Buffer) : Buffer.concat(pending, pendingBytes)
-        yield pieceEvent(emitStep(raw))
-      }
-      entry.sha256 = hash.digest('hex')
-      totalFileBytes += source.size
-      continue
     }
-    const content = prefetched ? await prefetched : await readExact(source, source.size)
-    const fileHash = sha256Hex(content)
-    const entry: PiecesListFile = {
-      path: source.path,
-      size: content.length,
-      mode,
-      sha256: fileHash,
-      parts: [],
+    if (pendingLineBytes > 0) {
+      const raw =
+        pendingLines.length === 1
+          ? (pendingLines[0] as Buffer)
+          : Buffer.concat(pendingLines, pendingLineBytes)
+      await emit(addListPiece(raw))
     }
-    entries.push(entry)
-    totalFileBytes += content.length
-    if (content.length === 0) continue
-    if (bundle.bytes > 0 && bundle.bytes + content.length > PIECE_RAW_BYTES) {
-      const encoded = closeBundle()
-      if (encoded) yield pieceEvent(encoded)
+    const packedContent = await Promise.all(contentJobs)
+    for (const encoded of packedContent) contentPieces.push(summaryOf(encoded))
+    const packedList = await Promise.all(listJobs)
+    for (const encoded of packedList) listPieces.push(summaryOf(encoded))
+    const body = {
+      version: PIECES_VERSION,
+      files: entries.length,
+      bytes: totalFileBytes,
+      pieces: contentPieces,
+      list: listPieces,
     }
-    const offsetInBundle = bundle.bytes
-    bundle.chunks.push(content)
-    bundle.bytes += content.length
-    bundle.parts.push({ entry, offset: offsetInBundle, length: content.length })
-    if (bundle.bytes >= PIECE_BUNDLE_MIN_BYTES && isBundleBoundary(fileHash)) {
-      const encoded = closeBundle()
-      if (encoded) yield pieceEvent(encoded)
-    }
-  }
-  if (bundle.bytes > 0) {
-    const encoded = closeBundle()
-    if (encoded) yield pieceEvent(encoded)
+    await waitForRoom()
+    outbox.push({ kind: 'head', head: { ...body, fingerprint: fingerprintOf(body) } })
+    wakeConsumer()
   }
 
-  const addListPiece = (raw: Buffer): PiecesPieceBytes => {
-    if (listPieces.length >= PIECES_MAX_LIST_PIECES)
-      throw new PiecesCutError(`list needs more than ${PIECES_MAX_LIST_PIECES} pieces`)
-    const encoded = encodePiece(raw, 'list')
-    listPieces.push(summaryOf(encoded))
-    return encoded
-  }
-  let pendingLines: Buffer[] = []
-  let pendingLineBytes = 0
-  for (const entry of entries) {
-    const line = Buffer.from(`${JSON.stringify(entry)}\n`, 'utf8')
-    let offset = 0
-    while (offset < line.length) {
-      const take = Math.min(PIECE_RAW_BYTES - pendingLineBytes, line.length - offset)
-      pendingLines.push(line.subarray(offset, offset + take))
-      pendingLineBytes += take
-      offset += take
-      if (pendingLineBytes === PIECE_RAW_BYTES) {
-        const raw =
-          pendingLines.length === 1
-            ? (pendingLines[0] as Buffer)
-            : Buffer.concat(pendingLines, pendingLineBytes)
-        pendingLines = []
-        pendingLineBytes = 0
-        yield pieceEvent(addListPiece(raw))
-      }
+  let producerDone = false
+  let producerFailure: unknown
+  const producer = runCut().then(
+    () => {
+      producerDone = true
+      wakeConsumer()
+    },
+    (error: unknown) => {
+      producerFailure = error
+      producerDone = true
+      wakeConsumer()
+    },
+  )
+  try {
+    for (;;) {
+      while (outbox.length === 0 && !producerDone)
+        await new Promise<void>((resolve) => {
+          consumerWake = resolve
+        })
+      const event = outbox.shift()
+      if (event === undefined) break
+      const wakeRoom = roomWake
+      roomWake = undefined
+      wakeRoom?.()
+      yield await event
     }
+    await producer
+    if (producerFailure !== undefined) throw producerFailure
+  } catch (error) {
+    // Stop the reading if the caller left early; the open file is closed by its reader.
+    void producer
+    throw error
   }
-  if (pendingLineBytes > 0) {
-    const raw =
-      pendingLines.length === 1
-        ? (pendingLines[0] as Buffer)
-        : Buffer.concat(pendingLines, pendingLineBytes)
-    yield pieceEvent(addListPiece(raw))
-  }
-  const body = {
-    version: PIECES_VERSION,
-    files: entries.length,
-    bytes: totalFileBytes,
-    pieces: contentPieces,
-    list: listPieces,
-  }
-  yield { kind: 'head', head: { ...body, fingerprint: fingerprintOf(body) } }
 }
