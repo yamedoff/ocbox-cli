@@ -10,108 +10,37 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs'
-import { createServer, type Server, type ServerResponse } from 'node:http'
-import type { AddressInfo } from 'node:net'
+import type { Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { Readable } from 'node:stream'
-import { gunzipSync } from 'node:zlib'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { closeConnections } from '../../src/account/http.js'
 import { apiAddress, saveSignIn, signInPath } from '../../src/account/sign-in.js'
-import { hashOf } from '../../src/project/scan.js'
 import type { WholeProject } from '../../src/targets/contract.js'
 import { PIECES_MAX_FILES, PIECES_MAX_TOTAL_BYTES } from '../../src/targets/pieces.js'
 import { wholeLimit } from '../../src/targets/whole.js'
-
-interface ServiceCall {
-  readonly line: string
-  readonly token: string
-  readonly key: string | undefined
-  readonly body: Record<string, unknown>
-}
-
-interface PutCall {
-  readonly url: string
-  readonly authorization: string | undefined
-  readonly bytes: Buffer
-}
-
-interface Piece {
-  readonly hash: string
-  readonly stored: number
-  readonly raw: number
-  readonly how: 'raw' | 'gzip'
-}
-
-interface Head {
-  readonly version: number
-  readonly files: number
-  readonly bytes: number
-  readonly pieces: readonly Piece[]
-  readonly list: readonly Piece[]
-  readonly fingerprint: string
-}
-
-/** `handled`: the test answered; otherwise the service answers on its own. */
-type Answer = 'handled' | undefined
+import { type Answer, type Call, type LocalService, startLocalService } from './local-service.js'
 
 let server: Server
-let base: string
+let service: LocalService
 let home: string
 let environment: Record<string, string>
-let serviceCalls: ServiceCall[]
-let putCalls: PutCall[]
-/** What the service's store holds, by piece hash. */
-let served: Map<string, Buffer>
-/** What the box holds after the apply request of the large push, as last decoded. */
-let applied: Map<string, { readonly bytes: Buffer; readonly mode: number }> | undefined
-let onService: (call: ServiceCall, response: ServerResponse) => Answer | undefined
-let onPut: (call: PutCall, response: ServerResponse) => void
-/** One new store address per asked piece and request. */
-let issued: number
+let calls: Call[]
+let onService: (call: Call) => Answer | undefined
+let onPut: (hash: string, bytes: Buffer) => boolean | Promise<boolean>
 
 beforeEach(async () => {
   home = realpathSync(mkdtempSync(join(tmpdir(), 'ocbox-push-')))
-  serviceCalls = []
-  putCalls = []
-  served = new Map()
-  applied = undefined
-  issued = 0
+  calls = []
   onService = () => undefined
-  onPut = (call, response) => {
-    served.set(hashOf(call.bytes), call.bytes)
-    response.writeHead(200)
-    response.end()
-  }
-  server = createServer((request, response) => {
-    const chunks: Buffer[] = []
-    request.on('data', (chunk: Buffer) => void chunks.push(chunk))
-    request.on('end', () => {
-      const bytes = Buffer.concat(chunks)
-      if (request.method === 'PUT') {
-        const call: PutCall = {
-          url: request.url ?? '',
-          authorization: request.headers.authorization,
-          bytes,
-        }
-        putCalls.push(call)
-        onPut(call, response)
-        return
-      }
-      const call: ServiceCall = {
-        line: `${request.method} ${request.url}`,
-        token: request.headers.authorization ?? '',
-        key: request.headers['idempotency-key'] as string | undefined,
-        body: JSON.parse(bytes.toString('utf8') || '{}') as Record<string, unknown>,
-      }
-      serviceCalls.push(call)
-      if (onService(call, response) === 'handled') return
-      answerService(call, response)
-    })
+  onPut = () => true
+  service = await startLocalService({
+    calls,
+    answer: (call) => onService(call),
+    put: (hash, bytes) => onPut(hash, bytes),
   })
-  await new Promise<void>((resolve) => void server.listen(0, '127.0.0.1', resolve))
-  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+  server = service.server
   environment = {
     HOME: home,
     USERPROFILE: home,
@@ -119,7 +48,7 @@ beforeEach(async () => {
     XDG_STATE_HOME: join(home, 'state'),
     XDG_CONFIG_HOME: join(home, 'config'),
     XDG_CACHE_HOME: join(home, 'cache'),
-    OCBOX_API_URL: base,
+    OCBOX_API_URL: service.base,
   }
 })
 
@@ -130,62 +59,8 @@ afterEach(() => {
   rmSync(home, { recursive: true, force: true })
 })
 
-const json = (response: ServerResponse, status: number, body: unknown): void => {
-  response.writeHead(status, { 'content-type': 'application/json' })
-  response.end(JSON.stringify(body))
-}
-
-/** The raw bytes of a piece: stored either as they are or gzip. */
-function pieceBytes(piece: Piece): Buffer {
-  const bytes = served.get(piece.hash)
-  if (bytes === undefined) throw new Error(`the store has no piece ${piece.hash}`)
-  return piece.how === 'gzip' ? gunzipSync(bytes) : bytes
-}
-
-/** Decodes what a head describes from the store's pieces: the files as the box gets them. */
-function filesFrom(head: Head): Map<string, { readonly bytes: Buffer; readonly mode: number }> {
-  const contents = head.pieces.map(pieceBytes)
-  const list = Buffer.concat(head.list.map(pieceBytes)).toString('utf8')
-  const files = new Map<string, { readonly bytes: Buffer; readonly mode: number }>()
-  for (const line of list.split('\n').filter(Boolean)) {
-    const entry = JSON.parse(line) as {
-      path: string
-      size: number
-      mode: number
-      sha256: string
-      parts: readonly (readonly [number, number, number])[]
-    }
-    const bytes = Buffer.concat(
-      entry.parts.map(([at, offset, length]) =>
-        (contents[at] as Buffer).subarray(offset, offset + length),
-      ),
-    )
-    if (bytes.length !== entry.size || hashOf(bytes) !== entry.sha256)
-      throw new Error(`the store holds other bytes for ${entry.path}`)
-    files.set(entry.path, { bytes, mode: entry.mode })
-  }
-  return files
-}
-
-/** The service's own answers: pieces and the apply step of a large push. */
-function answerService(call: ServiceCall, response: ServerResponse): void {
-  if (call.line.endsWith('/source/pieces')) {
-    const asked = (call.body['pieces'] ?? []) as readonly { hash: string; size: number }[]
-    const pieces = asked.map(({ hash, size }) => {
-      if (served.has(hash)) return { hash, size, url: null, expiresAt: Date.now() + 60_000 }
-      issued += 1
-      return { hash, size, url: `${base}/store/${hash}/${issued}`, expiresAt: Date.now() + 60_000 }
-    })
-    json(response, 200, { pieces })
-    return
-  }
-  if (call.line.endsWith('/source/large')) {
-    applied = filesFrom(call.body['head'] as Head)
-    json(response, 200, { state: 'succeeded' })
-    return
-  }
-  json(response, 404, { error: { code: 'not_found', message: 'no' } })
-}
+const serviceCalls = (): Call[] => calls.filter(({ line }) => !line.startsWith('PUT '))
+const putCalls = (): Call[] => calls.filter(({ line }) => line.startsWith('PUT '))
 
 const future = (): number => Math.floor(Date.now() / 1000) + 3600
 
@@ -255,7 +130,7 @@ async function cli(
   return { status, stdout, stderr }
 }
 
-const largeCalls = () => serviceCalls.filter((call) => call.line.endsWith('/source/large'))
+const largeCalls = () => serviceCalls().filter((call) => call.line.endsWith('/source/large'))
 
 describe('ocbox push', () => {
   it('sends 300 files to the box byte for byte, with the right as bearer on every call', async () => {
@@ -275,21 +150,21 @@ describe('ocbox push', () => {
     const right = rightFor('ses_1')
     const ran = await cli(['push', right], root, { OCBOX_TOKEN: 'a-regular-token' })
     expect(ran).toEqual({ status: 0, stdout: '', stderr: 'ocbox: sent 300 files to the box\n' })
-    expect(applied?.size).toBe(300)
+    expect(service.applied?.size).toBe(300)
     for (const [path, want] of expected) {
-      expect(applied?.get(path)?.mode, path).toBe(want.mode)
-      expect(applied?.get(path)?.bytes.equals(want.bytes), path).toBe(true)
+      expect(service.applied?.get(path)?.mode, path).toBe(want.mode)
+      expect(service.applied?.get(path)?.bytes.equals(want.bytes), path).toBe(true)
     }
-    expect(applied?.has('.env')).toBe(false)
-    expect(serviceCalls.map(({ line }) => line)).toEqual([
+    expect(service.applied?.has('.env')).toBe(false)
+    expect(serviceCalls().map(({ line }) => line)).toEqual([
       'POST /v1/sessions/ses_1/source/pieces',
       'POST /v1/sessions/ses_1/source/large',
     ])
-    for (const call of serviceCalls) expect(call.token).toBe(`Bearer ${right}`)
-    expect(putCalls.length).toBeGreaterThan(0)
-    for (const call of putCalls) {
-      expect(call.authorization).toBeUndefined()
-      expect(call.url.startsWith('/store/')).toBe(true)
+    for (const call of serviceCalls()) expect(call.token).toBe(`Bearer ${right}`)
+    expect(putCalls().length).toBeGreaterThan(0)
+    for (const call of putCalls()) {
+      expect(call.token).toBe('')
+      expect(call.line.startsWith('PUT /store/')).toBe(true)
     }
     const body = largeCalls()[0]?.body ?? {}
     expect(body).not.toHaveProperty('replace')
@@ -309,9 +184,9 @@ describe('ocbox push', () => {
     const right = rightFor('ses_1')
     const ran = await cli(['push', right], root)
     expect(ran).toEqual({ status: 0, stdout: '', stderr: 'ocbox: sent 2 files to the box\n' })
-    expect(applied?.size).toBe(2)
-    for (const call of serviceCalls) expect(call.token).toBe(`Bearer ${right}`)
-    expect(serviceCalls.some((call) => call.line.includes('oauth2/token'))).toBe(false)
+    expect(service.applied?.size).toBe(2)
+    for (const call of serviceCalls()) expect(call.token).toBe(`Bearer ${right}`)
+    expect(serviceCalls().some((call) => call.line.includes('oauth2/token'))).toBe(false)
     expect(readFileSync(signInPath(environment), 'utf8')).toBe(saved)
     expect(existsSync(join(environment['XDG_STATE_HOME'] as string, 'ocbox', 'projects'))).toBe(
       false,
@@ -352,7 +227,7 @@ describe('ocbox push', () => {
       )
       expect(`${ran.stdout}${ran.stderr}`, right).not.toContain(right)
     }
-    expect(serviceCalls).toHaveLength(0)
+    expect(serviceCalls()).toHaveLength(0)
   })
 
   it('says an expired right has expired, and never shows it', async () => {
@@ -362,23 +237,22 @@ describe('ocbox push', () => {
     expect(ran.status).toBe(125)
     expect(ran.stderr).toBe('ocbox: This push right has expired. Ask for a new one.\n')
     expect(`${ran.stdout}${ran.stderr}`).not.toContain(right)
-    expect(serviceCalls).toHaveLength(0)
+    expect(serviceCalls()).toHaveLength(0)
   })
 
   it('says the service refused the right, and never shows it', async () => {
     const root = project({ 'a.txt': 'one\n' })
     const right = rightFor('ses_1')
-    onService = (call, response) => {
+    onService = (call) => {
       if (!call.line.endsWith('/source/pieces')) return undefined
-      json(response, 401, { error: { code: 'unauthorized', message: 'no' } })
-      return 'handled'
+      return [401, { error: { code: 'unauthorized', message: 'no' } }]
     }
     const ran = await cli(['push', right], root)
     expect(ran.status).toBe(125)
     expect(ran.stderr).toBe('ocbox: The service refused this push right. Ask for a new one.\n')
     expect(`${ran.stdout}${ran.stderr}`).not.toContain(right)
-    expect(serviceCalls).toHaveLength(1)
-    expect(serviceCalls[0]).toMatchObject({
+    expect(serviceCalls()).toHaveLength(1)
+    expect(serviceCalls()[0]).toMatchObject({
       line: 'POST /v1/sessions/ses_1/source/pieces',
       token: `Bearer ${right}`,
     })
@@ -387,24 +261,23 @@ describe('ocbox push', () => {
   it('names the files that also changed in the box, and replaces them only with --force', async () => {
     const root = project({ 'a.txt': 'one\n', 'b.txt': 'two\n' })
     // Every apply step of a push without --force is refused, as the box edited its file.
-    onService = (call, response) => {
+    onService = (call) => {
       if (!call.line.endsWith('/source/large')) return undefined
-      if (!forced) {
-        json(response, 409, {
-          error: {
-            code: 'X',
-            reasonCode: 'box_edited',
-            message: 'no',
-            conflictPaths: ['a.txt'],
-            conflictVersions: [{ path: 'a.txt', base: 'b'.repeat(64) }],
-          },
-        })
-        return 'handled'
-      }
-      applied = filesFrom(call.body['head'] as Head)
-      json(response, 200, { state: 'succeeded' })
-      return 'handled'
+      if (!forced) return boxEdited()
+      return undefined
     }
+    const boxEdited = (): Answer => [
+      409,
+      {
+        error: {
+          code: 'X',
+          reasonCode: 'box_edited',
+          message: 'no',
+          conflictPaths: ['a.txt'],
+          conflictVersions: [{ path: 'a.txt', base: 'b'.repeat(64) }],
+        },
+      },
+    ]
     let forced = false
 
     const plain = await cli(['push', rightFor('ses_1')], root)
@@ -414,36 +287,21 @@ describe('ocbox push', () => {
     expect(largeCalls()).toHaveLength(1)
     // Without --force nothing may be replaced, so no replace list is sent.
     expect(largeCalls()[0]?.body).not.toHaveProperty('replace')
-    expect(applied).toBeUndefined()
+    expect(service.applied).toBeUndefined()
 
     // With --force whatever the box holds is replaced: the first apply call may refuse, and the
     // same call goes again with the versions the box named.
     let refusals = 0
-    onService = (call, response) => {
+    onService = (call) => {
       if (!call.line.endsWith('/source/large')) return undefined
       refusals += 1
-      if (refusals === 1) {
-        json(response, 409, {
-          error: {
-            code: 'X',
-            reasonCode: 'box_edited',
-            message: 'no',
-            conflictPaths: ['a.txt'],
-            conflictVersions: [{ path: 'a.txt', base: 'b'.repeat(64) }],
-          },
-        })
-        return 'handled'
-      }
-      applied = filesFrom(call.body['head'] as Head)
-      json(response, 200, { state: 'succeeded' })
-      return 'handled'
+      return refusals === 1 ? boxEdited() : undefined
     }
-    serviceCalls = []
-    putCalls = []
+    calls.length = 0
     forced = true
     const withForce = await cli(['push', '--force', rightFor('ses_1')], root)
     expect(withForce).toEqual({ status: 0, stdout: '', stderr: 'ocbox: sent 2 files to the box\n' })
-    expect(applied?.size).toBe(2)
+    expect(service.applied?.size).toBe(2)
     expect(largeCalls()).toHaveLength(2)
     expect(largeCalls()[1]?.body['replace']).toEqual([{ path: 'a.txt', base: 'b'.repeat(64) }])
     expect(largeCalls()[1]?.key).toBe(largeCalls()[0]?.key)
@@ -457,6 +315,8 @@ describe('ocbox push', () => {
     })
     onPut = () => {
       seen()
+      // Holds the answer back until the test stops the command, so nothing follows.
+      return new Promise<boolean>(() => {})
     }
     const child = spawn(process.execPath, [resolve('dist/index.js'), 'push', rightFor('ses_1')], {
       cwd: root,
@@ -471,9 +331,9 @@ describe('ocbox push', () => {
     const status = await new Promise<number | null>((done) => child.on('close', done))
     expect(status).toBe(130)
     expect(stderr).toBe('')
-    expect(putCalls.length).toBeGreaterThan(0)
+    expect(putCalls().length).toBeGreaterThan(0)
     expect(largeCalls()).toHaveLength(0)
-    expect(applied).toBeUndefined()
+    expect(service.applied).toBeUndefined()
   })
 
   it('asks for the right when it is not given', async () => {
@@ -483,7 +343,7 @@ describe('ocbox push', () => {
       expect(ran.status).toBe(2)
       expect(ran.stderr).toBe('ocbox: Say what to push, for example `ocbox push <right>`\n')
     }
-    expect(serviceCalls).toHaveLength(0)
+    expect(serviceCalls()).toHaveLength(0)
   })
 
   it.skipIf(process.platform === 'win32')(
@@ -498,7 +358,7 @@ describe('ocbox push', () => {
           'ocbox: left out trail : its name has a character that cannot be sent\n' +
           'ocbox: sent 1 file to the box\n',
       })
-      expect([...(applied?.keys() ?? [])]).toEqual(['a.txt'])
+      expect([...(service.applied?.keys() ?? [])]).toEqual(['a.txt'])
       expect(largeCalls()[0]?.body['keep']).toEqual(['trail '])
     },
   )
@@ -552,7 +412,7 @@ describe('ocbox push', () => {
         'ocbox: The project cannot be sent: the path .ocb-cas-owned.json cannot be sent.\n',
       )
       expect(`${ran.stdout}${ran.stderr}`).not.toContain(right)
-      expect(serviceCalls).toHaveLength(0)
+      expect(serviceCalls()).toHaveLength(0)
     })
   })
 })
