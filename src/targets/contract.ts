@@ -12,7 +12,10 @@ export type Hash = string
 export interface FileWrite {
   /** Relative to the project, with forward slashes. */
   readonly path: string
-  readonly content: Buffer
+  /** The file's size; a target may weigh it without reading the bytes. */
+  readonly size: number
+  /** The file's bytes. Fails with a TargetError when the file is not the one with `hash` any more. */
+  read(): Promise<Buffer>
   readonly hash: Hash
   readonly executable: boolean
   /**

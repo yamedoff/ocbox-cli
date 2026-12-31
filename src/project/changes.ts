@@ -12,11 +12,10 @@ export function changesToSend(
   for (const [path, file] of scan.files) {
     const before = sent.get(path)
     if (before?.hash === file.hash && before.executable === file.executable) continue
-    // The scan reads every file it does not recognise, so a changed one always has its bytes.
-    if (file.content === undefined) throw new Error(`No content was read for ${path}`)
     write.push({
       path,
-      content: file.content,
+      size: file.size,
+      read: () => scan.read(path),
       hash: file.hash,
       executable: file.executable,
       base: replace ? 'any' : (before?.hash ?? null),

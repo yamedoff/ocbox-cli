@@ -1,9 +1,16 @@
 import { createHash } from 'node:crypto'
-import { existsSync, lstatSync, readdirSync, realpathSync, type Stats } from 'node:fs'
+import {
+  createReadStream,
+  existsSync,
+  lstatSync,
+  readdirSync,
+  realpathSync,
+  type Stats,
+} from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join, parse, relative, resolve, sep } from 'node:path'
-import type { Hash } from '../targets/contract.js'
+import { type Hash, TargetError } from '../targets/contract.js'
 import { ProjectRules } from './ignore.js'
 
 /** What was last sent, and what the file looked like here at that moment. */
@@ -16,7 +23,7 @@ export interface SentFile {
 }
 
 export interface LocalFile extends SentFile {
-  /** Present when the bytes had to be read. */
+  /** Present when the scan read the bytes and kept them. */
   readonly content?: Buffer
 }
 
@@ -24,6 +31,11 @@ export interface Scan {
   readonly files: ReadonlyMap<string, LocalFile>
   /** Paths left out for a reason the user may not expect. */
   readonly skipped: readonly { readonly path: string; readonly reason: string }[]
+  /**
+   * The file's bytes: the kept ones, or the file read again and its hash checked. Fails when it
+   * changed since the scan.
+   */
+  read(path: string): Promise<Buffer>
 }
 
 export const MAX_FILE_BYTES = 256 * 1024 * 1024
@@ -59,6 +71,19 @@ const UNSENDABLE = /[\\\u0000-\u001f\u007f]|\s$/u
 
 /** Files read side by side. Opening one is the slow part, above all on Windows. */
 const READ_TOGETHER = 64
+/** Larger files are streamed a few at a time, so not much of them is held at once. */
+const STREAMS_TOGETHER = 8
+/** Changed files up to this size are read whole. */
+const WHOLE_UP_TO = 1024 * 1024
+/** All kept bytes of a scan together stay within this. */
+const KEEP_BYTES = 8 * 1024 * 1024
+
+interface Changed {
+  readonly path: string
+  readonly modified: number
+  readonly executable: boolean | undefined
+  readonly size: number
+}
 
 /**
  * Reads the project folder. A file whose size and time match what was last sent is taken as
@@ -72,7 +97,7 @@ export async function scanProject(
   const rules = new ProjectRules(root)
   const files = new Map<string, LocalFile>()
   const skipped: { path: string; reason: string }[] = []
-  const changed: { path: string; modified: number; executable: boolean | undefined }[] = []
+  const changed: Changed[] = []
 
   const file = (path: string, stats: Stats): void => {
     if (stats.size > MAX_FILE_BYTES) {
@@ -90,28 +115,77 @@ export async function scanProject(
       files.set(path, before)
       return
     }
-    changed.push({ path, modified: stats.mtimeMs, executable })
+    changed.push({ path, modified: stats.mtimeMs, executable, size: stats.size })
   }
-  const read = async ({
-    path,
-    modified,
-    executable,
-  }: (typeof changed)[number]): Promise<[string, LocalFile] | undefined> => {
-    const content = await readFile(join(root, path)).catch((error: NodeJS.ErrnoException) => {
+
+  // Count the budget in the order the files were found, before reading any of them.
+  let keep = 0
+  const whole: Changed[] = []
+  const small: Changed[] = []
+  const large: Changed[] = []
+  for (const entry of changed) {
+    if (entry.size > WHOLE_UP_TO) large.push(entry)
+    else if (keep + entry.size <= KEEP_BYTES) {
+      keep += entry.size
+      whole.push(entry)
+    } else small.push(entry)
+  }
+
+  const kept = async (entry: Changed): Promise<[string, LocalFile] | undefined> => {
+    const content = await readFile(join(root, entry.path)).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== 'ENOENT') throw error
       return undefined
     })
     // Deleted since it was listed, as an editor's temporary files are.
     if (content === undefined) return undefined
-    const file = {
-      hash: hashOf(content),
-      executable: executable ?? (content[0] === 0x23 && content[1] === 0x21),
-      size: content.length,
-      // An edit right after this read can leave both size and time as they are.
-      modified: modified < started - 2_000 ? modified : 0,
-      content,
+    return [
+      entry.path,
+      {
+        hash: hashOf(content),
+        executable: entry.executable ?? shebang(content),
+        size: content.length,
+        // An edit right after this read can leave both size and time as they are.
+        modified: entry.modified < started - 2_000 ? entry.modified : 0,
+        content,
+      },
+    ]
+  }
+
+  const streamed = async (entry: Changed): Promise<[string, LocalFile] | undefined> => {
+    const digest = createHash('sha256')
+    let size = 0
+    let head = Buffer.alloc(0)
+    try {
+      for await (const chunk of createReadStream(join(root, entry.path)) as AsyncIterable<Buffer>) {
+        digest.update(chunk)
+        if (head.length < 2)
+          head = Buffer.concat([head, chunk.subarray(0, 2 - head.length)])
+        size += chunk.length
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      return undefined
     }
-    return [path, file]
+    return [
+      entry.path,
+      {
+        hash: digest.digest('hex'),
+        executable: entry.executable ?? shebang(head),
+        size,
+        modified: entry.modified < started - 2_000 ? entry.modified : 0,
+      },
+    ]
+  }
+
+  const found = new Map<string, LocalFile>()
+  const readAll = async (
+    entries: readonly Changed[],
+    together: number,
+    readOne: (entry: Changed) => Promise<[string, LocalFile] | undefined>,
+  ): Promise<void> => {
+    for (let at = 0; at < entries.length; at += together)
+      for (const one of await Promise.all(entries.slice(at, at + together).map(readOne)))
+        if (one !== undefined) found.set(...one)
   }
 
   const folder = (prefix: string): void => {
@@ -134,10 +208,31 @@ export async function scanProject(
     }
   }
   folder('')
-  for (let at = 0; at < changed.length; at += READ_TOGETHER)
-    for (const found of await Promise.all(changed.slice(at, at + READ_TOGETHER).map(read)))
-      if (found !== undefined) files.set(...found)
-  return { files, skipped }
+  await readAll(whole, READ_TOGETHER, kept)
+  await readAll(small, READ_TOGETHER, streamed)
+  await readAll(large, STREAMS_TOGETHER, streamed)
+  for (const entry of changed) {
+    const one = found.get(entry.path)
+    if (one !== undefined) files.set(entry.path, one)
+  }
+
+  const read = async (path: string): Promise<Buffer> => {
+    const fail = () => new TargetError(`${path} changed while it was being sent. Run it again.`)
+    const file = files.get(path)
+    if (file === undefined) throw fail()
+    if (file.content !== undefined) return file.content
+    const content = await readFile(join(root, path)).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT' || error.code === 'EISDIR') return undefined
+      throw error
+    })
+    if (content === undefined || hashOf(content) !== file.hash) throw fail()
+    return content
+  }
+  return { files, skipped, read }
+}
+
+function shebang(bytes: Uint8Array): boolean {
+  return bytes[0] === 0x23 && bytes[1] === 0x21
 }
 
 /** A link to a file of the same project is sent as that file. */
