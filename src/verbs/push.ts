@@ -68,7 +68,7 @@ export function parseRight(text: string): Right {
     !Number.isSafeInteger(exp)
   )
     throw new UsageError(NOT_RIGHT)
-  if (exp <= Math.floor(Date.now() / 1000)) throw new TargetError(EXPIRED)
+  if (exp < Math.floor(Date.now() / 1000)) throw new TargetError(EXPIRED)
   return { box, exp }
 }
 
