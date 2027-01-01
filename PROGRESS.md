@@ -56,3 +56,12 @@
   and started its task. Test in test/core/large-push.test.ts ('the upload limiter') failed
   first, then fixed: Limiter.run takes a signal, removes the waiter on abort and rejects with
   the signal reason; put passes `active`. 25 tests pass.
+- Task 3 memory (node --expose-gc, 100 files x 3 MiB = 314.6 MB, 5 pushes in one process):
+  holding the 314.7 MB project buffers: rss 375 -> 829 -> 836 -> 844 -> 850 -> 850 MB,
+  heapUsed 7.7 -> 7.9 MB, arrayBuffers 314.7 -> 629.4 -> 629.4 ... (flat after push 1).
+  Service discarding upload bytes: rss 375 -> 581 -> 602 -> 621 -> 663 -> 664 MB,
+  heapUsed 7.7 -> 7.9 MB, arrayBuffers 314.7 -> 314.8 ... -> 373.6 MB.
+  So sendLarge does not keep past pushes' buffers (arrayBuffers 1x project + one extra group
+  of ~314 MB held inside sendLarge's upload window); heap flat; RSS is Buffer/allocator
+  high-water, not a heap leak. The fuzzer's ~1.5 GB is its own per-round files/expected
+  buffers plus allocator retention.
