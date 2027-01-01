@@ -2505,6 +2505,24 @@ components:
           items:
             type: string
             maxLength: 4096
+        inline:
+          type: array
+          maxItems: 16
+          description: "Stored bytes of some of the head's pieces, sent here instead of uploaded: nothing of them goes through the store. For a small project all of them, for a larger one the last small ones. At most 2 MiB together, each piece once. A piece the box could not use is named in missing as any other."
+          items:
+            type: object
+            additionalProperties: false
+            required:
+              - hash
+              - content
+            properties:
+              hash:
+                type: string
+                pattern: "^[a-f0-9]{64}$"
+              content:
+                type: string
+                maxLength: 2796204
+                description: The stored bytes of the piece in base64.
         idempotencyKey:
           type: string
           minLength: 1
