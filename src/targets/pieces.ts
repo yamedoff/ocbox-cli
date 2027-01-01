@@ -862,7 +862,10 @@ function layoutRecord(ordered: readonly PiecesSource[], recall: PiecesCutRecall)
       continue
     }
     if (source.size === 0) {
-      if (sha !== EMPTY_SHA256) throw changedWhileReading(source.path)
+      if (sha !== EMPTY_SHA256) {
+        if (source.fromRecord === true) throw new RecallMismatch()
+        throw changedWhileReading(source.path)
+      }
       continue
     }
     if (bundleBytes > 0 && bundleBytes + source.size > PIECE_RAW_BYTES) closeBundle()

@@ -414,7 +414,7 @@ export async function sendLarge({
      * end. It stops as soon as it holds more than `enough` bytes.
      */
     /** `only`, until a cut in full replaces a recorded cut that did not match. */
-    let filter = only
+    const filter = only
     const takeGroup = async (
       most: number,
       enough = MAX_GROUP_BYTES,
@@ -431,8 +431,6 @@ export async function sendLarge({
         const next = await withStop(iterator.next())
         if (next.done === true) return { group, end: true }
         const event = next.value
-        // A recorded cut that did not match is replaced by a full cut: take all it offers.
-        if (event.recut === true) filter = undefined
         if (event.kind === 'head') {
           head = event.head
           continue
