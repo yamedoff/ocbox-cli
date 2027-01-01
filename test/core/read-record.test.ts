@@ -72,10 +72,7 @@ interface CutResult {
 }
 
 /** Runs cutPieces and keeps every event, so two cuts can be compared byte for byte. */
-async function runCut(
-  sources: PiecesSource[],
-  options: PiecesCutOptions = {},
-): Promise<CutResult> {
+async function runCut(sources: PiecesSource[], options: PiecesCutOptions = {}): Promise<CutResult> {
   const result: CutResult = { events: [], entries: [], pieces: [], head: undefined }
   for await (const event of cutPieces(sources, {
     ...options,
@@ -95,26 +92,6 @@ async function runCut(
   return result
 }
 
-/**
- * Events as the service sees them: a piece rebuilt from the record has no bytes here, only its
- * recorded hash, stored length and how; those must equal the bytes the full cut produced.
- */
-function comparable(events: readonly PiecesCutEvent[]): unknown[] {
-  return events.map((event) =>
-    event.kind === 'head'
-      ? { kind: 'head', head: event.head }
-      : {
-          kind: 'piece',
-          hash: event.hash,
-          stored: event.stored,
-          raw: event.raw,
-          how: event.how,
-          role: event.role,
-          bytes: event.bytes === undefined ? null : sha(event.bytes),
-        },
-  )
-}
-
 /** Whether the record-cut events carry exactly what the full cut carries, byte for byte. */
 function sameCut(recorded: readonly PiecesCutEvent[], full: readonly PiecesCutEvent[]): void {
   expect(recorded.length).toBe(full.length)
@@ -128,7 +105,13 @@ function sameCut(recorded: readonly PiecesCutEvent[], full: readonly PiecesCutEv
     expect(
       { hash: left.hash, stored: left.stored, raw: left.raw, how: left.how, role: left.role },
       `event ${at}`,
-    ).toEqual({ hash: right.hash, stored: right.stored, raw: right.raw, how: right.how, role: right.role })
+    ).toEqual({
+      hash: right.hash,
+      stored: right.stored,
+      raw: right.raw,
+      how: right.how,
+      role: right.role,
+    })
     if (left.bytes !== undefined) expect(sha(left.bytes)).toBe(right.hash)
   }
 }
@@ -156,7 +139,7 @@ function recallOf(cut: CutResult): {
 
 /** Deterministic pseudo-random generator for the fuzz harness. */
 function randomOf(seed: number): () => number {
-  let state = (seed >>> 0) || 1
+  let state = seed >>> 0 || 1
   return () => {
     state ^= state << 13
     state >>>= 0
@@ -220,7 +203,8 @@ function applyEdits(files: readonly MemFile[], edits: readonly RandomEdit[]): Me
       }
       case 'replace': {
         const file = next[at]
-        if (file !== undefined && edit.newBytes !== undefined) next[at] = { ...file, bytes: edit.newBytes }
+        if (file !== undefined && edit.newBytes !== undefined)
+          next[at] = { ...file, bytes: edit.newBytes }
         break
       }
       case 'add':
@@ -262,7 +246,11 @@ describe('the record cut gives the same cut as a full cut', () => {
       for (let at = 0; at < count; at += 1) {
         const roll = next()
         const size =
-          roll < 0.1 ? 0 : roll < 0.18 ? 1_100_000 + Math.floor(next() * 10_000) : Math.floor(next() * 40_000)
+          roll < 0.1
+            ? 0
+            : roll < 0.18
+              ? 1_100_000 + Math.floor(next() * 10_000)
+              : Math.floor(next() * 40_000)
         files.push({
           path: `d${at % 3}/f${String(at).padStart(2, '0')}.bin`,
           bytes: bytesFrom(next, size, `p${project}:${at}`),
@@ -330,7 +318,9 @@ describe('the record cut gives the same cut as a full cut', () => {
       }
       if (project % 5 === 0) {
         // Change the first file in byte order, whatever was picked above.
-        const firstPath = [...files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))[0]
+        const firstPath = [...files].sort((a, b) =>
+          a.path < b.path ? -1 : a.path > b.path ? 1 : 0,
+        )[0]
         if (firstPath !== undefined)
           edits.push({
             kind: 'write',
@@ -426,12 +416,7 @@ describe('the record cut gives the same cut as a full cut', () => {
     expect(opened.length).toBeGreaterThan(0)
     expect(opened).not.toContain('big.bin')
     // Only the bundle holding piece 1: b0's small files and b1's boundary file.
-    expect(opened.toSorted()).toEqual([
-      'b0/f0.txt',
-      'b0/f1.txt',
-      'b0/f2.txt',
-      'b1/boundary.bin',
-    ])
+    expect(opened.toSorted()).toEqual(['b0/f0.txt', 'b0/f1.txt', 'b0/f2.txt', 'b1/boundary.bin'])
     // A final partial piece of the big file reads just that range of it.
     const bigPiece = first.pieces.at(-1) as PiecesPiece
     expect(bigPiece.raw).toBeLessThan(PIECE_RAW_BYTES)
@@ -461,7 +446,9 @@ describe('the record cut gives the same cut as a full cut', () => {
     // f0.txt now holds other bytes, but the caller's declared hash (as the record would give it)
     // is still the old one: checking the requested piece must notice and recut in full.
     const lying: MemFile[] = files.map((file, at) =>
-      at === 0 ? { ...file, bytes: Buffer.from(`other ${'w'.repeat(file.bytes.length - 6)}`) } : file,
+      at === 0
+        ? { ...file, bytes: Buffer.from(`other ${'w'.repeat(file.bytes.length - 6)}`) }
+        : file,
     )
     // The caller declares the current size but the old hash, as a record-shaped caller would.
     const declared: MemFile[] = withSha(lying).map((file, at) => ({
@@ -678,7 +665,10 @@ describe('the file record', () => {
       void event
     }
     // Change one file and cut again: the record cut reads only that file.
-    writeFileSync(join(root, 'f05.bin'), Buffer.concat([boundaryBytes('s5', 1_100_000), Buffer.from('!')]))
+    writeFileSync(
+      join(root, 'f05.bin'),
+      Buffer.concat([boundaryBytes('s5', 1_100_000), Buffer.from('!')]),
+    )
     pause()
     const records = new FileRecords(state, root)
     const secondScan = await scanProject(root, new Map(), { records })

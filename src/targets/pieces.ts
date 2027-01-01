@@ -64,6 +64,11 @@ export interface PiecesSource {
   mode: number
   /** The whole-file sha256 the caller expects; a file read with another one stops the cut. */
   sha256?: string
+  /**
+   * True when the file was not read: the hash came from the record. A mismatch when the file is
+   * read again drops the record and cuts in full once instead of stopping the cut.
+   */
+  fromRecord?: boolean
   open: () => Promise<NodeJS.ReadableStream> | NodeJS.ReadableStream
 }
 /** One piece yielded by the cutter. `bytes` is what is stored, either raw or gzip. */
@@ -522,7 +527,10 @@ async function* streamBigFile(
   if (nextIndex === undefined && chunkIndex !== entry.parts.length)
     throw changedWhileReading(source.path)
   const fileHash = hash.digest('hex')
-  if (sha !== undefined && sha !== fileHash) throw changedWhileReading(source.path)
+  if (sha !== undefined && sha !== fileHash) {
+    if (source.fromRecord === true) throw new RecallMismatch()
+    throw changedWhileReading(source.path)
+  }
   entry.sha256 = fileHash
   onBytes?.(source.size)
 }
@@ -732,7 +740,9 @@ function layoutRecord(ordered: readonly PiecesSource[], recall: PiecesCutRecall)
     return index
   }
 
-  const bundleClean = (taken: readonly Member[]): { piece: PiecesPiece; oldIndex: number } | undefined => {
+  const bundleClean = (
+    taken: readonly Member[],
+  ): { piece: PiecesPiece; oldIndex: number } | undefined => {
     if (taken.length === 0) return undefined
     let oldIndex = -1
     let reach = 0
@@ -756,7 +766,10 @@ function layoutRecord(ordered: readonly PiecesSource[], recall: PiecesCutRecall)
     return { piece, oldIndex }
   }
 
-  const bigClean = (row: PiecesRecallFile, chunks: readonly number[]): readonly PiecesPiece[] | undefined => {
+  const bigClean = (
+    row: PiecesRecallFile,
+    chunks: readonly number[],
+  ): readonly PiecesPiece[] | undefined => {
     if (row.parts.length !== chunks.length) return undefined
     const summaries: PiecesPiece[] = []
     let base = -1
@@ -784,7 +797,6 @@ function layoutRecord(ordered: readonly PiecesSource[], recall: PiecesCutRecall)
   const closeBundle = (): void => {
     if (bundleBytes === 0) return
     const taken = members
-    const bytes = bundleBytes
     members = []
     bundleBytes = 0
     const index = nextIndex()
@@ -823,9 +835,7 @@ function layoutRecord(ordered: readonly PiecesSource[], recall: PiecesCutRecall)
         lengths.push(Math.min(PIECE_RAW_BYTES, source.size - at))
       const row = files.get(source.path)
       const clean =
-        row !== undefined &&
-        row.sha256 === sha &&
-        row.executable === (mode === PIECES_EXEC_MODE)
+        row !== undefined && row.sha256 === sha && row.executable === (mode === PIECES_EXEC_MODE)
           ? bigClean(row, lengths)
           : undefined
       if (clean !== undefined) {
@@ -881,14 +891,21 @@ async function readBundleContents(
       )
     } catch (error) {
       if (reading.aborted) throw reading.reason
+      if (error instanceof RecallMismatch) throw error
       if (error instanceof PiecesCutError && !mismatchIsError) throw new RecallMismatch()
+      if (
+        error instanceof PiecesCutError &&
+        batch.some((member) => member.source.fromRecord === true)
+      )
+        throw new RecallMismatch()
       throw error
     }
     for (let index = 0; index < batch.length; index += 1) {
       const member = batch[index] as Member
       const content = read[index] as Buffer
       if (member.source.sha256 !== undefined && member.source.sha256 !== sha256Hex(content)) {
-        if (mismatchIsError) throw changedWhileReading(member.source.path)
+        if (mismatchIsError && member.source.fromRecord !== true)
+          throw changedWhileReading(member.source.path)
         throw new RecallMismatch()
       }
       contents.push(content)
@@ -940,6 +957,7 @@ async function readChunk(
         }
       } catch (error) {
         if (reading.aborted) throw reading.reason
+        void error
         throw new RecallMismatch()
       }
       aborted(reading)

@@ -46,6 +46,7 @@ function wholeProject(root: string, scan: Scan, known: Known, replace: boolean):
         size: file.size,
         mode: file.executable ? 493 : 420,
         sha256: file.hash,
+        ...(file.fromRecord === true ? { fromRecord: true } : {}),
         open: () =>
           file.content === undefined
             ? createReadStream(join(root, path))
@@ -58,8 +59,10 @@ function wholeProject(root: string, scan: Scan, known: Known, replace: boolean):
         ...(recall === undefined ? {} : { recall }),
         ...(records === undefined
           ? {}
-          : { onCut: (entries: readonly PiecesListFile[], pieces: readonly PiecesPiece[]) =>
-              records.rememberCut(rows, entries, pieces) }),
+          : {
+              onCut: (entries: readonly PiecesListFile[], pieces: readonly PiecesPiece[]) =>
+                records.rememberCut(rows, entries, pieces),
+            }),
       })
     },
   }

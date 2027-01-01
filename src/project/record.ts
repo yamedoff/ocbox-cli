@@ -2,12 +2,7 @@ import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync }
 import { join } from 'node:path'
 import { tryLock, unlock } from '../platform/file-lock.js'
 import type { Hash } from '../targets/contract.js'
-import type {
-  PiecesCutRecall,
-  PiecesHow,
-  PiecesListFile,
-  PiecesPiece,
-} from '../targets/pieces.js'
+import type { PiecesCutRecall, PiecesHow, PiecesListFile, PiecesPiece } from '../targets/pieces.js'
 import { projectStateFolder } from './sent.js'
 
 /** The version of the record this program writes and reads; another one is not used. */

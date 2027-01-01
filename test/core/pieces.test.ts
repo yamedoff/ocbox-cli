@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { Readable } from 'node:stream'
 import { setFlagsFromString } from 'node:v8'
 import { runInNewContext } from 'node:vm'
-import { gzipSync, gunzipSync } from 'node:zlib'
+import { gunzipSync, gzipSync } from 'node:zlib'
 import { describe, expect, it } from 'vitest'
 import {
   cutPieces,
@@ -107,7 +107,9 @@ async function cut(
   for await (const event of cutPieces(sources, options)) {
     if (event.kind === 'head') head = event.head
     else if (event.role === 'list')
-      listBytes.push(event.how === 'gzip' ? gunzipSync(event.bytes as Buffer) : (event.bytes as Buffer))
+      listBytes.push(
+        event.how === 'gzip' ? gunzipSync(event.bytes as Buffer) : (event.bytes as Buffer),
+      )
   }
   if (!head) throw new Error('no head emitted')
   const list = Buffer.concat(listBytes)

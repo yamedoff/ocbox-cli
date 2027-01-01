@@ -10,8 +10,8 @@ import {
 import { dirname, join, relative, sep } from 'node:path'
 import type { Machine, MachineFile } from '../targets/contract.js'
 import { ProjectRules } from './ignore.js'
-import { hashOf, type LocalFile, type SentFile, scanProject } from './scan.js'
 import { FileRecords } from './record.js'
+import { hashOf, type LocalFile, type SentFile, scanProject } from './scan.js'
 import { SentFiles, versionsSent } from './sent.js'
 
 export interface PullOptions {

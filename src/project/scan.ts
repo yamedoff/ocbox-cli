@@ -1,11 +1,11 @@
 import { createHash } from 'node:crypto'
 import {
+  type BigIntStats,
   createReadStream,
   existsSync,
   lstatSync,
   readdirSync,
   realpathSync,
-  type BigIntStats,
 } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
@@ -17,8 +17,8 @@ import {
   isSettled,
   nowNs,
   type ScannedRow,
-  sameStamp,
   type Stamp,
+  sameStamp,
   stampOf,
   trustRow,
 } from './record.js'
@@ -35,6 +35,8 @@ export interface SentFile {
 export interface LocalFile extends SentFile {
   /** Present when the scan read the bytes and kept them. */
   readonly content?: Buffer
+  /** True when the hash came from the read record, not from reading the file. */
+  readonly fromRecord?: boolean
 }
 
 export interface Scan {
@@ -157,8 +159,14 @@ export async function scanProject(
           executable: held.executable,
           size,
           modified: modified < started - 2_000 ? modified : 0,
+          fromRecord: true,
         })
-        rows.set(path, { stamp, sha256: held.sha256, executable: held.executable, parts: held.parts })
+        rows.set(path, {
+          stamp,
+          sha256: held.sha256,
+          executable: held.executable,
+          parts: held.parts,
+        })
         return
       }
       // The record knows this file and its stamps differ: it was edited, even if its time was put
@@ -185,8 +193,10 @@ export async function scanProject(
     executable: boolean,
     size: number,
   ): Promise<ScannedRow | undefined> => {
-    const after = lstatSync(entry.statPath, { bigint: true, throwIfNoEntry: false })
+    // The moment of the lstat taken after the read: both times must be 20 ms (or 2 s on a
+    // coarse clock) older than this, so an edit in the same tick cannot hide behind them.
     const moment = nowNs()
+    const after = lstatSync(entry.statPath, { bigint: true, throwIfNoEntry: false })
     if (after === undefined || Number(after.size) !== size) return undefined
     const stamp = stampOf(after)
     if (!sameStamp(stamp, entry.stamp) || !isSettled(stamp, moment)) return undefined
