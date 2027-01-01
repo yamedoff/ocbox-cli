@@ -493,7 +493,10 @@ export async function sendLarge({
   try {
     const firstCut = await upload()
     let head = firstCut.head
-    /** Sent until the service answers: the box then has them, or names what it lacks. */
+    /**
+     * Sent until the push is taken: the box then has them, or names what it lacks. A refused one
+     * brings them again, as a refusal leaves nothing in the box.
+     */
     let inside = firstCut.inside
     let seen: { readonly pieces: number; readonly bytes: number } | undefined
     let lastGrew = Date.now()
@@ -537,7 +540,6 @@ export async function sendLarge({
         })
         inside = []
       } catch (error) {
-        inside = []
         if (error instanceof Refused && replaceable(error)) {
           for (const { path, base } of error.versions) versions.set(path, base)
           replaceRounds += 1

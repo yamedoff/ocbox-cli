@@ -48,7 +48,7 @@ export interface LocalService {
   readonly server: Server
   /** `http://127.0.0.1:<port>`, where the service listens. */
   readonly base: string
-  /** The bytes the store got by PUT, by the hash in the piece's address. */
+  /** The bytes that came by PUT or inside a large push, by the hash of the piece. */
   readonly store: Map<string, Buffer>
   /** What the box holds after the last apply request of a large push, as unpacked from the store. */
   applied: Applied | undefined
@@ -188,6 +188,8 @@ export async function startLocalService(options: LocalOptions): Promise<LocalSer
         )
         return
       }
+      const inline = (call.body['inline'] ?? []) as readonly { hash: string; content: string }[]
+      for (const { hash, content } of inline) store.set(hash, Buffer.from(content, 'base64'))
       const said = options.answer?.(call)
       if (said === undefined && call.line.endsWith('/source/large')) {
         service.applied = decodeHead(store, call.body['head'] as Head)

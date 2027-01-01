@@ -42,10 +42,12 @@ let onService: (call: Call) => Answer | undefined
 let onPut: (hash: string, bytes: Buffer) => boolean | Promise<boolean>
 
 const patience = { ...PATIENCE }
+const inside = { ...INSIDE }
+
+/** Uploads every piece, as a project too large for one request does. */
+const uploadAll = (): void => void Object.assign(INSIDE, { wholeBytes: 0, tailBytes: 0 })
 
 beforeEach(async () => {
-  // Every piece is uploaded: what goes inside the request has its own tests.
-  Object.assign(INSIDE, { wholeBytes: 0, tailBytes: 0 })
   home = realpathSync(mkdtempSync(join(tmpdir(), 'ocbox-box-large-')))
   calls = []
   onService = () => undefined
@@ -78,6 +80,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   Object.assign(PATIENCE, patience)
+  Object.assign(INSIDE, inside)
   server.closeAllConnections()
   server.close()
   closeConnections()
@@ -265,12 +268,13 @@ async function cli(args: readonly string[], cwd: string): Promise<Ran> {
 }
 
 describe('a large push from a box', () => {
-  it('sends 300 files in pieces on a first run, and runs the command after it', async () => {
+  it('sends 300 files in one request on a first run, and runs the command after it', async () => {
     const expected = fixture300('first')
     const root = projectOf(expected, { '.env': 'SECRET=1\n' })
     const ran = await runOn(root)
     expect(ran).toEqual({ result: { kind: 'finished', exitCode: 0 }, out: 'ran', err: '' })
-    expect(lines()).toEqual([PIECES, LARGE, START])
+    expect(lines()).toEqual([LARGE, START])
+    expect(putCalls()).toHaveLength(0)
     expect(service.applied?.size).toBe(300)
     for (const [path, want] of expected) {
       expect(service.applied?.get(path)?.mode, path).toBe(want.mode)
@@ -278,7 +282,8 @@ describe('a large push from a box', () => {
     }
   })
 
-  it('sends the whole project byte for byte, as the head and list describe it', async () => {
+  it('uploads the whole project byte for byte, as the head and list describe it', async () => {
+    uploadAll()
     const expected = fixture300('whole')
     const root = projectOf(expected, { '.env': 'SECRET=1\n' })
     await runOn(root)
@@ -355,7 +360,7 @@ describe('a large push from a box', () => {
       write(root, path, { bytes: Buffer.concat([want.bytes, Buffer.from('x')]), mode: want.mode })
     const ran = await runOn(root)
     expect(ran).toEqual({ result: { kind: 'finished', exitCode: 0 }, out: 'ran', err: '' })
-    expect(lines()).toEqual([PIECES, LARGE, LARGE, START])
+    expect(lines()).toEqual([LARGE, LARGE, START])
     expect(largeCalls()[0]?.body).not.toHaveProperty('replace')
     expect(largeCalls()[1]?.body['replace']).toHaveLength(300)
     expect(largeCalls()[1]?.key).toBe(largeCalls()[0]?.key)
@@ -377,7 +382,7 @@ describe('a large push from a box', () => {
     }
     const ran = await runOn(root)
     expect(ran).toMatchObject({ result: { kind: 'refused', paths: [path] }, out: '', err: '' })
-    expect(lines()).toEqual([PIECES, LARGE])
+    expect(lines()).toEqual([LARGE])
     expect(service.applied).toBeUndefined()
     // A refused first push changed nothing, so nothing is recorded as sent and nothing is in doubt.
     const record = await recordFor(root)
@@ -396,7 +401,7 @@ describe('a large push from a box', () => {
     for (const path of gone) rmSync(join(root, path))
     const ran = await runOn(root)
     expect(ran.result).toEqual({ kind: 'finished', exitCode: 0 })
-    expect(lines()).toEqual([FILES, FILES, PIECES, LARGE, START])
+    expect(lines()).toEqual([FILES, FILES, LARGE, START])
     const pushes = calls.filter(({ line }) => line === FILES)
     expect(pushes[0]?.body['files']).toEqual([])
     expect(pushes[1]?.body['files']).toEqual([])
@@ -415,6 +420,7 @@ describe('a large push from a box', () => {
   ] as const)('goes over SSH when %s', async (_, route, status, reason) => {
     const expected = fixture300('elsewhere')
     const root = projectOf(expected)
+    if (route === PIECES) uploadAll()
     onService = (call) => {
       if (call.line !== route) return undefined
       return refuse(status, reason)
@@ -422,7 +428,7 @@ describe('a large push from a box', () => {
     await expect(runOn(root)).rejects.toThrow()
     // A 404 makes ocbox check whether this version is still supported; that is not the box's road.
     expect(lines().filter((line) => line !== 'GET /v1/meta')).toEqual(
-      route === PIECES ? [PIECES, SSH] : [PIECES, LARGE, SSH],
+      route === PIECES ? [PIECES, SSH] : [LARGE, SSH],
     )
   })
 
@@ -476,6 +482,7 @@ describe('a large push from a box', () => {
   it('stops when the user stops it in the middle: no command runs', async () => {
     const expected = fixture300('stop')
     const root = projectOf(expected)
+    uploadAll()
     const stop = new AbortController()
     onPut = () => {
       stop.abort()
@@ -521,7 +528,7 @@ describe('a large push from a box', () => {
     const ran = await runOn(root)
     expect(ran.result).toEqual({ kind: 'finished', exitCode: 0 })
     expect(refused).toBe(1)
-    expect(lines()).toEqual([PIECES, LARGE, LARGE, START])
+    expect(lines()).toEqual([LARGE, LARGE, START])
     const replaced = largeCalls()[1]?.body['replace'] as readonly { path: string; base: string }[]
     expect(replaced).toHaveLength(300)
     for (const { path, base } of replaced)
@@ -530,7 +537,9 @@ describe('a large push from a box', () => {
   })
 
   it('writes nothing on stderr when stderr is not a terminal', async () => {
+    // Too large for one request, so that there is an upload to wait for.
     const expected = fixture300('quiet')
+    expected.set('big.dat', { bytes: contentOf('big', 2_000_000), mode: 420 })
     const root = projectOf(expected)
     // Slow enough that the progress line would be due after two seconds.
     let held = false
@@ -543,6 +552,6 @@ describe('a large push from a box', () => {
     expect(ran.status).toBe(0)
     expect(ran.stdout).toBe('ran')
     // Only the note of what was sent, no progress line and no escape codes.
-    expect(ran.stderr).toBe('ocbox: sent 300 files to box:ses_1\n')
+    expect(ran.stderr).toBe('ocbox: sent 301 files to box:ses_1\n')
   })
 })

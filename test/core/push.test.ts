@@ -133,7 +133,7 @@ async function cli(
 const largeCalls = () => serviceCalls().filter((call) => call.line.endsWith('/source/large'))
 
 describe('ocbox push', () => {
-  it('sends 300 files to the box byte for byte, with the right as bearer on every call', async () => {
+  it('sends 301 files to the box byte for byte, with the right as bearer on every call', async () => {
     const expected = new Map<string, { readonly bytes: Buffer; readonly mode: number }>()
     const files: Record<string, Buffer | { bytes: Buffer; mode: number }> = {}
     for (let at = 0; at < 299; at += 1) {
@@ -145,12 +145,16 @@ describe('ocbox push', () => {
     const script = Buffer.from('#!/bin/sh\necho hi\n')
     files['bin/run.sh'] = { bytes: script, mode: 0o755 }
     expected.set('bin/run.sh', { bytes: script, mode: 493 })
+    // Too large for one request: it is uploaded, and the rest goes inside the request.
+    const big = contentOf('big', 2_000_000)
+    files['big.dat'] = big
+    expected.set('big.dat', { bytes: big, mode: 420 })
     files['.env'] = Buffer.from('SECRET=1\n')
     const root = project(files)
     const right = rightFor('ses_1')
     const ran = await cli(['push', right], root, { OCBOX_TOKEN: 'a-regular-token' })
-    expect(ran).toEqual({ status: 0, stdout: '', stderr: 'ocbox: sent 300 files to the box\n' })
-    expect(service.applied?.size).toBe(300)
+    expect(ran).toEqual({ status: 0, stdout: '', stderr: 'ocbox: sent 301 files to the box\n' })
+    expect(service.applied?.size).toBe(301)
     for (const [path, want] of expected) {
       expect(service.applied?.get(path)?.mode, path).toBe(want.mode)
       expect(service.applied?.get(path)?.bytes.equals(want.bytes), path).toBe(true)
@@ -169,7 +173,7 @@ describe('ocbox push', () => {
     const body = largeCalls()[0]?.body ?? {}
     expect(body).not.toHaveProperty('replace')
     expect(body).not.toHaveProperty('keep')
-    expect(body['head']).toMatchObject({ version: 1, files: 300 })
+    expect(body['head']).toMatchObject({ version: 1, files: 301 })
   })
 
   it('does not use or touch a saved sign-in, nor write a record of what was sent', async () => {
@@ -244,7 +248,7 @@ describe('ocbox push', () => {
     const root = project({ 'a.txt': 'one\n' })
     const right = rightFor('ses_1')
     onService = (call) => {
-      if (!call.line.endsWith('/source/pieces')) return undefined
+      if (!call.line.endsWith('/source/large')) return undefined
       return [401, { error: { code: 'unauthorized', message: 'no' } }]
     }
     const ran = await cli(['push', right], root)
@@ -253,7 +257,7 @@ describe('ocbox push', () => {
     expect(`${ran.stdout}${ran.stderr}`).not.toContain(right)
     expect(serviceCalls()).toHaveLength(1)
     expect(serviceCalls()[0]).toMatchObject({
-      line: 'POST /v1/sessions/ses_1/source/pieces',
+      line: 'POST /v1/sessions/ses_1/source/large',
       token: `Bearer ${right}`,
     })
   })
@@ -308,7 +312,7 @@ describe('ocbox push', () => {
   })
 
   it('stops when the user stops it, and asks nothing more of the service', async () => {
-    const root = project({ 'a.txt': 'one\n', 'b.txt': 'two\n' })
+    const root = project({ 'a.txt': 'one\n', 'big.dat': contentOf('big', 2_000_000) })
     let seen: () => void = () => {}
     const uploading = new Promise<void>((resolve) => {
       seen = resolve

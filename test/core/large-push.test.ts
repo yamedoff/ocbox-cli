@@ -521,10 +521,9 @@ describe('a large push', () => {
     }
     expect(await push({ cut })).toEqual({ kind: 'applied' })
     // Each missing hash was uploaded a second time, and nothing else.
-    const secondRound = serviceCalls.filter(
-      (call) =>
-        call.line.endsWith('/source/pieces') && (call.body['pieces'] as unknown[]).length <= 2,
-    )
+    const secondRound = serviceCalls
+      .slice(serviceCalls.findIndex((call) => call.line.endsWith('/source/large')))
+      .filter((call) => call.line.endsWith('/source/pieces'))
     const askedAfter = secondRound.flatMap((call) =>
       (call.body['pieces'] as readonly { hash: string }[]).map((p) => p.hash),
     )
