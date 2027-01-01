@@ -52,4 +52,7 @@
   arrived."). Bounded, retried, useful error -> no bug. With lostMs=250 ms (fuzz): 2 requests
   at 14 ms and 30.0 s, ends at 60.0 s with the same error (each attempt still waits the 30 s
   client default, so lostMs is not the per-request bound). No 90 s test added.
-- Task 2: Limiter.run has no abort handling while waiting; test and fix next.
+- Task 2: Limiter.run took no abort: a waiter aborted while queued was still granted its turn
+  and started its task. Test in test/core/large-push.test.ts ('the upload limiter') failed
+  first, then fixed: Limiter.run takes a signal, removes the waiter on abort and rejects with
+  the signal reason; put passes `active`. 25 tests pass.

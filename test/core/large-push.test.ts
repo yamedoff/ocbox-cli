@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { Api } from '../../src/account/api.js'
 import { closeConnections } from '../../src/account/http.js'
 import { TargetError } from '../../src/targets/contract.js'
-import { type CutEvent, INSIDE, PATIENCE, sendLarge } from '../../src/targets/large-push.js'
+import { type CutEvent, INSIDE, Limiter, PATIENCE, sendLarge } from '../../src/targets/large-push.js'
 
 interface ServiceCall {
   readonly line: string
@@ -879,5 +879,47 @@ describe('a large push', () => {
     const gaps = sending.slice(1).map((at, index) => at - (sending[index] as number))
     for (const gap of gaps) expect(gap).toBeGreaterThanOrEqual(240)
     void started
+  })
+})
+
+describe('the upload limiter', () => {
+  it('stops a caller waiting for its turn at once, gives the turn to the next, and starts nothing after', async () => {
+    const limiter = new Limiter(1)
+    const events: string[] = []
+    let release = (): void => {}
+    const first = limiter.run(
+      () =>
+        new Promise<void>((done) => {
+          events.push('first')
+          release = done
+        }),
+    )
+    const stop = new AbortController()
+    const reason = new Error('stopped while waiting')
+    const waiting = limiter.run(
+      () => {
+        events.push('stopped task ran')
+        return Promise.resolve()
+      },
+      stop.signal,
+    )
+    const next = limiter.run(() => {
+      events.push('next')
+      return Promise.resolve()
+    })
+    expect(events).toEqual(['first'])
+    stop.abort(reason)
+    const settled = await Promise.race([
+      waiting.then(
+        () => 'resolved' as const,
+        (error: unknown) => error,
+      ),
+      new Promise<'waiting'>((resolve) => setTimeout(() => resolve('waiting'), 100)),
+    ])
+    expect(settled).toBe(reason)
+    release()
+    await first
+    await next
+    expect(events).toEqual(['first', 'next'])
   })
 })
