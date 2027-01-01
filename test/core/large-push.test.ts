@@ -227,6 +227,8 @@ describe('a large push', () => {
     )
     expect(asked.filter((h) => h === pieces[5]?.hash)).toHaveLength(1)
     expect(mostPuts).toBeLessThanOrEqual(8)
+    // The first piece does not wait for the others to be cut.
+    expect((pieceCalls()[0]?.body['pieces'] as readonly unknown[]).length).toBe(1)
     // No group has more than 16 pieces.
     for (const call of pieceCalls()) {
       expect((call.body['pieces'] as readonly unknown[]).length).toBeLessThanOrEqual(16)
@@ -239,7 +241,7 @@ describe('a large push', () => {
     uploadDelayMs = 20
     const { cut, pieces } = makeCut(64)
     let read = 0
-    let mostWhileUploading = 0
+    let mostAhead = 0
     let putsDone = 0
     onPut = (call, response) => {
       stored.set(hashOf(call.bytes), call.bytes)
@@ -248,8 +250,8 @@ describe('a large push', () => {
       response.end()
     }
     const timer = setInterval(() => {
-      // Before the first group's uploads are over, nothing past two groups may have been read.
-      if (putsDone < 16) mostWhileUploading = Math.max(mostWhileUploading, read)
+      // What is read and not yet uploaded is never more than two full groups.
+      mostAhead = Math.max(mostAhead, read - putsDone)
     }, 2)
     const watching = (): AsyncIterable<CutEvent> =>
       (async function* () {
@@ -264,7 +266,7 @@ describe('a large push', () => {
       clearInterval(timer)
     }
     expect(putCalls).toHaveLength(pieces.length)
-    expect(mostWhileUploading).toBeLessThanOrEqual(32)
+    expect(mostAhead).toBeLessThanOrEqual(32)
   })
 
   it('sends a PUT that fails twice again after a pause', async () => {
@@ -791,7 +793,7 @@ describe('a large push', () => {
     expect(seen[0]).not.toHaveProperty('keep')
   })
 
-  it('reports progress at most four times a second', async () => {
+  it('reports progress at most four times a second within a stage, and a new stage at once', async () => {
     const { cut } = makeCut(40)
     const calls: { sentBytes: number; stage: string }[] = []
     const times: number[] = []
@@ -807,7 +809,9 @@ describe('a large push', () => {
     ).toEqual({ kind: 'applied' })
     expect(calls.length).toBeGreaterThan(0)
     expect(calls[0]?.stage).toBe('sending')
-    const gaps = times.slice(1).map((at, index) => at - (times[index] as number))
+    expect(calls.at(-1)?.stage).toBe('placing')
+    const sending = times.filter((_, index) => calls[index]?.stage === 'sending')
+    const gaps = sending.slice(1).map((at, index) => at - (sending[index] as number))
     for (const gap of gaps) expect(gap).toBeGreaterThanOrEqual(240)
     void started
   })

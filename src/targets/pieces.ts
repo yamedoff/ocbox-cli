@@ -250,7 +250,7 @@ const readExact = async (
  * round-trip, so reading 20,000 tiny files one at a time spends most of its time waiting; this
  * bounded read-ahead overlaps those reads without holding more than a few files' bytes.
  */
-export const PIECES_READ_AHEAD = 8
+export const PIECES_READ_AHEAD = 64
 /** The largest total size of read-ahead buffers held at once (one 8 MiB piece at minimum). */
 export const PIECES_READ_AHEAD_BYTES = PIECE_RAW_BYTES
 

@@ -52,7 +52,7 @@ const MAX_TRIES = 5
 /** How far a push that may replace edited files goes before it gives up. */
 const MAX_REPLACE_PATHS = 400
 const MAX_REPLACE_ROUNDS = 20
-/** At most four progress calls a second. */
+/** At most four progress calls a second within one stage. */
 const PROGRESS_MS = 250
 
 export const PATIENCE = {
@@ -169,13 +169,10 @@ export async function sendLarge({
     lastReport = now
     progress({ sentBytes, stage })
   }
-  /** Says where the push stands now, waiting a little when the last word was just said. */
-  const announce = async (stage: 'sending' | 'placing'): Promise<void> => {
-    if (progress === undefined) return
-    const wait = PROGRESS_MS - (Date.now() - lastReport)
-    if (wait > 0) await pause(wait, active)
+  /** Says at once that another stage began: the push does not wait for its own progress. */
+  const announce = (stage: 'sending' | 'placing'): void => {
     lastReport = Date.now()
-    progress({ sentBytes, stage })
+    progress?.({ sentBytes, stage })
   }
 
   const first: { pieces: First; large: First } = {
@@ -335,7 +332,7 @@ export async function sendLarge({
   const upload = async (
     only?: ReadonlySet<string>,
   ): Promise<{ readonly head?: { readonly fingerprint: string } }> => {
-    await announce('sending')
+    announce('sending')
     const iterator = cut()[Symbol.asyncIterator]()
     let head: { readonly fingerprint: string } | undefined
     /** Ends at once when stopped, even while the cutter is still reading a piece. */
@@ -364,13 +361,16 @@ export async function sendLarge({
       readonly pieces: Piece[]
       readonly bytes: Map<string, Buffer>
     }
-    /** Reads one group, of at most 16 pieces or 32 MiB, with its bytes; `end` at the cutter's end. */
+    /** The first piece goes at once and the groups grow from there, so sending starts while the
+     * rest is still being cut. */
+    let most = 1
+    /** Reads one group, of at most `most` pieces or 32 MiB, with its bytes; `end` at the cutter's end. */
     const takeGroup = async (): Promise<{ readonly group: Group; readonly end: boolean }> => {
       const group: Group = { pieces: [], bytes: new Map() }
       let bytes = 0
       for (;;) {
         // A full group stops before the next piece is read: nothing is read ahead.
-        if (group.pieces.length >= MAX_PIECES || bytes > MAX_GROUP_BYTES - MAX_PIECE_BYTES)
+        if (group.pieces.length >= most || bytes > MAX_GROUP_BYTES - MAX_PIECE_BYTES)
           return { group, end: false }
         const next = await withStop(iterator.next())
         if (next.done === true) return { group, end: true }
@@ -434,6 +434,7 @@ export async function sendLarge({
         active.throwIfAborted()
         const { group, end } = await takeGroup()
         if (group.pieces.length > 0) launch(group)
+        most = Math.min(MAX_PIECES, most * 2)
         if (end) break
       }
       while (tasks.size > 0) await Promise.race(tasks)
@@ -467,7 +468,7 @@ export async function sendLarge({
       if (denied.length === 0) return true
       throw new Refused(denied, error.versions)
     }
-    await announce('placing')
+    announce('placing')
     for (;;) {
       signal.throwIfAborted()
       if (head === undefined)

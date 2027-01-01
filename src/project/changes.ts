@@ -1,5 +1,6 @@
 import { createReadStream } from 'node:fs'
 import { join } from 'node:path'
+import { Readable } from 'node:stream'
 import type { Changes, FileRemoval, FileWrite, Hash, WholeProject } from '../targets/contract.js'
 import type { Scan, SentFile } from './scan.js'
 import { versionsSent } from './sent.js'
@@ -15,7 +16,11 @@ function wholeProject(root: string, scan: Scan, known: Known, replace: boolean):
         size: file.size,
         hash: file.hash,
         executable: file.executable,
-        open: () => createReadStream(join(root, path)),
+        // Opening a file again is the slow part, so what the scan kept is not read twice.
+        open: () =>
+          file.content === undefined
+            ? createReadStream(join(root, path))
+            : Readable.from([file.content]),
       }))
     },
     get keep() {
