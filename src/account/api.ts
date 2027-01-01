@@ -5,6 +5,12 @@ import { type LiveEvent, readEvents } from './live.js'
 import { AccountError, accessToken, apiAddress, type Environment, notConnected } from './sign-in.js'
 import { tooOld, USER_AGENT } from './version.js'
 
+/** A file as the box has it, or `null` when the box deleted it. */
+export interface FileVersion {
+  readonly path: string
+  readonly base: string | null
+}
+
 /** The service answered with a refusal. */
 export class ApiError extends AccountError {
   constructor(
@@ -14,6 +20,8 @@ export class ApiError extends AccountError {
     message: string,
     /** The files the refusal is about, when it names some. */
     readonly paths: readonly string[] = [],
+    /** What the box holds of those files, when the refusal names it. */
+    readonly versions: readonly FileVersion[] = [],
   ) {
     super(message)
   }
@@ -137,6 +145,7 @@ function refusal(status: number, text: string): ApiError {
         message: string
         nextStep?: string
         conflictPaths?: readonly string[]
+        conflictVersions?: readonly FileVersion[]
       }
     }
     if (typeof error.message === 'string')
@@ -145,6 +154,7 @@ function refusal(status: number, text: string): ApiError {
         error.reasonCode ?? error.code,
         [error.message, error.nextStep].filter(Boolean).join(' '),
         error.conflictPaths,
+        error.conflictVersions,
       )
   } catch {
     // Not from the service itself; the status is all there is.

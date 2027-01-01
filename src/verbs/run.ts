@@ -3,6 +3,7 @@ import { shellJoinArgv } from '../platform/shell-quote.js'
 import { runOnMachine } from '../project/run.js'
 import { parseOptions, UsageError } from './options.js'
 import { count, currentProject, note, openPlace, refused } from './project.js'
+import { progressLine } from './progress.js'
 
 export const HELP = `Send your edits to a machine and run a command there
 
@@ -37,6 +38,7 @@ export async function run(args: readonly string[], signal: AbortSignal): Promise
       signal,
       stdout: (chunk) => void process.stdout.write(chunk),
       stderr: (chunk) => void process.stderr.write(chunk),
+      progress: progressLine(),
       sent: ({ written, first }) => {
         if (first) note(`sent ${count(written)} to ${name}`)
       },

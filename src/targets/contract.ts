@@ -12,7 +12,10 @@ export type Hash = string
 export interface FileWrite {
   /** Relative to the project, with forward slashes. */
   readonly path: string
-  readonly content: Buffer
+  /** The file's size; a target may weigh it without reading the bytes. */
+  readonly size: number
+  /** The file's bytes. Fails with a TargetError when the file is not the one with `hash` any more. */
+  read(): Promise<Buffer>
   readonly hash: Hash
   readonly executable: boolean
   /**
@@ -27,9 +30,25 @@ export interface FileRemoval {
   readonly base: Hash | 'any'
 }
 
+export interface WholeProject {
+  readonly files: readonly {
+    readonly path: string
+    readonly size: number
+    readonly hash: Hash
+    readonly executable: boolean
+    open(): NodeJS.ReadableStream
+  }[]
+  /** Paths left out here; the machine leaves them as they are. */
+  readonly keep: readonly string[]
+  /** Whether the machine may hold `hash` of `path` from a push of this computer. */
+  sentBefore(path: string, hash: Hash | null): boolean
+}
+
 export interface Changes {
   readonly write: readonly FileWrite[]
   readonly remove: readonly FileRemoval[]
+  /** The whole project, for a machine that takes it at once instead of the changes. */
+  readonly whole?: WholeProject
 }
 
 export interface RunRequest {
@@ -45,6 +64,11 @@ export interface RunRequest {
   applied(): void
   stdout(chunk: Uint8Array): void
   stderr(chunk: Uint8Array): void
+  /**
+   * What is happening while the files are sent, as a line for a person watching, or `undefined`
+   * when it is over. Shown only on a terminal, and only after it has taken a while.
+   */
+  progress?(text: string | undefined): void
 }
 
 export type RunOutcome =

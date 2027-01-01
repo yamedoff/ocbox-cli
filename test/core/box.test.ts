@@ -9,7 +9,7 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs'
-import { createServer, type Server, type ServerResponse } from 'node:http'
+import type { Server, ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -32,20 +32,7 @@ import { runOnMachine } from '../../src/project/run.js'
 import { hashOf } from '../../src/project/scan.js'
 import { openBox, PATIENCE, sshConfig } from '../../src/targets/box.js'
 import { type Changes, type RunOutcome, TargetError } from '../../src/targets/contract.js'
-
-interface Call {
-  readonly line: string
-  readonly token: string
-  readonly key: string | undefined
-  readonly accept: string | undefined
-  /** The position a live answer goes on from. */
-  readonly after: string | undefined
-  readonly body: Record<string, unknown>
-}
-type Answer =
-  | readonly [status: number, body: unknown]
-  | 'silence'
-  | ((live: ServerResponse) => void)
+import { type Answer, type Call, startLocalService } from './local-service.js'
 
 let server: Server
 let calls: Call[]
@@ -56,40 +43,14 @@ let environment: Record<string, string>
 beforeEach(async () => {
   home = realpathSync(mkdtempSync(join(tmpdir(), 'ocbox-box-')))
   calls = []
-  server = createServer((request, response) => {
-    let text = ''
-    request.on('data', (chunk) => {
-      text += chunk
-    })
-    request.on('end', () => {
-      const form = request.headers['content-type'] === 'application/x-www-form-urlencoded'
-      const call: Call = {
-        line: `${request.method} ${request.url}`,
-        token: request.headers.authorization ?? '',
-        key: request.headers['idempotency-key'] as string | undefined,
-        accept: request.headers.accept,
-        after: request.headers['last-event-id'] as string | undefined,
-        body: form ? Object.fromEntries(new URLSearchParams(text)) : JSON.parse(text || '{}'),
-      }
-      calls.push(call)
-      const said = answer(call)
-      if (said === 'silence') return
-      if (typeof said === 'function') {
-        response.writeHead(202, { 'content-type': 'text/event-stream; charset=utf-8' })
-        said(response)
-        return
-      }
-      response.writeHead(said[0], { 'content-type': 'application/json', 'retry-after': '0' })
-      response.end(JSON.stringify(said[1]))
-    })
-  })
-  await new Promise<void>((resolve) => void server.listen(0, '127.0.0.1', resolve))
+  const service = await startLocalService({ calls, answer: (call) => answer(call) })
+  server = service.server
   environment = {
     HOME: home,
     USERPROFILE: home,
     LOCALAPPDATA: home,
     XDG_STATE_HOME: home,
-    OCBOX_API_URL: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    OCBOX_API_URL: service.base,
     OCBOX_TOKEN: 'given',
   }
 })
@@ -159,10 +120,19 @@ function project(): string {
   return root
 }
 
-const file = (path: string, base: string | null) => {
-  const content = Buffer.from(path)
-  return { path, content, hash: hashOf(content), executable: path.endsWith('.sh'), base }
+/** A FileWrite for a test: the bytes are in memory and read every time they are asked for. */
+const written = (path: string, content: string | Buffer, base: string | null = null) => {
+  const bytes = Buffer.from(content)
+  return {
+    path,
+    size: bytes.length,
+    read: () => Promise.resolve(bytes),
+    hash: hashOf(bytes),
+    executable: path.endsWith('.sh'),
+    base,
+  }
 }
+const file = (path: string, base: string | null) => written(path, path, base)
 
 describe('a hosted box', () => {
   it('sends small edits and the command in one request', async () => {
@@ -311,7 +281,7 @@ describe('a hosted box', () => {
         refuse(422, 'api_source_files_invalid'),
         [413, 'too large'] as const,
       ]) {
-        calls = []
+        calls.length = 0
         service(() => said)
         await expect(run({ write: many })).rejects.toThrow()
         // Between the two it asks whether this version is still supported.
@@ -321,10 +291,10 @@ describe('a hosted box', () => {
 
     it('uses SSH at once for what is too large for a request', async () => {
       service(taken)
-      const large = { ...file('large', null), content: Buffer.alloc(2 * 1024 * 1024 + 1) }
+      const large = written('large', Buffer.alloc(2 * 1024 * 1024 + 1))
       const lots = Array.from({ length: 201 }, (_, at) => file(`f${at}`, null))
       for (const write of [[large], lots]) {
-        calls = []
+        calls.length = 0
         await expect(run({ write })).rejects.toThrow()
         expect(lines()).toEqual([SSH])
       }
@@ -836,7 +806,7 @@ describe('a hosted box', () => {
           await go()
           writeFileSync(join(root, 'a.txt'), 'two')
           writeFileSync(join(root, 'new.txt'), 'two')
-          calls = []
+          calls.length = 0
           fate = how
           const failed = await go().catch((error: unknown) => error)
           expect(failed).toBeInstanceOf(TargetError)

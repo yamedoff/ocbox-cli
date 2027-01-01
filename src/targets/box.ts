@@ -14,7 +14,9 @@ import { readBoxFiles } from './box-files.js'
 import {
   type Changes,
   type ConnectOptions,
+  type FileRemoval,
   type FileWrite,
+  type Hash,
   type Machine,
   type MachineFile,
   type OpenTarget,
@@ -22,8 +24,11 @@ import {
   type RunOutcome,
   type RunRequest,
   TargetError,
+  type WholeProject,
 } from './contract.js'
+import { PIECES_MAX_FILES, PIECES_MAX_TOTAL_BYTES, piecesPath } from './pieces.js'
 import { ShellMachine } from './shell-machine.js'
+import { sendWhole, type WholeOutcome } from './whole.js'
 
 const FOLDER = '~/workspace'
 /** The service's own limits for files that travel with a command. */
@@ -42,6 +47,10 @@ const OUTCOME_UNKNOWN = 'source_push_outcome_unknown'
 const PUSH_ATTEMPTS = 3
 /** Not a request the service knows, as with an older one, or one it finds too large. */
 const NOT_TAKEN = [400, 404, 413, 422]
+/** A whole project above this, with changes under a tenth of it, is cheaper over SSH. */
+const LARGE_PROJECT_BYTES = 256 * 1024 * 1024
+/** Removals before a large push go over the direct road, this many paths at a time. */
+const REMOVALS_AT_ONCE = 200
 
 const REFUSED = 'ocb: the command did not run: '
 const REFUSED_EXIT = 97
@@ -96,35 +105,55 @@ interface SshAccess {
   readonly token: string
 }
 
-function sendable(files: readonly FileWrite[]) {
-  return files.map(({ path, content, executable, base }) => ({
-    path,
-    content: content.toString('base64'),
-    mode: executable ? 0o755 : 0o644,
-    ...(base === 'any' ? {} : { base }),
-  }))
+interface Sent {
+  readonly path: string
+  readonly content: string
+  readonly mode: number
+  readonly base?: Hash | null
+  readonly encoding?: 'base64'
 }
-/** The same for files that go with a command, which may also be text there. */
-const withCommand = (files: readonly FileWrite[]) =>
-  sendable(files).map((file) => ({ ...file, encoding: 'base64' }))
 
-/** Whether the files and the command fit in one web request. */
-function fitsOneRequest({ changes }: RunRequest, command: string): boolean {
+/** The files as the service takes them; read one after the other, so a failure stops the rest. */
+async function sendable(files: readonly FileWrite[]): Promise<Sent[]> {
+  const sent: Sent[] = []
+  for (const { path, read, executable, base } of files)
+    sent.push({
+      path,
+      content: (await read()).toString('base64'),
+      mode: executable ? 0o755 : 0o644,
+      ...(base === 'any' ? {} : { base }),
+    })
+  return sent
+}
+
+/** The same for files that go with a command, which may also be text there. */
+const withCommand = async (files: readonly FileWrite[]): Promise<Sent[]> =>
+  (await sendable(files)).map((file) => ({ ...file, encoding: 'base64' }))
+
+/** What `fitsOneRequest` read to measure, so the command sends the same files without reading again. */
+type Packed = { readonly files: readonly Sent[] }
+
+/** Whether the files and the command fit in one web request. Reads nothing when the sizes say no. */
+async function fitsOneRequest(
+  { changes }: RunRequest,
+  command: string,
+): Promise<Packed | undefined> {
   const { write, remove } = changes
   // The request can write files but not remove them.
-  if (remove.length > 0 || write.length > MAX_FILES) return false
+  if (remove.length > 0 || write.length > MAX_FILES) return undefined
   const size = Buffer.byteLength(command)
-  if (size > MAX_COMMAND) return false
-  if (write.length === 0) return true
-  if (write.reduce((sum, { content }) => sum + content.length, 0) > 1024 * 1024) return false
-  const packed = Math.ceil(deflateSync(JSON.stringify(withCommand(write))).length / 3) * 4
-  return packed <= MAX_PACKED && packed + size <= MAX_PACKED_AND_COMMAND
+  if (size > MAX_COMMAND) return undefined
+  if (write.length === 0) return { files: [] }
+  if (write.reduce((sum, file) => sum + file.size, 0) > 1024 * 1024) return undefined
+  const files = await withCommand(write)
+  const packed = Math.ceil(deflateSync(JSON.stringify(files)).length / 3) * 4
+  return packed <= MAX_PACKED && packed + size <= MAX_PACKED_AND_COMMAND ? { files } : undefined
 }
 
 /** Whether the service takes these changes in one request of their own, before the command. */
 function fitsOnePush({ write, remove }: Changes): boolean {
   const count = write.length + remove.length
-  const size = write.reduce((sum, { content }) => sum + content.length, 0)
+  const size = write.reduce((sum, { size }) => sum + size, 0)
   return count > 0 && count <= MAX_CHANGES && size <= MAX_CHANGES_BYTES
 }
 
@@ -151,7 +180,8 @@ class Box implements Machine {
       request.folder === ''
         ? request.command
         : `cd ${shellQuote(request.folder)} || exit\n${request.command}`
-    if (!fitsOneRequest(request, command)) {
+    const together = await fitsOneRequest(request, command)
+    if (together === undefined) {
       const sent =
         Buffer.byteLength(command) > MAX_COMMAND ? 'elsewhere' : await this.#push(request)
       if (sent === 'elsewhere')
@@ -165,7 +195,7 @@ class Box implements Machine {
 
     const { write } = request.changes
     const key = randomUUID()
-    const body = { command, ...(write.length === 0 ? {} : { files: withCommand(write) }) }
+    const body = { command, ...(write.length === 0 ? {} : { files: together.files }) }
     /** Whether the service may have the command, although it gave no answer about it. */
     let sent = false
     const asked = async (ask: () => Promise<Started>, signal?: AbortSignal): Promise<Started> => {
@@ -241,8 +271,20 @@ class Box implements Machine {
    * Sends the changes alone. The box takes all of them or none. `elsewhere`: it took none and SSH
    * has to do it, because they are too large, or the box or the service does not offer this.
    */
-  async #push({ changes, signal }: RunRequest): Promise<RunOutcome | 'applied' | 'elsewhere'> {
-    if (!fitsOnePush(changes)) return 'elsewhere'
+  async #push(request: RunRequest): Promise<RunOutcome | 'applied' | 'elsewhere'> {
+    if (!fitsOnePush(request.changes)) return this.#pushLarge(request)
+    return this.#pushFiles(request.changes, request.signal)
+  }
+
+  /**
+   * Sends what `fitsOnePush` allows: files and removals, or removals alone. The box takes all of
+   * them or none.
+   */
+  async #pushFiles(
+    { write, remove }: Pick<Changes, 'write' | 'remove'>,
+    signal: AbortSignal,
+  ): Promise<RunOutcome | 'applied' | 'elsewhere'> {
+    const files = await sendable(write)
     const key = randomUUID()
     const push = () =>
       // Not stopped halfway: whether the files arrived must be known, or the next run would take
@@ -252,8 +294,8 @@ class Box implements Machine {
         `sessions/${this.#box}/source/files`,
         {
           body: {
-            files: sendable(changes.write),
-            remove: changes.remove.map(({ path, base }) => ({
+            files,
+            remove: remove.map(({ path, base }) => ({
               path,
               ...(base === 'any' ? {} : { base }),
             })),
@@ -289,6 +331,59 @@ class Box implements Machine {
     }
     throw new TargetError(
       'The box did not confirm that it took the files, so the command did not run. Run it again: ocbox then finds out what arrived.',
+    )
+  }
+
+  /**
+   * The changes do not fit one push: sends the whole project in pieces when that is cheaper, after
+   * any removals. `elsewhere` when the changes are small beside a large project, the project is
+   * beyond the limits, or the service does not take it this way.
+   */
+  async #pushLarge(request: RunRequest): Promise<RunOutcome | 'applied' | 'elsewhere'> {
+    const { changes, signal } = request
+    const whole = changes.whole
+    if (whole === undefined) return 'elsewhere'
+    const files = whole.files
+    const bytes = files.reduce((sum, file) => sum + file.size, 0)
+    const changed = changes.write.reduce((sum, file) => sum + file.size, 0)
+    if (bytes > LARGE_PROJECT_BYTES && changed * 10 < bytes) return 'elsewhere'
+    if (files.length > PIECES_MAX_FILES || bytes > PIECES_MAX_TOTAL_BYTES) return 'elsewhere'
+    if (!files.every((file) => piecesPath(file.path))) return 'elsewhere'
+    const removal = await this.#removeFirst(changes.remove, signal)
+    if (removal !== 'applied') return removal
+    const outcome = await this.#sendWhole(whole, request)
+    if (outcome.kind === 'applied') return 'applied'
+    if (outcome.kind === 'refused') return { kind: 'refused', paths: outcome.paths }
+    return 'elsewhere'
+  }
+
+  /** Removes paths in groups of at most `REMOVALS_AT_ONCE`, over the direct road. */
+  async #removeFirst(
+    remove: readonly FileRemoval[],
+    signal: AbortSignal,
+  ): Promise<RunOutcome | 'applied' | 'elsewhere'> {
+    for (let at = 0; at < remove.length; at += REMOVALS_AT_ONCE) {
+      const group = remove.slice(at, at + REMOVALS_AT_ONCE)
+      const sent = await this.#pushFiles({ write: [], remove: group }, signal)
+      if (sent !== 'applied') return sent
+    }
+    return 'applied'
+  }
+
+  /** Sends the whole project in pieces with `sendWhole`, waking a stopped box. */
+  #sendWhole(whole: WholeProject, request: RunRequest): Promise<WholeOutcome> {
+    const { signal } = request
+    return this.#awake(
+      () =>
+        sendWhole({
+          api: this.#api,
+          box: this.#box,
+          whole,
+          mayReplace: whole.sentBefore,
+          signal,
+          ...(request.progress === undefined ? {} : { progress: request.progress }),
+        }),
+      signal,
     )
   }
 
@@ -353,7 +448,7 @@ class Box implements Machine {
     if (!(error instanceof AccountError)) return error
     const message = `${error.message}\n${this.#look()}`
     return error instanceof ApiError
-      ? new ApiError(error.status, error.reason, message, error.paths)
+      ? new ApiError(error.status, error.reason, message, error.paths, error.versions)
       : new AccountError(message)
   }
 

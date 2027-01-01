@@ -1,22 +1,56 @@
-import type { Changes, FileRemoval, FileWrite, Hash } from '../targets/contract.js'
+import { createReadStream } from 'node:fs'
+import { join } from 'node:path'
+import { Readable } from 'node:stream'
+import type { Changes, FileRemoval, FileWrite, Hash, WholeProject } from '../targets/contract.js'
 import type { Scan, SentFile } from './scan.js'
+import { versionsSent } from './sent.js'
 
-/** What the machine needs to match this computer. `replace` skips the check on what it holds. */
+type Known = Parameters<typeof versionsSent>[0]
+
+/** The whole project, built on first use so an ordinary edit reads nothing extra. */
+function wholeProject(root: string, scan: Scan, known: Known, replace: boolean): WholeProject {
+  return {
+    get files() {
+      return [...scan.files].map(([path, file]) => ({
+        path,
+        size: file.size,
+        hash: file.hash,
+        executable: file.executable,
+        // Opening a file again is the slow part, so what the scan kept is not read twice.
+        open: () =>
+          file.content === undefined
+            ? createReadStream(join(root, path))
+            : Readable.from([file.content]),
+      }))
+    },
+    get keep() {
+      return scan.skipped.map(({ path }) => path).toSorted()
+    },
+    sentBefore: (path, hash) =>
+      replace || hash === null || versionsSent(known, path).some((version) => version === hash),
+  }
+}
+
+/**
+ * What the machine needs to match this computer. `replace` skips the check on what it holds.
+ * `root` and `known` fill `whole` lazily; without them there is no whole project to send.
+ */
 export function changesToSend(
   scan: Scan,
   sent: ReadonlyMap<string, SentFile>,
   replace = false,
+  root?: string,
+  known: Known = { files: sent, unclear: [] },
 ): Changes {
   const write: FileWrite[] = []
   const remove: FileRemoval[] = []
   for (const [path, file] of scan.files) {
     const before = sent.get(path)
     if (before?.hash === file.hash && before.executable === file.executable) continue
-    // The scan reads every file it does not recognise, so a changed one always has its bytes.
-    if (file.content === undefined) throw new Error(`No content was read for ${path}`)
     write.push({
       path,
-      content: file.content,
+      size: file.size,
+      read: () => scan.read(path),
       hash: file.hash,
       executable: file.executable,
       base: replace ? 'any' : (before?.hash ?? null),
@@ -24,7 +58,11 @@ export function changesToSend(
   }
   for (const [path, before] of sent)
     if (!scan.files.has(path)) remove.push({ path, base: replace ? 'any' : before.hash })
-  return { write, remove }
+  return {
+    write,
+    remove,
+    ...(root === undefined ? {} : { whole: wholeProject(root, scan, known, replace) }),
+  }
 }
 
 /**
@@ -39,10 +77,13 @@ export function changesInDoubt(
   sent: ReadonlyMap<string, SentFile>,
   doubts: readonly ReadonlyMap<string, Hash | null>[],
   replace = false,
+  root?: string,
+  known: Known = { files: sent, unclear: doubts.map((left, at) => ({ id: String(at), left })) },
 ): readonly Changes[] {
   const doubted = new Set(doubts.flatMap((left) => [...left.keys()]))
   const certain = new Map([...sent].filter(([path]) => !doubted.has(path)))
   const { write, remove } = changesToSend(scan, certain, replace)
+  const whole = root === undefined ? undefined : wholeProject(root, scan, known, replace)
   const tried = new Set<string>()
   const guesses = [new Map<string, Hash | null>(), ...doubts].flatMap((left): Changes[] => {
     const held = (path: string) => left.get(path) ?? (left.has(path) ? null : sent.get(path)?.hash)
@@ -62,6 +103,7 @@ export function changesInDoubt(
           replace || !doubted.has(file.path) ? file : { ...file, base: held(file.path) ?? null },
         ),
         remove: [...remove, ...gone],
+        ...(whole === undefined ? {} : { whole }),
       },
     ]
   })

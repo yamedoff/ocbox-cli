@@ -53,6 +53,7 @@ Then work:
 | | |
 | --- | --- |
 | `ocbox run <command>` | Send your edits and run a command there |
+| `ocbox push <right>` | Send the whole project to a box, with a push right from the service |
 | `ocbox pull` | Bring files that changed there back |
 | `ocbox ssh` | Open a shell in the project's folder there |
 | `ocbox claude`, `ocbox codex` | Work with an AI agent there, with your own subscription |
