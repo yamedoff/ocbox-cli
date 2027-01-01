@@ -513,6 +513,7 @@ describe('the file record', () => {
           },
         ],
       ]),
+      ['a.txt'],
     )
     const path = join(state, 'read-record.json')
     expect(statSync(path).mode & 0o777).toBe(0o600)
@@ -638,7 +639,7 @@ describe('the file record', () => {
       const records = new FileRecords(state, root)
       const scan = await scanProject(root, new Map(), { records })
       expect(scan.files.get('b.txt')?.hash).toBe(sha(Buffer.from('two')))
-      expect(() => records.rememberScan(scan.rows ?? new Map())).not.toThrow()
+      expect(() => records.rememberScan(scan.rows ?? new Map(), scan.files.keys())).not.toThrow()
     } finally {
       chmodSync(state, 0o700)
     }

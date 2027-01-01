@@ -48,7 +48,10 @@ export interface Scan {
    * changed since the scan.
    */
   read(path: string): Promise<Buffer>
-  /** Rows of the files that are settled and may be kept in the project's read record. */
+  /**
+   * Rows of the files read by this scan whose stamps are settled, for the read record. Files
+   * taken from the record are not here: their row stays as it was.
+   */
   readonly rows?: ReadonlyMap<string, ScannedRow>
   /** The project's read record, when the scan was given one. */
   readonly records?: FileRecords
@@ -161,12 +164,7 @@ export async function scanProject(
           modified: modified < started - 2_000 ? modified : 0,
           fromRecord: true,
         })
-        rows.set(path, {
-          stamp,
-          sha256: held.sha256,
-          executable: held.executable,
-          parts: held.parts,
-        })
+        // The row stays as it is in the record: nothing about it changed.
         return
       }
       // The record knows this file and its stamps differ: it was edited, even if its time was put
@@ -193,8 +191,9 @@ export async function scanProject(
     executable: boolean,
     size: number,
   ): Promise<ScannedRow | undefined> => {
-    // The moment of the lstat taken after the read: both times must be 20 ms (or 2 s on a
-    // coarse clock) older than this, so an edit in the same tick cannot hide behind them.
+    // The moment of the lstat taken after the read: both times must be at least 20 ms (or 2 s
+    // on a coarse clock) older than this, so an edit in the same tick cannot hide behind them.
+    // The moment is taken just before the lstat, the stricter reading of "the moment of it".
     const moment = nowNs()
     const after = lstatSync(entry.statPath, { bigint: true, throwIfNoEntry: false })
     if (after === undefined || Number(after.size) !== size) return undefined

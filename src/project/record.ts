@@ -235,41 +235,64 @@ export class FileRecords {
     entries: readonly PiecesListFile[],
     pieces: readonly PiecesPiece[],
   ): void {
-    const byPath = new Map<string, PiecesListFile>()
-    for (const entry of entries) byPath.set(entry.path, entry)
     const next = new Map<string, FileRecord>()
-    for (const [path, row] of rows) {
-      const entry = byPath.get(path)
-      if (entry === undefined) continue
-      if (entry.sha256 !== row.sha256 || entry.size !== Number(row.stamp.size)) continue
-      if (entry.mode !== (row.executable ? 493 : 420)) continue
+    for (const entry of entries) {
+      const path = entry.path
+      if (!partsFit(entry.parts, pieces)) continue
       const parts: readonly (readonly [number, number, number])[] = entry.parts.map(
         ([piece, offset, length]) => [piece, offset, length],
       )
-      if (!partsFit(parts, pieces)) continue
-      const old = this.files.get(path)
-      if (
-        old !== undefined &&
-        sameStamp(old, row.stamp) &&
-        old.sha256 === row.sha256 &&
-        old.executable === row.executable &&
-        sameParts(old.parts, parts)
-      ) {
-        next.set(path, old)
+      const fresh = rows.get(path)
+      if (fresh !== undefined) {
+        if (fresh.sha256 !== entry.sha256 || entry.size !== Number(fresh.stamp.size)) continue
+        if (entry.mode !== (fresh.executable ? 493 : 420)) continue
+        const old = this.files.get(path)
+        if (
+          old !== undefined &&
+          sameStamp(old, fresh.stamp) &&
+          old.sha256 === fresh.sha256 &&
+          old.executable === fresh.executable &&
+          sameParts(old.parts, parts)
+        ) {
+          next.set(path, old)
+          continue
+        }
+        next.set(path, {
+          ...fresh.stamp,
+          sha256: fresh.sha256,
+          executable: fresh.executable,
+          parts,
+        })
         continue
       }
-      next.set(path, { ...row.stamp, sha256: row.sha256, executable: row.executable, parts })
+      // A file taken from the record unchanged: its stamps and hash stay, its parts are new.
+      const old = this.files.get(path)
+      if (old === undefined) continue
+      if (entry.sha256 !== old.sha256 || entry.size !== Number(old.size)) continue
+      if (entry.mode !== (old.executable ? 493 : 420)) continue
+      if (sameParts(old.parts, parts)) next.set(path, old)
+      else next.set(path, { ...old, parts })
     }
     this.#save(next, pieces)
   }
 
   /**
    * Keeps what a scan found when no cut was made (an ordinary `ocbox run` with a small change):
-   * the stamps and hashes, with the parts of the cut before while the content is the same.
+   * the stamps and hashes, with the parts of the cut before while the content is the same. Files
+   * taken from the record keep their rows; paths the project no longer has are dropped.
    */
-  rememberScan(rows: ReadonlyMap<string, ScannedRow>): void {
+  rememberScan(
+    rows: ReadonlyMap<string, ScannedRow>,
+    paths: Iterable<string>,
+  ): void {
     const next = new Map<string, FileRecord>()
-    for (const [path, row] of rows) {
+    for (const path of paths) {
+      const row = rows.get(path)
+      if (row === undefined) {
+        const old = this.files.get(path)
+        if (old !== undefined) next.set(path, old)
+        continue
+      }
       const old = this.files.get(path)
       // A cut may have saved new parts for the same content meanwhile; those stay.
       if (
