@@ -1,5 +1,5 @@
 import type { Api } from '../account/api.js'
-import { type WholeProject, TargetError } from './contract.js'
+import { TargetError, type WholeProject } from './contract.js'
 import { type LargeOutcome, sendLarge } from './large-push.js'
 import {
   cutPieces,

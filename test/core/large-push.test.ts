@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { Api } from '../../src/account/api.js'
 import { closeConnections } from '../../src/account/http.js'
 import { TargetError } from '../../src/targets/contract.js'
-import { type CutEvent, PATIENCE, sendLarge } from '../../src/targets/large-push.js'
+import { type CutEvent, INSIDE, PATIENCE, sendLarge } from '../../src/targets/large-push.js'
 
 interface ServiceCall {
   readonly line: string
@@ -47,6 +47,8 @@ let mostPuts = 0
 let environment: Record<string, string>
 
 beforeEach(async () => {
+  // Every piece is uploaded, except in the tests of what goes inside the request.
+  Object.assign(INSIDE, { wholeBytes: 0, tailBytes: 0 })
   serviceCalls = []
   putCalls = []
   stored = new Map()
@@ -103,12 +105,14 @@ beforeEach(async () => {
 
 afterEach(() => {
   Object.assign(PATIENCE, patience)
+  Object.assign(INSIDE, inside)
   server.closeAllConnections()
   server.close()
   closeConnections()
 })
 
 const patience = { ...PATIENCE }
+const inside = { ...INSIDE }
 
 /** The service's own answers: pieces and the large push, in the simplest way. */
 function answerService(call: ServiceCall, response: ServerResponse): void {
@@ -185,6 +189,13 @@ async function push(options: {
   })
 }
 
+/** The hashes of the pieces that came inside one call, each checked against its bytes. */
+const broughtBy = (call: ServiceCall | undefined): string[] =>
+  ((call?.body['inline'] ?? []) as readonly { hash: string; content: string }[]).map((one) => {
+    expect(hashOf(Buffer.from(one.content, 'base64'))).toBe(one.hash)
+    return one.hash
+  })
+
 const pieceCalls = () => serviceCalls.filter((call) => call.line.endsWith('/source/pieces'))
 const largeCalls = () => serviceCalls.filter((call) => call.line.endsWith('/source/large'))
 
@@ -228,7 +239,7 @@ describe('a large push', () => {
     expect(asked.filter((h) => h === pieces[5]?.hash)).toHaveLength(1)
     expect(mostPuts).toBeLessThanOrEqual(8)
     // The first piece does not wait for the others to be cut.
-    expect((pieceCalls()[0]?.body['pieces'] as readonly unknown[]).length).toBe(1)
+    expect(pieceCalls()[0]?.body['pieces']).toHaveLength(1)
     // No group has more than 16 pieces.
     for (const call of pieceCalls()) {
       expect((call.body['pieces'] as readonly unknown[]).length).toBeLessThanOrEqual(16)
@@ -436,6 +447,61 @@ describe('a large push', () => {
     await expect(push({ cut })).rejects.toThrow(
       'The box stopped taking the files. Run it again: what arrived is kept.',
     )
+  })
+
+  it('brings a small project inside the request, and uploads nothing', async () => {
+    Object.assign(INSIDE, inside)
+    const { cut, pieces } = makeCut(4)
+    expect(await push({ cut })).toEqual({ kind: 'applied' })
+    expect(pieceCalls()).toHaveLength(0)
+    expect(putCalls).toHaveLength(0)
+    expect(largeCalls()).toHaveLength(1)
+    expect(broughtBy(largeCalls()[0]).sort()).toEqual(pieces.map(({ hash }) => hash).sort())
+  })
+
+  it('uploads a larger project and brings only its last small pieces inside', async () => {
+    Object.assign(INSIDE, { wholeBytes: 2048, tailBytes: 2048 })
+    const { cut, pieces } = makeCut(12)
+    expect(await push({ cut })).toEqual({ kind: 'applied' })
+    const brought = broughtBy(largeCalls()[0])
+    expect(brought).toHaveLength(2)
+    expect(brought.sort()).toEqual(
+      pieces
+        .slice(-2)
+        .map(({ hash }) => hash)
+        .sort(),
+    )
+    // Everything else went up once, and nothing of what the request brought.
+    expect(putCalls.map((call) => hashOf(call.bytes)).sort()).toEqual(
+      pieces
+        .slice(0, -2)
+        .map(({ hash }) => hash)
+        .sort(),
+    )
+  })
+
+  it('uploads a piece that came inside when the box could not use it', async () => {
+    Object.assign(INSIDE, inside)
+    Object.assign(PATIENCE, { fetchPauseMs: 1 })
+    const { cut, pieces } = makeCut(3)
+    const lost = pieces[1]?.hash as string
+    let large = 0
+    onService = (call, response): Answer => {
+      if (!call.line.endsWith('/source/large')) return undefined
+      large += 1
+      if (large > 1) return undefined
+      response.writeHead(202, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({ state: 'upload', missing: [lost] }))
+      return 'handled'
+    }
+    expect(await push({ cut })).toEqual({ kind: 'applied' })
+    expect(putCalls.map((call) => hashOf(call.bytes))).toEqual([lost])
+    // The second call is the same push, without the bytes the box has by then.
+    expect(largeCalls()).toHaveLength(2)
+    expect(largeCalls()[1]?.headers['idempotency-key']).toBe(
+      largeCalls()[0]?.headers['idempotency-key'],
+    )
+    expect(largeCalls()[1]?.body).not.toHaveProperty('inline')
   })
 
   it('sends only the missing hashes after an upload answer, then carries on', async () => {

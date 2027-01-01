@@ -8,8 +8,8 @@ import { openSubscription } from '../remote-agent/subscription.js'
 import { keepTunnel, listenerLine } from '../remote-agent/tunnel.js'
 import { hasTerminal, runAttached } from '../targets/attached.js'
 import { parseOptions } from './options.js'
-import { connector, currentProject, note, openPlace, refused } from './project.js'
 import { progressLine } from './progress.js'
+import { connector, currentProject, note, openPlace, refused } from './project.js'
 
 export const help = (
   name: AgentName,

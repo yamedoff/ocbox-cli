@@ -17,7 +17,7 @@ import {
   TargetError,
   type WholeProject,
 } from '../../src/targets/contract.js'
-import { PATIENCE } from '../../src/targets/large-push.js'
+import { INSIDE, PATIENCE } from '../../src/targets/large-push.js'
 import { PIECES_MAX_FILES, PIECES_MAX_TOTAL_BYTES } from '../../src/targets/pieces.js'
 import {
   type Answer,
@@ -44,6 +44,8 @@ let onPut: (hash: string, bytes: Buffer) => boolean | Promise<boolean>
 const patience = { ...PATIENCE }
 
 beforeEach(async () => {
+  // Every piece is uploaded: what goes inside the request has its own tests.
+  Object.assign(INSIDE, { wholeBytes: 0, tailBytes: 0 })
   home = realpathSync(mkdtempSync(join(tmpdir(), 'ocbox-box-large-')))
   calls = []
   onService = () => undefined

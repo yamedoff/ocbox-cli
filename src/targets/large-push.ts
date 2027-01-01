@@ -47,6 +47,12 @@ const MAX_GROUP_BYTES = 32 * 1024 * 1024
 /** No piece is larger, so a group stops with this much left: no piece is ever read for a full group. */
 const MAX_PIECE_BYTES = 8 * 1024 * 1024
 const MAX_GROUPS = 2
+/**
+ * Pieces this small together go inside the last request: nothing is uploaded or fetched for them.
+ * In base64 they and the head stay under what one request may hold. The end of a larger project
+ * gets less, because the box may have most of it already.
+ */
+export const INSIDE = { wholeBytes: 1_500_000, tailBytes: 1024 * 1024 }
 const MAX_PUTS = 8
 const MAX_TRIES = 5
 /** How far a push that may replace edited files goes before it gives up. */
@@ -116,6 +122,12 @@ class Elsewhere {}
 interface Piece {
   readonly hash: string
   readonly stored: number
+}
+
+/** One piece with its bytes in base64, as it goes inside the request. */
+interface Inside {
+  readonly hash: string
+  readonly content: string
 }
 
 interface Address {
@@ -331,7 +343,10 @@ export async function sendLarge({
    */
   const upload = async (
     only?: ReadonlySet<string>,
-  ): Promise<{ readonly head?: { readonly fingerprint: string } }> => {
+  ): Promise<{
+    readonly head?: { readonly fingerprint: string }
+    readonly inside: readonly Inside[]
+  }> => {
     announce('sending')
     const iterator = cut()[Symbol.asyncIterator]()
     let head: { readonly fingerprint: string } | undefined
@@ -361,16 +376,22 @@ export async function sendLarge({
       readonly pieces: Piece[]
       readonly bytes: Map<string, Buffer>
     }
-    /** The first piece goes at once and the groups grow from there, so sending starts while the
-     * rest is still being cut. */
-    let most = 1
-    /** Reads one group, of at most `most` pieces or 32 MiB, with its bytes; `end` at the cutter's end. */
-    const takeGroup = async (): Promise<{ readonly group: Group; readonly end: boolean }> => {
+    /**
+     * Reads one group, of at most `most` pieces or 32 MiB, with its bytes; `end` at the cutter's
+     * end. It stops as soon as it holds more than `enough` bytes.
+     */
+    const takeGroup = async (
+      most: number,
+      enough = MAX_GROUP_BYTES,
+    ): Promise<{ readonly group: Group; readonly end: boolean }> => {
       const group: Group = { pieces: [], bytes: new Map() }
       let bytes = 0
       for (;;) {
         // A full group stops before the next piece is read: nothing is read ahead.
-        if (group.pieces.length >= most || bytes > MAX_GROUP_BYTES - MAX_PIECE_BYTES)
+        if (
+          group.pieces.length >= most ||
+          bytes > Math.min(enough, MAX_GROUP_BYTES - MAX_PIECE_BYTES)
+        )
           return { group, end: false }
         const next = await withStop(iterator.next())
         if (next.done === true) return { group, end: true }
@@ -408,6 +429,22 @@ export async function sendLarge({
       // Nothing of this group's bytes is kept once its uploads are over.
       bytes.clear()
     }
+    /** Takes the last pieces of the last group out of it, as many as fit inside the request. */
+    const takeInside = ({ pieces, bytes }: Group, room: number): readonly Inside[] => {
+      const inside: Inside[] = []
+      let left = room
+      for (;;) {
+        const last = pieces.at(-1)
+        const data = last === undefined ? undefined : bytes.get(last.hash)
+        if (last === undefined || data === undefined || data.length > left) return inside
+        if (inside.length === MAX_PIECES) return inside
+        left -= data.length
+        inside.push({ hash: last.hash, content: data.toString('base64') })
+        bytes.delete(last.hash)
+        pieces.pop()
+      }
+    }
+    let inside: readonly Inside[] = []
     const tasks = new Set<Promise<void>>()
     let failure: { readonly error: unknown } | undefined
     const launch = (group: Group): void => {
@@ -425,16 +462,22 @@ export async function sendLarge({
       tasks.add(task)
     }
     try {
-      for (;;) {
+      // The first group waits only until the project is known to be too large for one request. The
+      // groups grow from there, so sending starts while the rest is still being cut.
+      for (let round = 0; ; round += 1) {
         active.throwIfAborted()
         if (failure !== undefined) break
         // At most two groups in memory: stop reading until one is done.
         while (tasks.size >= MAX_GROUPS) await Promise.race(tasks)
         if (failure !== undefined) break
         active.throwIfAborted()
-        const { group, end } = await takeGroup()
+        const whole = round === 0 && only === undefined
+        const { group, end } = whole
+          ? await takeGroup(MAX_PIECES, INSIDE.wholeBytes)
+          : await takeGroup(Math.min(MAX_PIECES, 2 ** round))
+        if (end && only === undefined)
+          inside = takeInside(group, whole ? INSIDE.wholeBytes : INSIDE.tailBytes)
         if (group.pieces.length > 0) launch(group)
-        most = Math.min(MAX_PIECES, most * 2)
         if (end) break
       }
       while (tasks.size > 0) await Promise.race(tasks)
@@ -444,12 +487,14 @@ export async function sendLarge({
     }
     if (signal.aborted) throw signal.reason
     if (failure !== undefined) throw failure.error
-    return head === undefined ? {} : { head }
+    return { ...(head === undefined ? {} : { head }), inside }
   }
 
   try {
     const firstCut = await upload()
     let head = firstCut.head
+    /** Sent until the service answers: the box then has them, or names what it lacks. */
+    let inside = firstCut.inside
     let seen: { readonly pieces: number; readonly bytes: number } | undefined
     let lastGrew = Date.now()
     let uploadRounds = 0
@@ -477,7 +522,11 @@ export async function sendLarge({
       const listed = [...versions.entries()]
         .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
         .map(([path, base]) => ({ path, base }))
-      const payload = { ...body, ...(listed.length === 0 ? {} : { replace: listed }) }
+      const payload = {
+        ...body,
+        ...(listed.length === 0 ? {} : { replace: listed }),
+        ...(inside.length === 0 ? {} : { inline: inside }),
+      }
       let answer: LargeAnswer
       try {
         answer = await ask<LargeAnswer>(`${source}/large`, payload, {
@@ -486,7 +535,9 @@ export async function sendLarge({
           now: false,
           timeoutMs: PATIENCE.placeTimeoutMs,
         })
+        inside = []
       } catch (error) {
+        inside = []
         if (error instanceof Refused && replaceable(error)) {
           for (const { path, base } of error.versions) versions.set(path, base)
           replaceRounds += 1
