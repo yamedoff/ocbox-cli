@@ -17,6 +17,10 @@ const VERBS: Readonly<Record<VerbName, () => Promise<Verb>>> = {
     const { HELP, run } = await import('./run.js')
     return { help: HELP, run }
   },
+  push: async () => {
+    const { HELP, push } = await import('./push.js')
+    return { help: HELP, run: push }
+  },
   pull: async () => {
     const { HELP, pull } = await import('./pull.js')
     return { help: HELP, run: pull }

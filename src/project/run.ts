@@ -15,6 +15,8 @@ export interface RunOptions {
   readonly signal: AbortSignal
   stdout(chunk: Uint8Array): void
   stderr(chunk: Uint8Array): void
+  /** A line to show while the files are sent, or `undefined` when it is over. */
+  progress?(text: string | undefined): void
   /** Called when the files are in place. */
   sent?(count: {
     readonly written: number
@@ -41,7 +43,7 @@ export async function runOnMachine(options: RunOptions): Promise<RunResult> {
     for (const path of doubted) known.delete(path)
     const scan = await scanProject(root, known)
     if (first) options.skipped?.(scan.skipped)
-    const guesses = changesInDoubt(scan, files, doubts, options.replace)
+    const guesses = changesInDoubt(scan, files, doubts, options.replace, root, record)
     // Every guess leaves the same, so they are one push: what is written, and no file at the rest.
     const left = new Map<string, Hash | null>()
     for (const path of doubted) if (!scan.files.has(path)) left.set(path, null)
@@ -80,6 +82,7 @@ export async function runOnMachine(options: RunOptions): Promise<RunResult> {
       signal: options.signal,
       stdout: options.stdout,
       stderr: options.stderr,
+      ...(options.progress === undefined ? {} : { progress: options.progress }),
       applied: () => {
         const newTime = [...scan.files].some(([path, file]) => record.files.get(path) !== file)
         if (push !== undefined || newTime) record.answered(push, scan.files)

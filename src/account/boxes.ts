@@ -2,26 +2,115 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { type Api, ApiError } from './api.js'
 import { AccountError } from './sign-in.js'
 
+/** What a box has, as the service reports it. A field left out is not printed. */
+export interface BoxSpec {
+  readonly cpu?: number
+  readonly memoryGib?: number
+  readonly diskGib?: number
+  readonly gpuType?: string
+  readonly gpuCount?: number
+  readonly usdPerHour?: number
+}
+
 export interface BoxInfo {
   readonly id: string
   readonly createdAt: string
   readonly normalizedState: string
-  readonly effectiveSpec: { readonly sizeId?: string } | null
+  readonly effectiveSpec?: BoxSpec | null
   readonly failure?: { readonly message: string } | null
 }
+
+/** What a box is asked to have. A field left out takes the plan's default. */
+export interface BoxRequest {
+  readonly cpu?: number
+  readonly memoryGib?: number
+  readonly diskGib?: number
+  readonly gpuType?: string
+  readonly gpuCount?: number
+  readonly lifetimeSeconds?: number
+}
+
+export interface BoxRange {
+  readonly min: number
+  readonly max: number
+  readonly default: number
+}
+
+export interface BoxExample {
+  readonly cpu: number
+  readonly memoryGib: number
+  readonly diskGib: number
+  readonly usdPerHour: number
+  readonly planHoursPerHour: number
+}
+
+export interface BoxGpuOption {
+  readonly gpuType: string
+  readonly gpuCounts: readonly number[]
+  readonly perGpu: { readonly cpu: number; readonly memoryGib: number; readonly diskGib: number }
+  readonly adjustable: boolean
+  readonly lifetimeSeconds: BoxRange
+  readonly usdPerGpuHour: number
+}
+
+export interface BoxOptions {
+  readonly cpuBox: {
+    readonly cpu: BoxRange
+    readonly memoryGib: BoxRange
+    readonly diskGib: BoxRange
+    readonly lifetimeSeconds: BoxRange
+    readonly examples: readonly BoxExample[]
+  }
+  readonly gpuTypes: readonly BoxGpuOption[]
+}
+
+export interface BoxProblem {
+  readonly field: string
+  readonly reason:
+    | 'unknown_field'
+    | 'wrong_type'
+    | 'out_of_range'
+    | 'not_offered'
+    | 'needs_gpu_type'
+  readonly message: string
+  readonly use?: string
+  readonly requested?: number | string
+  readonly min?: number
+  readonly max?: number
+  readonly values?: readonly (number | string)[]
+  readonly limitedBy?: 'plan' | 'catalog'
+}
+
+export interface BoxCheckAccepted {
+  readonly ok: true
+  readonly box: {
+    readonly cpu: number
+    readonly memoryGib: number
+    readonly diskGib: number
+    readonly gpuType?: string
+    readonly gpuCount?: number
+    readonly lifetimeSeconds: number
+  }
+  readonly usdPerHour: number
+  readonly planHoursPerHour?: number
+  readonly capacity?: 'free' | 'unknown'
+  readonly message: string
+}
+
+export interface BoxCheckRefused {
+  readonly ok: false
+  readonly reasonCode: string
+  readonly message: string
+  readonly nextStep: string
+  readonly problems: readonly BoxProblem[]
+  readonly gpuAlternatives?: readonly { readonly gpuType: string; readonly gpuCount: number }[]
+}
+
+export type BoxCheck = BoxCheckAccepted | BoxCheckRefused
 
 interface Page<Item> {
   readonly data: readonly Item[]
   readonly nextCursor: string | null
-}
-
-export interface BoxSize {
-  readonly id: string
-  readonly gpuType: string | null
-  readonly gpuCount: number
-  readonly cpuMillicores: number
-  readonly memoryBytes: number
-  readonly price: { readonly microUsdPerHour: number }
 }
 
 async function all<Item>(api: Api, path: string, signal?: AbortSignal): Promise<Item[]> {
@@ -54,9 +143,14 @@ export async function hoursLeft(api: Api, signal?: AbortSignal): Promise<string 
   return `${left} ${left === 1 ? 'hour' : 'hours'} left${day}`
 }
 
-export async function listSizes(api: Api, signal?: AbortSignal): Promise<readonly BoxSize[]> {
-  const { data } = await api.call<{ data: readonly BoxSize[] }>('GET', 'sizes', { signal })
-  return data
+/** What the caller's plan allows a box to ask for. */
+export function boxOptions(api: Api, signal?: AbortSignal): Promise<BoxOptions> {
+  return api.call<BoxOptions>('GET', 'box-options', { signal })
+}
+
+/** Whether the plan allows exactly this box and what it costs. Creates nothing. */
+export function checkBox(api: Api, spec: BoxRequest, signal?: AbortSignal): Promise<BoxCheck> {
+  return api.call<BoxCheck>('POST', 'box-check', { body: { requestedSpec: spec }, signal })
 }
 
 /** Boxes belong to a project of the account; ours carries the name of the folder. */
@@ -72,10 +166,10 @@ export async function createBox(
   api: Api,
   options: {
     readonly project: string
-    readonly spec: Readonly<Record<string, unknown>>
+    readonly spec: BoxRequest
     readonly signal?: AbortSignal
   },
-): Promise<string> {
+): Promise<BoxInfo> {
   const { project, spec, signal } = options
   const owner = await projectNamed(api, project, signal)
   const { session } = await api.call<{ session: { id: string } }>(
@@ -83,8 +177,8 @@ export async function createBox(
     `projects/${owner}/sessions`,
     { body: { requestedSpec: spec }, signal },
   )
-  await untilRunning(api, session.id, signal)
-  return session.id
+  const box = await untilRunning(api, session.id, signal)
+  return { ...box, id: session.id }
 }
 
 export async function deleteBox(api: Api, box: string, signal?: AbortSignal): Promise<void> {
@@ -158,13 +252,12 @@ export async function startBox(api: Api, box: string, signal?: AbortSignal): Pro
 
 const STATE_LIMIT_MS = 120_000
 
-async function untilRunning(api: Api, box: string, signal?: AbortSignal): Promise<void> {
+async function untilRunning(api: Api, box: string, signal?: AbortSignal): Promise<BoxInfo> {
   const giveUp = Date.now() + STATE_LIMIT_MS
   for (;;) {
-    const { normalizedState, failure } = await api.call<BoxInfo>('GET', `sessions/${box}`, {
-      signal,
-    })
-    if (normalizedState === 'running') return
+    const info = await api.call<BoxInfo>('GET', `sessions/${box}`, { signal })
+    const { normalizedState, failure } = info
+    if (normalizedState === 'running') return info
     if (['failed', 'destroying', 'destroyed'].includes(normalizedState))
       throw new AccountError(failure?.message ?? `The box is ${normalizedState}.`)
     if (Date.now() > giveUp) throw new AccountError(`The box is still ${normalizedState}.`)

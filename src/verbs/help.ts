@@ -5,6 +5,7 @@ USAGE
 
 WORK ON A MACHINE
   run      Send your edits and run a command there
+  push     Send the project to a box, with a push right
   pull     Bring files that changed there back
   use      Choose the machine this project runs on
   ssh      Open a shell in the project's folder there

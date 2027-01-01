@@ -35,7 +35,7 @@ Run the same line again to update. The script checks the download against the re
 it instead:
 
 ```sh
-npm install -g https://github.com/yamedoff/ocbox-cli/releases/download/v0.4.1/ocbox-0.4.1.tgz
+npm install -g https://github.com/yamedoff/ocbox-cli/releases/download/v0.6.0/ocbox-0.6.0.tgz
 ```
 
 ## Use it
@@ -53,6 +53,7 @@ Then work:
 | | |
 | --- | --- |
 | `ocbox run <command>` | Send your edits and run a command there |
+| `ocbox push <right>` | Send the whole project to a box, with a push right from the service |
 | `ocbox pull` | Bring files that changed there back |
 | `ocbox ssh` | Open a shell in the project's folder there |
 | `ocbox open <port>` | Open a port of a box as a link in your browser |
@@ -106,7 +107,7 @@ If you have no machine, create one. This is the only part that needs an account:
 
 ```sh
 ocbox login
-ocbox create          # `ocbox create --sizes` lists sizes and prices
+ocbox create          # `ocbox create --options` lists what your plan allows
 ocbox run npm test
 ocbox ls
 ocbox stop            # keeps the files, ends the programs

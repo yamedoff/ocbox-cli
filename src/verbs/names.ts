@@ -1,5 +1,6 @@
 const NAMES = [
   'run',
+  'push',
   'pull',
   'use',
   'create',

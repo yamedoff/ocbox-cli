@@ -40,17 +40,26 @@ export interface ShellMachineOptions {
 }
 
 export const SKIPPED = ['.git', 'node_modules', '.venv', '__pycache__', '.cache']
+/** The archive is held in memory, so a file above this is refused before anything is sent. */
+const MAX_ARCHIVE_FILE_BYTES = 256 * 1024 * 1024
 
 function line(script: string, args: readonly string[]): string {
   return ['sh', '-c', script, 'ocbox', ...args].map(shellQuote).join(' ')
 }
 
 /** Two archives in one: the instructions, then the files. */
-export function packRequest(request: Pick<RunRequest, 'changes' | 'command' | 'folder'>): {
+export async function packRequest(
+  request: Pick<RunRequest, 'changes' | 'command' | 'folder'>,
+): Promise<{
   readonly first: number
   readonly payload: Buffer
-} {
+}> {
   const { write, remove } = request.changes
+  for (const { path, size } of write)
+    if (size > MAX_ARCHIVE_FILE_BYTES)
+      throw new TargetError(
+        `${path} is larger than 256 MB, which this machine cannot take. Add it to .gitignore or .ocboxignore.`,
+      )
   const text = (path: string, lines: readonly string[]) => ({
     path,
     content: Buffer.from(lines.map((entry) => `${entry}\n`).join('')),
@@ -72,10 +81,14 @@ export function packRequest(request: Pick<RunRequest, 'changes' | 'command' | 'f
       ]),
     ]),
   )
+  // Read one after the other, so the files are asked for one at a time.
+  const entries: { path: string; content: Buffer; executable: boolean }[] = []
+  for (const { path, executable, read } of write)
+    entries.push({ path, executable, content: await read() })
   const files =
     write.length === 0
       ? Buffer.alloc(0)
-      : gzipSync(Buffer.concat([...writeTar(write)]), { level: 1 })
+      : gzipSync(Buffer.concat([...writeTar(entries)]), { level: 1 })
   return { first: instructions.length, payload: Buffer.concat([instructions, files]) }
 }
 
@@ -144,7 +157,7 @@ export class ShellMachine implements Machine {
 
   async run(request: RunRequest): Promise<RunOutcome> {
     const marker = `ocbox-${randomBytes(9).toString('hex')}`
-    const { first, payload } = packRequest(request)
+    const { first, payload } = await packRequest(request)
     const reply = new Reply(marker)
     let ready = false
     let outcome: RunOutcome | undefined
