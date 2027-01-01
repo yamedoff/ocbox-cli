@@ -90,16 +90,34 @@ const UNCONFIRMED =
 const NOT_OFFERED = 'api_source_large_unavailable'
 
 /** Keeps only so many PUTs going at once; the rest wait their turn. */
-class Limiter {
+export class Limiter {
   #active = 0
   readonly #waiting: (() => void)[] = []
 
   constructor(readonly most: number) {}
 
-  async run<Answer>(task: () => Promise<Answer>): Promise<Answer> {
-    if (this.#active >= this.most) await new Promise<void>((go) => void this.#waiting.push(go))
-    else this.#active += 1
+  async run<Answer>(task: () => Promise<Answer>, signal?: AbortSignal): Promise<Answer> {
+    signal?.throwIfAborted()
+    if (this.#active >= this.most) {
+      await new Promise<void>((go, fail) => {
+        const take = (): void => {
+          signal?.removeEventListener('abort', onAbort)
+          go()
+        }
+        const onAbort = (): void => {
+          const at = this.#waiting.indexOf(take)
+          if (at !== -1) this.#waiting.splice(at, 1)
+          fail(signal?.reason)
+        }
+        this.#waiting.push(take)
+        signal?.addEventListener('abort', onAbort, { once: true })
+      })
+    } else {
+      this.#active += 1
+    }
     try {
+      // A turn handed over just as the caller stopped is passed on, not used.
+      signal?.throwIfAborted()
       return await task()
     } finally {
       const next = this.#waiting.shift()
@@ -298,15 +316,17 @@ export async function sendLarge({
       tries += 1
       let outcome: 'ok' | 'forbidden' | 'failed'
       try {
-        const answer = await limiter.run(() =>
-          send({
-            method: 'PUT',
-            url: new URL(current.url),
-            headers: { 'content-type': 'application/octet-stream' },
-            body: bytes,
-            signal: active,
-            timeoutMs: PATIENCE.putTimeoutMs,
-          }),
+        const answer = await limiter.run(
+          () =>
+            send({
+              method: 'PUT',
+              url: new URL(current.url),
+              headers: { 'content-type': 'application/octet-stream' },
+              body: bytes,
+              signal: active,
+              timeoutMs: PATIENCE.putTimeoutMs,
+            }),
+          active,
         )
         outcome =
           answer.status >= 200 && answer.status < 300
