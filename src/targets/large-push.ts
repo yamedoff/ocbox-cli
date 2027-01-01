@@ -13,13 +13,10 @@ export type CutEvent =
       readonly stored: number
       /** Absent when the piece was rebuilt from the record; the bytes are asked for by hash. */
       readonly bytes?: Buffer
-      /** True on the first event when this cut replaced a recorded cut that did not match. */
-      readonly recut?: boolean
     }
   | {
       readonly kind: 'head'
       readonly head: { readonly fingerprint: string }
-      readonly recut?: boolean
     }
 
 export type LargeOutcome =

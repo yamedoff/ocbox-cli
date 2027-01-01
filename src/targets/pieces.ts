@@ -80,12 +80,10 @@ export interface PiecesPieceBytes extends PiecesPiece {
   bytes?: Buffer
   /** Whether the piece carries file content or a step of the list text. */
   role: 'content' | 'list'
-  /** True on the first event of a cut in full that replaced a recorded cut that did not match. */
-  recut?: boolean
 }
 export type PiecesCutEvent =
   | ({ kind: 'piece' } & PiecesPieceBytes)
-  | { kind: 'head'; head: PiecesHead; recut?: boolean }
+  | { kind: 'head'; head: PiecesHead }
 export class PiecesCutError extends Error {
   override name = 'PiecesCutError'
 }
@@ -313,11 +311,7 @@ interface BundleState {
 }
 const newBundle = (): BundleState => ({ chunks: [], bytes: 0, parts: [] })
 
-const pieceEvent = (encoded: PiecesPieceBytes, recut?: true): PiecesCutEvent => ({
-  kind: 'piece',
-  ...encoded,
-  ...(recut === true ? { recut: true as const } : {}),
-})
+const pieceEvent = (encoded: PiecesPieceBytes): PiecesCutEvent => ({ kind: 'piece', ...encoded })
 const summaryOf = (encoded: PiecesPieceBytes): PiecesPiece => ({
   hash: encoded.hash,
   stored: encoded.stored,
@@ -359,10 +353,8 @@ async function* runCut(
   entries: PiecesListFile[],
   total: { bytes: number },
   stop: AbortController,
-  recut: boolean,
   onCut?: (entries: readonly PiecesListFile[], pieces: readonly PiecesPiece[]) => void,
 ): AsyncGenerator<PiecesCutEvent, void, void> {
-  let marked = !recut
   const contentPieces: PiecesPiece[] = []
   const listPieces: PiecesPiece[] = []
   const queue: Promise<PiecesPieceBytes>[] = []
@@ -391,16 +383,12 @@ async function* runCut(
         const done = await takePacked()
         // A caller that left while this piece packed needs nothing more; stop the reading.
         aborted(signal)
-        const mark = !marked
-        marked = true
-        yield pieceEvent(done, mark ? true : undefined)
+        yield pieceEvent(done)
       }
     }
     while (queue.length > 0) {
       aborted(signal)
-      const mark = !marked
-      marked = true
-      yield pieceEvent(await takePacked(), mark ? true : undefined)
+      yield pieceEvent(await takePacked())
     }
     aborted(signal)
     onCut?.(entries, contentPieces)
@@ -411,12 +399,7 @@ async function* runCut(
       pieces: contentPieces,
       list: listPieces,
     }
-    const mark = !marked
-    yield {
-      kind: 'head',
-      head: { ...body, fingerprint: fingerprintOf(body) },
-      ...(mark ? { recut: true as const } : {}),
-    }
+    yield { kind: 'head', head: { ...body, fingerprint: fingerprintOf(body) } }
   } finally {
     stop.abort()
   }
@@ -541,15 +524,14 @@ async function* cutFull(
   signal: AbortSignal | undefined,
   onCut?: (entries: readonly PiecesListFile[], pieces: readonly PiecesPiece[]) => void,
 ): AsyncGenerator<PiecesCutEvent, void, void> {
-  yield* runCutForFull(ordered, signal, onCut, false)
+  yield* runCutForFull(ordered, signal, onCut)
 }
 
-/** Cuts every file in full, with a marker on the first event when it replaces a failed record cut. */
+/** Cuts every file in full. */
 async function* runCutForFull(
   ordered: readonly PiecesSource[],
   signal: AbortSignal | undefined,
   onCut: ((entries: readonly PiecesListFile[], pieces: readonly PiecesPiece[]) => void) | undefined,
-  recut: boolean,
 ): AsyncGenerator<PiecesCutEvent, void, void> {
   const entries: PiecesListFile[] = []
   const total = { bytes: 0 }
@@ -680,7 +662,7 @@ async function* runCutForFull(
     yield* rawListPieces(entries, reading)
   }
 
-  yield* runCut(rawPieces(), signal, entries, total, stop, recut, onCut)
+  yield* runCut(rawPieces(), signal, entries, total, stop, onCut)
 }
 
 interface Member {
@@ -1084,7 +1066,7 @@ async function* runRecordCut(
   const entries: PiecesListFile[] = []
   const total = { bytes: 0 }
   const source = recordPieces(ordered, recall, entries, total, reading)
-  yield* runCut(source, signal, entries, total, stop, false, options.onCut)
+  yield* runCut(source, signal, entries, total, stop, options.onCut)
 }
 
 /**
@@ -1102,7 +1084,7 @@ async function* cutFullAgain(
     mode: source.mode,
     open: () => source.open(),
   }))
-  yield* runCutForFull(fresh, signal, undefined, true)
+  yield* runCutForFull(fresh, signal, undefined)
 }
 
 /** Yields only the pieces named by `only`, with their bytes; no head and no list pieces. */
