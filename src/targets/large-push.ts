@@ -50,10 +50,11 @@ const MAX_PIECE_BYTES = 8 * 1024 * 1024
 const MAX_GROUPS = 8
 /**
  * Pieces this small together go inside the last request: nothing is uploaded or fetched for them.
- * In base64 they and the head stay under what one request may hold. The end of a larger project
- * gets less, because the box may have most of it already.
+ * In base64 they and the head stay under what one request may hold. Of a larger project only the
+ * list goes inside: the last request waits for every upload, so bytes in it cost more there than
+ * beside the other uploads (measured: 0.6 MB inside made it a second slower).
  */
-export const INSIDE = { wholeBytes: 1_500_000, tailBytes: 1024 * 1024 }
+export const INSIDE = { wholeBytes: 1_500_000, tailBytes: 128 * 1024 }
 const MAX_PUTS = 8
 const MAX_TRIES = 5
 /** How far a push that may replace edited files goes before it gives up. */
