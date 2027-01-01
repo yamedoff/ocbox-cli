@@ -21,6 +21,7 @@ import { ProjectError } from '../project/scan.js'
 import { TargetError } from '../targets/contract.js'
 import { openTarget } from '../targets/open.js'
 import { namedBox, shapeLine } from './boxes.js'
+import { linkUrl } from './open.js'
 import { parseOptions, UsageError } from './options.js'
 import { count, currentProject, openPlace, type Project } from './project.js'
 
@@ -324,6 +325,29 @@ function buildServer(): McpServer {
             })),
           }),
         )
+      }),
+  )
+
+  server.registerTool(
+    'open',
+    {
+      description:
+        "Make a link to a port on this project's OpenCloudBox box and return its address. The " +
+        'address opens the app in a browser.',
+      inputSchema: z.object({
+        port: z.number().int().describe('Port inside the box, for example 3000'),
+        on,
+      }),
+    },
+    ({ port, on }, { mcpReq }) =>
+      told(async () => {
+        const project = currentProject()
+        const { name, machine } = await openPlace(project, allowed(project, on))
+        try {
+          return answer(await linkUrl(name, port, mcpReq.signal))
+        } finally {
+          await machine.close()
+        }
       }),
   )
 

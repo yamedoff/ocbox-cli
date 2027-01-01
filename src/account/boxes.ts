@@ -185,6 +185,29 @@ export async function deleteBox(api: Api, box: string, signal?: AbortSignal): Pr
   await api.call('POST', `sessions/${box}/destroy`, { body: {}, signal })
 }
 
+export interface Link {
+  readonly id: string
+  readonly sessionId: string
+  readonly target: { readonly port: number }
+  readonly access: string
+  readonly wakesBox: boolean
+  readonly url: string
+  readonly createdAt: string
+}
+
+/** A lasting link to a port in the box; it opens through the web app. */
+export function createLink(
+  api: Api,
+  box: string,
+  port: number,
+  signal?: AbortSignal,
+): Promise<Link> {
+  return api.call<Link>('POST', `sessions/${box}/links`, {
+    body: { target: { port } },
+    signal,
+  })
+}
+
 /** `stop` keeps the box's files; `pause` keeps its running programs too. Returns once it is done. */
 export async function restBox(
   api: Api,

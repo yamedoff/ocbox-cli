@@ -584,6 +584,104 @@ paths:
           $ref: "#/components/responses/RateLimited"
         "503":
           $ref: "#/components/responses/ServiceUnavailable"
+  /sessions/{sessionId}/links:
+    get:
+      operationId: listLinks
+      tags:
+        - Sessions
+      summary: List the live links to a box.
+      description: Returns the box's live links newest first. Turned-off links and links of a destroyed box are left out. Another account's box answers 404.
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+      responses:
+        "200":
+          $ref: "#/components/responses/SessionLinkList"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+    post:
+      operationId: createLink
+      x-idempotency: none
+      tags:
+        - Sessions
+      summary: Create a lasting link to a port in a box.
+      description: Creates a link the web app opens at its own origin under /open. The port is 1 to 65535 except 2280, 2281 and 22220. A destroyed box answers 409 box_destroyed; a box at its live-link limit answers 409 link_limit_reached and names the limit it met. Repeat calls create independent links and are not idempotent.
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateLinkRequest"
+      responses:
+        "201":
+          $ref: "#/components/responses/SessionLink"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "415":
+          $ref: "#/components/responses/ProductUnsupportedMediaType"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+  /links/{linkId}:
+    delete:
+      operationId: deleteLink
+      x-idempotency: none
+      tags:
+        - Sessions
+      summary: Turn off a link.
+      description: Turns off the caller's link. Answers 204 also when the link is already off; another account's or unknown link answers 404. Repeat calls are not idempotent and answer 204 while the link stays off.
+      parameters:
+        - $ref: "#/components/parameters/LinkId"
+      responses:
+        "204":
+          description: The link is off, also when it was already off.
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+  /links/{linkId}/open:
+    post:
+      operationId: openLink
+      x-idempotency: none
+      tags:
+        - Sessions
+      summary: Open a lasting link to a port in a box.
+      description: Asks the box to open the link's port and answers ready with a temporary address and its expiry, waking while a resting box wakes, asleep when the box rests and the link does not wake it, or not_listening with the reason and the port. Unknown, turned-off and another account's links answer 404, and so does a destroyed box. A link that wakes its box is admitted against the caller's plan first and its refusal is the existing billing refusal. Every call asks the box again and is never replayed from a stored answer; the answer is never cached. The temporary address is in this answer only.
+      parameters:
+        - $ref: "#/components/parameters/LinkId"
+      responses:
+        "200":
+          $ref: "#/components/responses/SessionLinkOpen"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
   /sessions/{sessionId}/snapshots:
     get:
       operationId: listSnapshots
@@ -1862,6 +1960,15 @@ components:
         type: string
         minLength: 1
         maxLength: 256
+    LinkId:
+      name: linkId
+      in: path
+      required: true
+      description: The link id returned by createLink or listLinks.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 64
     OperationId:
       name: operationId
       in: path
@@ -2035,6 +2142,29 @@ components:
         application/json:
           schema:
             $ref: "#/components/schemas/SessionSshAccess"
+    SessionLink:
+      description: A lasting link to a port in a box.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/SessionLink"
+    SessionLinkList:
+      description: The live links to a box, newest first.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/SessionLinkList"
+    SessionLinkOpen:
+      description: What opening a link answered. A ready answer carries a temporary address and is never cached.
+      headers:
+        Cache-Control:
+          description: "`no-store`: a ready answer carries a temporary address."
+          schema:
+            type: string
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/SessionLinkOpen"
     SessionSnapshotList:
       description: The snapshots a box keeps, newest first.
       content:
@@ -4323,6 +4453,155 @@ components:
           type: string
           format: date-time
           description: Absolute token expiry. The token cannot be refreshed; mint a fresh one before it expires.
+    CreateLinkRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - target
+      properties:
+        target:
+          $ref: "#/components/schemas/SessionLinkTarget"
+        wakesBox:
+          type: boolean
+          default: true
+          description: Whether opening the link wakes a resting box. Defaults to true.
+    SessionLinkTarget:
+      type: object
+      additionalProperties: false
+      required:
+        - port
+      properties:
+        port:
+          type: integer
+          minimum: 1
+          maximum: 65535
+          description: The port inside the box. Ports 2280, 2281 and 22220 are reserved and refused.
+    SessionLink:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - sessionId
+        - target
+        - access
+        - wakesBox
+        - url
+        - createdAt
+      properties:
+        id:
+          type: string
+          pattern: ^lnk_[a-f0-9]{32}$
+          description: The link id, random and never reused.
+        sessionId:
+          type: string
+          minLength: 1
+        target:
+          $ref: "#/components/schemas/SessionLinkTarget"
+        access:
+          type: string
+          enum:
+            - private
+          description: The link only opens through the signed-in web page; a raw provider address is never returned.
+        wakesBox:
+          type: boolean
+          description: Whether opening the link wakes a resting box.
+        url:
+          type: string
+          format: uri
+          minLength: 1
+          description: The public link address on the web app's origin; the page asks the API to open the target.
+        createdAt:
+          type: string
+          format: date-time
+    SessionLinkList:
+      type: object
+      additionalProperties: false
+      required:
+        - links
+      properties:
+        links:
+          type: array
+          items:
+            $ref: "#/components/schemas/SessionLink"
+    SessionLinkOpen:
+      oneOf:
+        - $ref: "#/components/schemas/SessionLinkOpenReady"
+        - $ref: "#/components/schemas/SessionLinkOpenWaking"
+        - $ref: "#/components/schemas/SessionLinkOpenAsleep"
+        - $ref: "#/components/schemas/SessionLinkOpenNotListening"
+    SessionLinkOpenReady:
+      type: object
+      additionalProperties: false
+      required:
+        - state
+        - kind
+        - url
+        - expiresAt
+      properties:
+        state:
+          type: string
+          enum:
+            - ready
+        kind:
+          type: string
+          enum:
+            - web
+        url:
+          type: string
+          format: uri
+          minLength: 1
+          maxLength: 2048
+          description: Temporary address of the link's port. It travels only in this answer and is never logged or stored.
+        expiresAt:
+          type: string
+          format: date-time
+          description: When the temporary address stops working.
+    SessionLinkOpenWaking:
+      type: object
+      additionalProperties: false
+      required:
+        - state
+      properties:
+        state:
+          type: string
+          enum:
+            - waking
+    SessionLinkOpenAsleep:
+      type: object
+      additionalProperties: false
+      required:
+        - state
+        - sessionId
+      properties:
+        state:
+          type: string
+          enum:
+            - asleep
+        sessionId:
+          type: string
+          minLength: 1
+    SessionLinkOpenNotListening:
+      type: object
+      additionalProperties: false
+      required:
+        - state
+        - reason
+        - port
+      properties:
+        state:
+          type: string
+          enum:
+            - not_listening
+        reason:
+          type: string
+          enum:
+            - nothing
+            - localhost_only
+          description: Whether nothing listens on the port, or only an address inside the box.
+        port:
+          type: integer
+          minimum: 1
+          maximum: 65535
     SessionSnapshot:
       type: object
       additionalProperties: false

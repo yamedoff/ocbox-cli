@@ -49,7 +49,7 @@ try {
   assert.match(ocbox(['--version']).stdout, new RegExp(`^opencloudbox/${version} `, 'u'))
   const { stdout: help } = ocbox(['--help'])
   const verbs = [...help.matchAll(/^ {2}([a-z]+) +[A-Z]/gmu)].map(([, verb]) => verb)
-  assert.equal(verbs.length, 15)
+  assert.equal(verbs.length, 16)
   for (const verb of verbs) {
     const { status, stdout } = ocbox([verb, '--help'])
     assert.equal(status, 0, verb)

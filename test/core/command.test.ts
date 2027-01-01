@@ -12,7 +12,7 @@ describe('ocbox', () => {
     expect(ocbox()).toMatchObject({ status: 0, stdout: HELP })
     expect(ocbox('--help')).toMatchObject({ status: 0, stdout: HELP })
     const named = [...HELP.matchAll(/^ {2}([a-z]+) +[A-Z]/gmu)].map(([, verb]) => verb)
-    expect(named).toHaveLength(15)
+    expect(named).toHaveLength(16)
     expect(named.every(isVerb)).toBe(true)
   })
 

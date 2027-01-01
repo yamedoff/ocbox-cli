@@ -5,6 +5,7 @@ const NAMES = [
   'use',
   'create',
   'ls',
+  'open',
   'stop',
   'pause',
   'rm',

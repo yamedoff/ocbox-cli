@@ -56,6 +56,7 @@ Then work:
 | `ocbox push <right>` | Send the whole project to a box, with a push right from the service |
 | `ocbox pull` | Bring files that changed there back |
 | `ocbox ssh` | Open a shell in the project's folder there |
+| `ocbox open <port>` | Open a port of a box as a link in your browser |
 | `ocbox claude`, `ocbox codex` | Work with an AI agent there, with your own subscription |
 | `ocbox mcp` | Give an AI agent on your computer the same commands |
 

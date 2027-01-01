@@ -1,7 +1,7 @@
-import { spawn } from 'node:child_process'
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
+import { openBrowser } from '../platform/browser.js'
 import { send } from './http.js'
 import {
   AccountError,
@@ -120,17 +120,6 @@ async function listenForCode(
       server.closeIdleConnections()
     },
   }
-}
-
-/** Best effort: the address is on screen too. No shell sees it. */
-function openBrowser(url: string): void {
-  const [program, ...args] =
-    process.platform === 'win32'
-      ? ['rundll32.exe', 'url.dll,FileProtocolHandler', url]
-      : [process.platform === 'darwin' ? 'open' : 'xdg-open', url]
-  spawn(program as string, args, { stdio: 'ignore', detached: true })
-    .on('error', () => {})
-    .unref()
 }
 
 /** Ends the sign-in here, and at the service when it can be reached. */
