@@ -558,7 +558,7 @@ paths:
       tags:
         - Sessions
       summary: Mint short-lived SSH access to one running box.
-      description: Returns the SSH gateway host and port, the box's SSH user, an SSH-only token and its absolute expiry. The token has no toolbox or preview-port grant and reaches no other box. The default and the maximum lifetime are 60 minutes. Deleting the box revokes the token. Repeat calls mint independent credentials and are not idempotent.
+      description: Returns the SSH gateway host and port, the box's SSH user, an SSH-only token and its absolute expiry. The token has no toolbox or preview-port grant and reaches no other box. The token's longest lifetime comes from the account's plan. Deleting the box revokes the token. Repeat calls mint independent credentials and are not idempotent.
       parameters:
         - $ref: "#/components/parameters/SessionId"
       requestBody:
@@ -4287,9 +4287,7 @@ components:
         ttlSeconds:
           type: integer
           minimum: 1
-          maximum: 3600
-          default: 3600
-          description: Token lifetime in seconds. The default and the maximum are 60 minutes; expiresAt in the response is authoritative.
+          description: Token lifetime in seconds. Left out, the account's longest allowed lifetime is used. A longer one is refused and the refusal names the allowed value; expiresAt in the response is authoritative.
     SessionSshAccess:
       type: object
       additionalProperties: false
@@ -4453,9 +4451,8 @@ components:
           $ref: "#/components/schemas/BoxRequest"
         secretReferenceIds:
           type: array
-          maxItems: 32
           uniqueItems: true
-          description: Optional ids of the caller's own active secret references in this project, resolved through the same owner-scoped service as MCP `session_create`. The value is never sent or returned; an id that names no active reference of this owner and project is refused.
+          description: Optional ids of the caller's own active secret references in this project, resolved through the same owner-scoped service as MCP `session_create`. The value is never sent or returned; an id that names no active reference of this owner and project is refused. How many one box may take depends on the plan.
           items:
             type: string
             minLength: 1
@@ -4507,7 +4504,7 @@ components:
         timeoutSeconds:
           type: integer
           minimum: 1
-          maximum: 3600
+          description: Longest runtime in seconds. Left out, the account's default is used. Above the account's maximum the command is refused and the refusal names the allowed value.
         wait:
           type: boolean
           description: Wait for the command to finish before answering, up to the server completion window (8000 ms); a command that ended answers with its result. Default false, answer at acceptance with state pending and poll getExecution.
@@ -4585,15 +4582,16 @@ components:
             - host
         allowedHosts:
           type: array
-          maxItems: 32
           items:
             type: string
             minLength: 1
             maxLength: 253
+          description: Hostnames the secret may be revealed to. How many depends on the plan.
         value:
           type: string
           minLength: 1
           maxLength: 32768
+          description: The secret's value. The plan may allow less.
         headerForm:
           type: string
           enum:
@@ -4620,6 +4618,7 @@ components:
           type: string
           minLength: 1
           maxLength: 32768
+          description: The secret's new value. The plan may allow less.
     DeleteSecretReferenceRequest:
       type: object
       additionalProperties: false
