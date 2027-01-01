@@ -1069,11 +1069,11 @@ async function* runRecordCut(
 /**
  * Cuts everything in full again after a recorded piece did not match, marked as a recut. The
  * declared hashes came from the same record, so the files are hashed afresh as they are read.
+ * Nothing is saved to the record: the caller forgot it, and the next push reads all again.
  */
 async function* cutFullAgain(
   ordered: readonly PiecesSource[],
   signal: AbortSignal | undefined,
-  onCut?: (entries: readonly PiecesListFile[], pieces: readonly PiecesPiece[]) => void,
 ): AsyncGenerator<PiecesCutEvent, void, void> {
   const fresh: PiecesSource[] = ordered.map((source) => ({
     path: source.path,
@@ -1081,7 +1081,7 @@ async function* cutFullAgain(
     mode: source.mode,
     open: () => source.open(),
   }))
-  yield* runCutForFull(fresh, signal, onCut, true)
+  yield* runCutForFull(fresh, signal, undefined, true)
 }
 
 /** Yields only the pieces named by `only`, with their bytes; no head and no list pieces. */
@@ -1186,7 +1186,7 @@ export async function* cutPieces(
       if (!(error instanceof RecallMismatch)) throw error
       recall.forget?.()
       // The record is dropped and the project is cut in full once, as if there had been none.
-      yield* cutFullAgain(ordered, signal, options.onCut)
+      yield* cutFullAgain(ordered, signal)
       return
     }
   }
@@ -1197,7 +1197,7 @@ export async function* cutPieces(
     } catch (error) {
       if (!(error instanceof RecallMismatch)) throw error
       recall.forget?.()
-      yield* cutFullAgain(ordered, signal, options.onCut)
+      yield* cutFullAgain(ordered, signal)
       return
     }
   }
