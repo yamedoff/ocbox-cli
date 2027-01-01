@@ -286,8 +286,11 @@ describe('ocbox push', () => {
 
     const plain = await cli(['push', rightFor('ses_1')], root)
     expect(plain.status).toBe(125)
-    expect(plain.stderr).toContain('the command did not run')
-    expect(plain.stderr).toContain('  a.txt\n')
+    // No words about commands or a sign-in: whoever holds only a right can do neither.
+    expect(plain.stderr).toBe(
+      'ocbox: nothing was replaced. These files were changed in the box:\n' +
+        '  a.txt\nTo replace them with yours, run the same command with --force after `push`.\n',
+    )
     expect(largeCalls()).toHaveLength(1)
     // Without --force nothing may be replaced, so no replace list is sent.
     expect(largeCalls()[0]?.body).not.toHaveProperty('replace')
