@@ -33,8 +33,7 @@ const windows = process.platform === 'win32'
 const opened = vi.hoisted(() => ({}) as Record<string, number>)
 const reads = vi.hoisted(() => ({ active: 0, most: 0 }))
 const countOpen = (path: unknown): void => {
-  const name = String(path)
-  const base = name.slice(name.lastIndexOf('/') + 1)
+  const base = String(path).replace(/^.*[\\/]/s, '')
   opened[base] = (opened[base] ?? 0) + 1
 }
 vi.mock('node:fs/promises', async (importOriginal) => {

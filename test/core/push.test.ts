@@ -311,7 +311,9 @@ describe('ocbox push', () => {
     expect(largeCalls()[1]?.key).toBe(largeCalls()[0]?.key)
   })
 
-  it('stops when the user stops it, and asks nothing more of the service', async () => {
+  // On Windows one program cannot send another a Ctrl+C: `kill` ends it at once instead.
+  const windows = process.platform === 'win32'
+  it.skipIf(windows)('stops when the user stops it, and asks nothing more', async () => {
     const root = project({ 'a.txt': 'one\n', 'big.dat': contentOf('big', 2_000_000) })
     let seen: () => void = () => {}
     const uploading = new Promise<void>((resolve) => {
