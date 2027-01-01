@@ -144,8 +144,7 @@ beforeEach(async () => {
 afterEach(() => {
   server.closeAllConnections()
   server.close()
-  // Windows keeps a folder until the program that ran in it has fully ended.
-  rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+  rmSync(base, { recursive: true, force: true })
 })
 
 describe('ocbox open', () => {
@@ -324,8 +323,12 @@ describe('the open tool of ocbox mcp', () => {
     expect(serverInfo).toMatchObject({ name: 'ocbox' })
     child.stdin?.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
   })
-  afterEach(() => {
+  // Windows keeps the folder until the program that runs in it has ended.
+  afterEach(async () => {
+    if (child.exitCode !== null || child.signalCode !== null) return
+    const ended = new Promise((done) => child.once('exit', done))
     child.kill('SIGKILL')
+    await ended
   })
 
   it('returns the address and never opens a browser', async () => {
