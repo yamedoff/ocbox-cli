@@ -257,8 +257,9 @@ describe('a second push reads only what changed', () => {
     projectOf(files)
     await push(new FileRecords(state, root))
     service.store.clear()
-    service.applied = undefined
+    const before = service.applied
     await push(new FileRecords(state, root))
+    expect(service.applied).not.toBe(before)
     for (const [path, bytes] of Object.entries(files))
       expect(service.applied?.get(path)?.bytes.equals(bytes), path).toBe(true)
   })
