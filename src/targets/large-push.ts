@@ -11,11 +11,15 @@ export type CutEvent =
       readonly kind: 'piece'
       readonly hash: string
       readonly stored: number
-      readonly bytes: Buffer
+      /** Absent when the piece was rebuilt from the record; the bytes are asked for by hash. */
+      readonly bytes?: Buffer
+      /** True on the first event when this cut replaced a recorded cut that did not match. */
+      readonly recut?: boolean
     }
   | {
       readonly kind: 'head'
       readonly head: { readonly fingerprint: string }
+      readonly recut?: boolean
     }
 
 export type LargeOutcome =
@@ -28,6 +32,10 @@ export interface LargeOptions {
   readonly box: string
   /** May be called more than once; gives the same pieces every time. */
   readonly cut: () => AsyncIterable<CutEvent>
+  /**
+   * Asks the cutter for just these pieces again, with their bytes. Absent: cut again in full.
+   */
+  readonly cutOnly?: (hashes: ReadonlySet<string>) => AsyncIterable<CutEvent>
   /**
    * Whether a version the box holds of a path is one this caller put there itself, so a push may
    * replace it instead of refusing.
@@ -178,6 +186,7 @@ export async function sendLarge({
   api,
   box,
   cut,
+  cutOnly,
   mayReplace,
   keep,
   signal,
@@ -370,7 +379,9 @@ export async function sendLarge({
     readonly inside: readonly Inside[]
   }> => {
     announce('sending')
-    const iterator = cut()[Symbol.asyncIterator]()
+    const iterator = (only !== undefined && cutOnly !== undefined ? cutOnly(only) : cut())[
+      Symbol.asyncIterator
+    ]()
     let head: { readonly fingerprint: string } | undefined
     /** Ends at once when stopped, even while the cutter is still reading a piece. */
     const withStop = <Answer>(work: Promise<Answer>): Promise<Answer> =>
@@ -402,6 +413,8 @@ export async function sendLarge({
      * Reads one group, of at most `most` pieces or 32 MiB, with its bytes; `end` at the cutter's
      * end. It stops as soon as it holds more than `enough` bytes.
      */
+    /** `only`, until a cut in full replaces a recorded cut that did not match. */
+    let filter = only
     const takeGroup = async (
       most: number,
       enough = MAX_GROUP_BYTES,
@@ -418,12 +431,17 @@ export async function sendLarge({
         const next = await withStop(iterator.next())
         if (next.done === true) return { group, end: true }
         const event = next.value
+        // A recorded cut that did not match is replaced by a full cut: take all it offers.
+        if (event.recut === true) filter = undefined
         if (event.kind === 'head') {
           head = event.head
           continue
         }
-        if (only !== undefined && !only.has(event.hash)) continue
+        if (filter !== undefined && !filter.has(event.hash)) continue
         if (claimed.has(event.hash) || done.has(event.hash)) continue
+        // A piece rebuilt from the record has no bytes here: the box asks for it by hash when it
+        // lacks it, and only then are its files read.
+        if (event.bytes === undefined) continue
         claimed.add(event.hash)
         group.pieces.push({ hash: event.hash, stored: event.stored })
         group.bytes.set(event.hash, event.bytes)
@@ -600,7 +618,10 @@ export async function sendLarge({
           claimed.delete(hash)
         }
         if (missing.size > 0) {
-          const more = await upload(missing)
+          // A piece the box asks for after a cut in full came without bytes in a recorded cut:
+          // the cutter reads exactly its files again, with no head and no other piece.
+          const listed = missing as ReadonlySet<string>
+          const more = await upload(listed)
           head = more.head ?? head
         }
         continue

@@ -11,6 +11,7 @@ import { dirname, join, relative, sep } from 'node:path'
 import type { Machine, MachineFile } from '../targets/contract.js'
 import { ProjectRules } from './ignore.js'
 import { hashOf, type LocalFile, type SentFile, scanProject } from './scan.js'
+import { FileRecords } from './record.js'
 import { SentFiles, versionsSent } from './sent.js'
 
 export interface PullOptions {
@@ -52,7 +53,8 @@ export function canHold(path: string, windows = process.platform === 'win32'): b
 export async function pullFromMachine(options: PullOptions): Promise<PullResult> {
   const { root, machine, replace } = options
   const record = new SentFiles(options.state, root, machine.id)
-  const { files: local } = await scanProject(root, record.files)
+  const records = new FileRecords(options.state, root)
+  const { files: local } = await scanProject(root, record.files, { records })
   const rules = new ProjectRules(root)
   const conflicts: string[] = []
   const skipped: string[] = []

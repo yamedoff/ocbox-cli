@@ -1,5 +1,6 @@
 import type { Changes, Hash, Machine, RunOutcome } from '../targets/contract.js'
 import { changesInDoubt } from './changes.js'
+import { FileRecords } from './record.js'
 import { type Scan, scanProject } from './scan.js'
 import { SentFiles, type Unclear } from './sent.js'
 
@@ -34,6 +35,7 @@ export type RunResult =
 export async function runOnMachine(options: RunOptions): Promise<RunResult> {
   const { root, machine } = options
   const record = new SentFiles(options.state, root, machine.id)
+  const records = new FileRecords(options.state, root)
   for (;;) {
     const { files, unclear } = record
     const first = files.size === 0
@@ -41,7 +43,7 @@ export async function runOnMachine(options: RunOptions): Promise<RunResult> {
     const doubted = doubts.flatMap((left) => [...left.keys()])
     const known = new Map(files)
     for (const path of doubted) known.delete(path)
-    const scan = await scanProject(root, known)
+    const scan = await scanProject(root, known, { records })
     if (first) options.skipped?.(scan.skipped)
     const guesses = changesInDoubt(scan, files, doubts, options.replace, root, record)
     // Every guess leaves the same, so they are one push: what is written, and no file at the rest.
@@ -86,6 +88,7 @@ export async function runOnMachine(options: RunOptions): Promise<RunResult> {
       applied: () => {
         const newTime = [...scan.files].some(([path, file]) => record.files.get(path) !== file)
         if (push !== undefined || newTime) record.answered(push, scan.files)
+        records.rememberScan(scan.rows)
         const { write, remove } = changes
         options.sent?.({ written: write.length, removed: remove.length, first })
       },

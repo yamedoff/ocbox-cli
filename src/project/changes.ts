@@ -2,6 +2,12 @@ import { createReadStream } from 'node:fs'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import type { Changes, FileRemoval, FileWrite, Hash, WholeProject } from '../targets/contract.js'
+import {
+  cutPieces,
+  type PiecesCutEvent,
+  type PiecesListFile,
+  type PiecesPiece,
+} from '../targets/pieces.js'
 import type { Scan, SentFile } from './scan.js'
 import { versionsSent } from './sent.js'
 
@@ -28,6 +34,34 @@ function wholeProject(root: string, scan: Scan, known: Known, replace: boolean):
     },
     sentBefore: (path, hash) =>
       replace || hash === null || versionsSent(known, path).some((version) => version === hash),
+    /**
+     * Cuts the project in pieces, rebuilding unchanged pieces from the read record when there is
+     * one; a finished cut saves the record, and a mismatch drops it and cuts in full once.
+     */
+    cut(options): AsyncIterable<PiecesCutEvent> {
+      const records = scan.records
+      const rows = scan.rows
+      const sources = [...scan.files].map(([path, file]) => ({
+        path,
+        size: file.size,
+        mode: file.executable ? 493 : 420,
+        sha256: file.hash,
+        open: () =>
+          file.content === undefined
+            ? createReadStream(join(root, path))
+            : Readable.from([file.content]),
+      }))
+      const recall = records?.recall()
+      return cutPieces(sources, {
+        ...(options.signal === undefined ? {} : { signal: options.signal }),
+        ...(options.only === undefined ? {} : { only: options.only }),
+        ...(recall === undefined ? {} : { recall }),
+        ...(records === undefined
+          ? {}
+          : { onCut: (entries: readonly PiecesListFile[], pieces: readonly PiecesPiece[]) =>
+              records.rememberCut(rows, entries, pieces) }),
+      })
+    },
   }
 }
 
