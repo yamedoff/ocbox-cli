@@ -2,7 +2,6 @@ import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
   chmodSync,
-  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -13,7 +12,7 @@ import {
 } from 'node:fs'
 import type { Server } from 'node:http'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join, resolve, sep } from 'node:path'
 import { Readable } from 'node:stream'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { closeConnections } from '../../src/account/http.js'
@@ -194,11 +193,10 @@ describe('ocbox push', () => {
     expect(serviceCalls().some((call) => call.line.includes('oauth2/token'))).toBe(false)
     expect(readFileSync(signInPath(environment), 'utf8')).toBe(saved)
     // Only the read record (for not hashing unchanged files again) is kept; no sent-file record.
-    const projects = join(environment['XDG_STATE_HOME'] as string, 'ocbox', 'projects')
-    expect(existsSync(projects)).toBe(true)
-    const folders = readdirSync(projects)
-    expect(folders).toHaveLength(1)
-    expect(readdirSync(join(projects, folders[0] as string))).toEqual(['read-record.json'])
+    const kept = (readdirSync(home, { recursive: true }) as string[])
+      .map((path) => path.split(sep))
+      .filter((parts) => parts.at(-3) === 'projects')
+    expect(kept.map((parts) => parts.at(-1))).toEqual(['read-record.json'])
   })
 
   it('says a malformed right is not a push right, and never shows it', async () => {

@@ -551,8 +551,11 @@ describe('the file record', () => {
       ['a.txt'],
     )
     const path = join(state, 'read-record.json')
-    expect(statSync(path).mode & 0o777).toBe(0o600)
-    expect(statSync(state).mode & 0o777).toBe(0o700)
+    // Windows has no such bits.
+    if (process.platform !== 'win32') {
+      expect(statSync(path).mode & 0o777).toBe(0o600)
+      expect(statSync(state).mode & 0o777).toBe(0o700)
+    }
     const again = new FileRecords(state, root)
     expect(again.files.get('a.txt')?.sha256).toBe(sha(Buffer.from('one')))
   })

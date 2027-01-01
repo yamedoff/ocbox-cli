@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import type { Server } from 'node:http'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Api } from '../../src/account/api.js'
 import { closeConnections } from '../../src/account/http.js'
@@ -194,7 +194,7 @@ describe('a second push reads only what changed', () => {
     expect(askedOnce).toBe(true)
     // b00 is the changed file (opened by the scan and the cut's dirty bundle at b00/b01),
     // b01 is the bundle mate of b00, and b03 is the unread piece the service asked for again.
-    const names = opened.map((path) => path.slice(path.lastIndexOf('/') + 1)).toSorted()
+    const names = opened.map((path) => basename(path)).toSorted()
     expect([...new Set(names)]).toEqual(['b00.bin', 'b01.bin', 'b03.bin'])
     expect(service.applied?.get('b03.bin')?.bytes.equals(files['b03.bin'] as Buffer)).toBe(true)
     expect(service.applied?.get('b00.bin')?.bytes.length).toBe(1_100_001)
@@ -259,7 +259,7 @@ describe('a second push reads only what changed', () => {
     service.store.clear()
     const before = service.applied
     await push(new FileRecords(state, root))
-    expect(service.applied).not.toBe(before)
+    expect(service.applied === before).toBe(false)
     for (const [path, bytes] of Object.entries(files))
       expect(service.applied?.get(path)?.bytes.equals(bytes), path).toBe(true)
   })
