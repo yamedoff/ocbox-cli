@@ -6,8 +6,8 @@ import { scanProject } from '../project/scan.js'
 import { TargetError } from '../targets/contract.js'
 import { sendWhole, wholeLimit } from '../targets/whole.js'
 import { parseOptions, UsageError } from './options.js'
-import { count, currentProject, note, refused } from './project.js'
 import { progressLine } from './progress.js'
+import { count, currentProject, NOT_RUN, note } from './project.js'
 
 export const HELP = `Send the project of this folder to a box, with a push right from the service
 
@@ -103,7 +103,16 @@ export async function push(args: readonly string[], signal: AbortSignal): Promis
       note(`sent ${count(whole.files.length)} to the box`)
       return 0
     }
-    if (outcome.kind === 'refused') return refused(outcome.paths)
+    if (outcome.kind === 'refused') {
+      note(
+        [
+          'nothing was replaced. These files were changed in the box:',
+          ...outcome.paths.map((path) => `  ${path}`),
+          'To replace them with yours, run the same command with --force after `push`.',
+        ].join('\n'),
+      )
+      return NOT_RUN
+    }
     throw new TargetError(ELSEWHERE)
   } catch (error) {
     if (refusedRight(error)) throw new TargetError(REFUSED_RIGHT)
