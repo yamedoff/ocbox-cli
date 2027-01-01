@@ -121,11 +121,19 @@ export function isSettled(stamps: Stamp, momentNs: bigint): boolean {
  * On POSIX every content or metadata change moves ctime, and a replacement gets a new inode,
  * so equal size, mode, mtime, ctime and inode mean the bytes are still those that were read.
  *
- * On Windows Node takes ctimeNs from libuv's st_ctim, which src/win/fs.c fills from
- * FILE_BASIC_INFORMATION.ChangeTime (the NTFS change time, moved by writes and by setting the
- * times), and ino from st_ino, filled from FileAllInformation's IndexNumber (the file id, new
- * for a replacement). On NTFS an edit that puts mtime back is therefore still noticed. FAT and
- * exFAT do not keep a change time and report coarse times, so there the row is not trusted.
+ * On Windows (Node 24's fs.Stats with bigint, on libuv 1.52.1) Node takes ctimeNs from libuv's
+ * st_ctim and ino from st_ino. libuv's src/win/fs.c fills st_ctim from
+ * FILE_BASIC_INFORMATION.ChangeTime and st_ino from FILE_INTERNAL_INFORMATION.IndexNumber (the
+ * file id). Microsoft's FILE_BASIC_INFORMATION page says the file system updates ChangeTime
+ * after I/O and that a driver or application can ask for it not to be updated (-1) or restored
+ * (-2) on a handle; Node and libuv never pass those values, so on NTFS a write moves
+ * ChangeTime and a replacement gets a new file id, and an edit that puts mtime back is still
+ * noticed. FAT and exFAT have no change time and report coarse times, and some network shares
+ * keep neither; a Windows row is therefore trusted only when all stamps are equal, both
+ * ctime and ino are non-zero, and the times are not coarse. If a file system under Windows
+ * kept ChangeTime and the file id the same across an edit that also restored mtime and size
+ * (an old SMB share or a virtual file system that does not update ChangeTime), that edit would
+ * be missed: an edit that only restores mtime on NTFS is not.
  */
 export function trustRow(row: Stamp, stat: Stamp, windows = process.platform === 'win32'): boolean {
   if (!sameStamp(row, stat)) return false
@@ -281,10 +289,7 @@ export class FileRecords {
    * the stamps and hashes, with the parts of the cut before while the content is the same. Files
    * taken from the record keep their rows; paths the project no longer has are dropped.
    */
-  rememberScan(
-    rows: ReadonlyMap<string, ScannedRow>,
-    paths: Iterable<string>,
-  ): void {
+  rememberScan(rows: ReadonlyMap<string, ScannedRow>, paths: Iterable<string>): void {
     const next = new Map<string, FileRecord>()
     for (const path of paths) {
       const row = rows.get(path)
