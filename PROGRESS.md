@@ -1,0 +1,45 @@
+# Progress: large-push fault fuzzing
+
+## Done
+- Worktree `large-push-cuts` from `origin/main` (3690519), deps installed, build/tests run.
+- Throwaway fuzzer lives on branch `large-push-cuts-script` (never merged):
+  `scripts/large-push-fuzz.mjs` (many seeded rounds, local stand-in service, faults)
+  and `scripts/large-push-debug.mjs` (replays one round with full trace).
+- Ran 4 processes x 150 rounds (seeds 1..4) and 1 x 200 (seed 11): 0 failures after
+  fixing the stand-in. Earlier failures were all stand-in bugs, not code bugs:
+  - 503/503 with a body that was not valid JSON for `/source/pieces` (the stand-in
+    returned a non-JSON body where the service returns `{pieces:[...]}`; `Api` parsed
+    it to `undefined` and `answers.map` threw a TypeError). Fixed the stand-in to use a
+    JSON error and proper 503 shape; ruled out as code bug because `api.refusal` falls
+    back to `ApiError` only when JSON parse succeeds.
+  - "slow" stand-in response answered `{state:'succeeded'}` on a `/source/pieces`
+    request, so `answers.map` threw; fixed stand-in to answer the normal route.
+  - `silence` on `/source/pieces` with `now: true`: request has no timeout in `ask`
+    for step A (`now:true` passes signal only; default `sendOnce` timeoutMs 30s), so a
+    truly silent service hangs step A longer than PATIENCE.lostMs. This is a REAL code
+    finding to verify (see below).
+- Memory: RSS climbs to ~1.5 GB by round 100-150 then stays flat (heap ~15-20 MB);
+  could be Node allocator for large Buffers in fuzzer, not a growing leak yet; check.
+
+## Next
+- Decide whether silent `/source/pieces` (no answer, no close) is a real hang bug:
+  `ask` on step A passes `now: true` and no `timeoutMs`, so `send` uses default 30_000
+  ms; `PATIENCE.lostMs` (60s default, 250ms in fuzz) is never applied because the
+  `send` promise never settles/times out until 30s. Need a test with short put/lost
+  settings: step A should time out at `lostMs` (or a bounded timeout), not 30s.
+- Also check: `Limiter.run` when aborted while waiting (waiter never removed on abort).
+- Shrink any real failure to smallest seed and add test to `test/core/large-push.test.ts`.
+
+## Ruled out (with why)
+- Stand-in `piecesExpired` returning 503 with HTML/text body -> not code bug.
+- Stand-in `slow` answering succeeded for `/source/pieces` -> not code bug.
+- Stand-in `silence` never answering with no client timeout -> real candidate, see above.
+
+## How to check
+- Script branch: `node scripts/large-push-fuzz.mjs --seed 1 --rounds 50`
+- Tests: `pnpm exec vitest run test/core/large-push.test.ts test/core/box-large.test.ts test/core/push.test.ts`
+
+## Measurements so far
+- 800 rounds across 5 seeds: 0 failures (after stand-in fixes).
+- Outcomes (seed 11, 200 rounds): applied 179, refused 9, error 8 ApiError + 4 abort.
+- Abort end <= 4 ms after abort; no requests after abort.
