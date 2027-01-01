@@ -35,8 +35,6 @@ export interface SentFile {
 export interface LocalFile extends SentFile {
   /** Present when the scan read the bytes and kept them. */
   readonly content?: Buffer
-  /** True when the hash came from the read record, not from reading the file. */
-  readonly fromRecord?: boolean
 }
 
 export interface Scan {
@@ -162,7 +160,6 @@ export async function scanProject(
           executable: held.executable,
           size,
           modified: modified < started - 2_000 ? modified : 0,
-          fromRecord: true,
         })
         // The row stays as it is in the record: nothing about it changed.
         return

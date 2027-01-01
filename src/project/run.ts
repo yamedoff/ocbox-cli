@@ -86,7 +86,15 @@ export async function runOnMachine(options: RunOptions): Promise<RunResult> {
       stderr: options.stderr,
       ...(options.progress === undefined ? {} : { progress: options.progress }),
       applied: () => {
-        const newTime = [...scan.files].some(([path, file]) => record.files.get(path) !== file)
+        const newTime = [...scan.files].some(([path, file]) => {
+          const old = record.files.get(path)
+          return (
+            old?.modified !== file.modified ||
+            old.size !== file.size ||
+            old.hash !== file.hash ||
+            old.executable !== file.executable
+          )
+        })
         if (push !== undefined || newTime) record.answered(push, scan.files)
         if (scan.rows !== undefined) records.rememberScan(scan.rows, scan.files.keys())
         const { write, remove } = changes

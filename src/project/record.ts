@@ -1,5 +1,6 @@
 import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { versions } from 'node:process'
 import { tryLock, unlock } from '../platform/file-lock.js'
 import type { Hash } from '../targets/contract.js'
 import type { PiecesCutRecall, PiecesHow, PiecesListFile, PiecesPiece } from '../targets/pieces.js'
@@ -58,6 +59,8 @@ type SavedPiece = readonly [hash: string, stored: number, raw: number, how: Piec
 /** The record as it is saved. */
 interface Saved {
   readonly version: number
+  /** What packed the pieces: another zlib gives other bytes, and so other names, for the same files. */
+  readonly zlib: string
   readonly root: string
   readonly pieces: readonly SavedPiece[]
   readonly files: Record<string, SavedRow>
@@ -230,7 +233,7 @@ export class FileRecords {
   /** The previous cut as the cutter takes it; nothing while the record holds no file. */
   recall(): PiecesCutRecall | undefined {
     if (this.files.size === 0) return undefined
-    return { pieces: this.pieces, files: this.files, forget: () => this.forget() }
+    return { pieces: this.pieces, files: this.files }
   }
 
   /**
@@ -359,6 +362,7 @@ export class FileRecords {
     }
     const saved: Saved = {
       version: RECORD_VERSION,
+      zlib: versions.zlib,
       root: this.#root,
       pieces: pieces.map((piece) => [piece.hash, piece.stored, piece.raw, piece.how]),
       files: rows,
@@ -415,6 +419,7 @@ export class FileRecords {
       const saved = JSON.parse(text) as Saved
       if (saved === null || typeof saved !== 'object' || Array.isArray(saved)) return none
       if (saved.version !== RECORD_VERSION || saved.root !== this.#root) return none
+      if (saved.zlib !== versions.zlib) return none
       if (!Array.isArray(saved.pieces) || saved.pieces.length > PIECES_LIMIT) return none
       const pieces: PiecesPiece[] = []
       for (const row of saved.pieces) {

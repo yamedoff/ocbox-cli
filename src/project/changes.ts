@@ -2,8 +2,10 @@ import { createReadStream } from 'node:fs'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import type { Changes, FileRemoval, FileWrite, Hash, WholeProject } from '../targets/contract.js'
+import { INSIDE } from '../targets/large-push.js'
 import {
   cutPieces,
+  PiecesCutError,
   type PiecesCutEvent,
   type PiecesListFile,
   type PiecesPiece,
@@ -13,58 +15,79 @@ import { versionsSent } from './sent.js'
 
 type Known = Parameters<typeof versionsSent>[0]
 
+/** The whole project's files as the cutter and the service take them. */
+function wholeFiles(root: string, scan: Scan) {
+  return [...scan.files].map(([path, file]) => ({
+    path,
+    size: file.size,
+    hash: file.hash,
+    executable: file.executable,
+    // Opening a file again is the slow part, so what the scan kept is not read twice.
+    open: () =>
+      file.content === undefined
+        ? createReadStream(join(root, path))
+        : Readable.from([file.content]),
+    openFrom: (start: number) =>
+      file.content === undefined
+        ? createReadStream(join(root, path), { start })
+        : Readable.from([file.content.subarray(start)]),
+  }))
+}
+
+/**
+ * Cuts the project, taking unchanged pieces from the read record without reading them. A
+ * finished cut saves the record. A cut that stops because a file is not what the scan or the
+ * record said drops the record, so the next push reads everything.
+ */
+async function* cutProject(
+  root: string,
+  scan: Scan,
+  options: Parameters<NonNullable<WholeProject['cut']>>[0],
+): AsyncGenerator<PiecesCutEvent, void, void> {
+  const { records, rows = new Map() } = scan
+  const recall = records?.recall()
+  const stored = recall?.pieces.reduce((sum, piece) => sum + piece.stored, 0) ?? 0
+  const sources = wholeFiles(root, scan).map(
+    ({ path, size, hash, executable, open, openFrom }) => ({
+      path,
+      size,
+      mode: executable ? 493 : 420,
+      sha256: hash,
+      open,
+      openFrom,
+    }),
+  )
+  try {
+    yield* cutPieces(sources, {
+      ...options,
+      // A project that fits in one request travels inside it and is not kept by the service, so
+      // another box could not get it from there: its bytes are always cut, which takes no time.
+      ...(recall === undefined || stored <= INSIDE.wholeBytes ? {} : { recall }),
+      ...(records === undefined
+        ? {}
+        : {
+            onCut: (entries: readonly PiecesListFile[], pieces: readonly PiecesPiece[]) =>
+              records.rememberCut(rows, entries, pieces),
+          }),
+    })
+  } catch (error) {
+    if (error instanceof PiecesCutError) records?.forget()
+    throw error
+  }
+}
+
 /** The whole project, built on first use so an ordinary edit reads nothing extra. */
 function wholeProject(root: string, scan: Scan, known: Known, replace: boolean): WholeProject {
   return {
     get files() {
-      return [...scan.files].map(([path, file]) => ({
-        path,
-        size: file.size,
-        hash: file.hash,
-        executable: file.executable,
-        // Opening a file again is the slow part, so what the scan kept is not read twice.
-        open: () =>
-          file.content === undefined
-            ? createReadStream(join(root, path))
-            : Readable.from([file.content]),
-      }))
+      return wholeFiles(root, scan)
     },
     get keep() {
       return scan.skipped.map(({ path }) => path).toSorted()
     },
     sentBefore: (path, hash) =>
       replace || hash === null || versionsSent(known, path).some((version) => version === hash),
-    /**
-     * Cuts the project in pieces, rebuilding unchanged pieces from the read record when there is
-     * one; a finished cut saves the record, and a mismatch drops it and cuts in full once.
-     */
-    cut(options): AsyncIterable<PiecesCutEvent> {
-      const records = scan.records
-      const rows = scan.rows ?? new Map()
-      const sources = [...scan.files].map(([path, file]) => ({
-        path,
-        size: file.size,
-        mode: file.executable ? 493 : 420,
-        sha256: file.hash,
-        ...(file.fromRecord === true ? { fromRecord: true } : {}),
-        open: () =>
-          file.content === undefined
-            ? createReadStream(join(root, path))
-            : Readable.from([file.content]),
-      }))
-      const recall = records?.recall()
-      return cutPieces(sources, {
-        ...(options.signal === undefined ? {} : { signal: options.signal }),
-        ...(options.only === undefined ? {} : { only: options.only }),
-        ...(recall === undefined ? {} : { recall }),
-        ...(records === undefined
-          ? {}
-          : {
-              onCut: (entries: readonly PiecesListFile[], pieces: readonly PiecesPiece[]) =>
-                records.rememberCut(rows, entries, pieces),
-            }),
-      })
-    },
+    cut: (options) => cutProject(root, scan, options),
   }
 }
 

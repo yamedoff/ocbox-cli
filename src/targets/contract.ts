@@ -46,8 +46,8 @@ export interface WholeProject {
   sentBefore(path: string, hash: Hash | null): boolean
   /**
    * Cuts the project, rebuilding unchanged pieces from the read record when there is one. With
-   * `only`, only the pieces named are read and cut again and given with their bytes. Absent:
-   * cut in full.
+   * `only`, just the pieces named are read and cut again and given with their bytes. Absent:
+   * the files are read and cut in full.
    */
   cut?(options: {
     readonly signal?: AbortSignal

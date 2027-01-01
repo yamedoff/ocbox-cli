@@ -540,6 +540,53 @@ describe('a large push', () => {
     }
   })
 
+  it('goes on for as many rounds as the service names pieces it was not asked for before', async () => {
+    Object.assign(PATIENCE, { fetchPauseMs: 1 })
+    const { cut, pieces } = makeCut(8)
+    let large = 0
+    onService = (call, response): Answer => {
+      if (!call.line.endsWith('/source/large')) return undefined
+      const missing = pieces[large]?.hash
+      large += 1
+      if (missing === undefined) return undefined
+      response.writeHead(202, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({ state: 'upload', missing: [missing] }))
+      return 'handled'
+    }
+    expect(await push({ cut })).toEqual({ kind: 'applied' })
+    expect(largeCalls()).toHaveLength(9)
+    expect(putCalls).toHaveLength(16)
+  })
+
+  it('asks the cutter for just the pieces the service names, and sends what came without bytes only then', async () => {
+    Object.assign(PATIENCE, { fetchPauseMs: 1 })
+    const { pieces } = makeCut(4)
+    const lost = pieces[2]?.hash as string
+    const asked: string[][] = []
+    onService = (call, response): Answer => {
+      if (!call.line.endsWith('/source/large') || largeCalls().length > 1) return undefined
+      response.writeHead(202, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({ state: 'upload', missing: [lost] }))
+      return 'handled'
+    }
+    const outcome = await sendLarge({
+      api: new Api(environment),
+      box: 'ses_1',
+      cut: async function* () {
+        for (const { kind, hash, stored: size } of pieces) yield { kind, hash, stored: size }
+        yield { kind: 'head', head }
+      },
+      cutOnly: async function* (hashes) {
+        asked.push([...hashes])
+        for (const one of pieces) if (hashes.has(one.hash)) yield one
+      },
+      signal: new AbortController().signal,
+    })
+    expect(outcome).toEqual({ kind: 'applied' })
+    expect(asked).toEqual([[lost]])
+    expect(putCalls.map((call) => hashOf(call.bytes))).toEqual([lost])
+  })
+
   it('ends when the upload answer comes a fourth extra round', async () => {
     Object.assign(PATIENCE, { fetchPauseMs: 1 })
     const { cut } = makeCut(1)

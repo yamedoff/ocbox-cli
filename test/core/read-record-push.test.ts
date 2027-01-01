@@ -2,13 +2,13 @@ import { createHash } from 'node:crypto'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import type { Server } from 'node:http'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Api } from '../../src/account/api.js'
 import { closeConnections } from '../../src/account/http.js'
 import { changesToSend } from '../../src/project/changes.js'
 import { FileRecords } from '../../src/project/record.js'
-import { hashOf, scanProject } from '../../src/project/scan.js'
+import { scanProject } from '../../src/project/scan.js'
 import { sendWhole } from '../../src/targets/whole.js'
 import { type Answer, type Call, type LocalService, startLocalService } from './local-service.js'
 
@@ -117,7 +117,7 @@ describe('a second push reads only what changed', () => {
   it('opens no file when nothing changed, and only changed bundle files otherwise', async () => {
     const files: Record<string, Buffer> = {}
     for (let at = 0; at < 600; at += 1) {
-      files[`folder${at % 3}/f${String(at).padStart(3, '0')}.dat`] = contentOf(`f${at}`, 500)
+      files[`folder${at % 3}/f${String(at).padStart(3, '0')}.dat`] = contentOf(`f${at}`, 4_096)
     }
     projectOf(files)
     await push(new FileRecords(state, root))
@@ -130,9 +130,9 @@ describe('a second push reads only what changed', () => {
     await push(new FileRecords(state, root))
     expect(opened).toEqual([])
 
-    // One changed file: only its bundle is read (all 600 files are under 1 MiB, so one bundle).
+    // One changed file: only its bundle is read.
     opened.length = 0
-    writeFileSync(join(root, 'folder0/f000.dat'), contentOf('changed', 500))
+    writeFileSync(join(root, 'folder0/f000.dat'), contentOf('changed', 4_096))
     utimesSync(
       join(root, 'folder0/f000.dat'),
       new Date(Date.now() - 60_000),
@@ -142,9 +142,9 @@ describe('a second push reads only what changed', () => {
     expect(opened.length).toBeGreaterThan(0)
     expect(opened.every((path) => path.endsWith('.dat'))).toBe(true)
     // The pushed files unpack to the current project.
-    expect(service.applied?.get('folder0/f000.dat')?.bytes.equals(contentOf('changed', 500))).toBe(
-      true,
-    )
+    expect(
+      service.applied?.get('folder0/f000.dat')?.bytes.equals(contentOf('changed', 4_096)),
+    ).toBe(true)
   })
 
   it('reads exactly the files of an unread piece when the service asks for it', async () => {
@@ -198,7 +198,6 @@ describe('a second push reads only what changed', () => {
     expect([...new Set(names)]).toEqual(['b00.bin', 'b01.bin', 'b03.bin'])
     expect(service.applied?.get('b03.bin')?.bytes.equals(files['b03.bin'] as Buffer)).toBe(true)
     expect(service.applied?.get('b00.bin')?.bytes.length).toBe(1_100_001)
-    void calls
   })
 
   it('lets two pushes at once both finish, leaving a record that reads no file', async () => {
@@ -214,46 +213,71 @@ describe('a second push reads only what changed', () => {
     const scan = await scanProject(root, new Map(), { records: new FileRecords(state, root) })
     expect(scan.files.size).toBe(60)
     expect(opened).toEqual([])
-    void hashOf
   })
 
-  it('forgets the record and cuts in full when a recorded hash no longer matches', async () => {
+  it('stops when a file changes between the scan and the cut, and reads everything the next time', async () => {
     const files: Record<string, Buffer> = {}
-    for (let at = 0; at < 4; at += 1) files[`f${at}.dat`] = contentOf(`e${at}`, 3_000)
+    for (let at = 0; at < 4; at += 1) files[`f${at}.dat`] = contentOf(`e${at}`, 800_000)
     projectOf(files)
     await push(new FileRecords(state, root))
-    // Edit f1 so its bundle becomes dirty, then edit f0 after the scan: the cut reads the dirty
-    // bundle with f0's recorded hash, finds other bytes, drops the record and cuts in full once.
-    writeFileSync(join(root, 'f1.dat'), contentOf('dirty', 3_000))
+    // f1 is edited, so the piece of all four is cut again; then f0 is edited after the scan.
+    writeFileSync(join(root, 'f1.dat'), contentOf('dirty', 800_000))
     pause(50)
     const records = new FileRecords(state, root)
     const scan = await scanProject(root, new Map(), { records })
     const { whole } = changesToSend(scan, new Map(), false, root)
     if (whole === undefined) throw new Error('no whole project')
-    const edited = contentOf('edited', 3_000)
+    const edited = contentOf('edited', 800_000)
     writeFileSync(join(root, 'f0.dat'), edited)
-    pause()
-    const outcome = await sendWhole({
-      api: new Api({ ...environment(), OCBOX_TOKEN: 't' }),
-      box: 'ses_1',
-      whole,
-      signal: new AbortController().signal,
-    })
-    expect(outcome).toEqual({ kind: 'applied' })
-    expect(service.applied?.get('f0.dat')?.bytes.equals(edited)).toBe(true)
-    // The record was forgotten, so the next push reads every file once and saves it again.
+    pause(50)
+    await expect(
+      sendWhole({
+        api: new Api({ ...environment(), OCBOX_TOKEN: 't' }),
+        box: 'ses_1',
+        whole,
+        signal: new AbortController().signal,
+      }),
+    ).rejects.toThrow('file changed while being read: f0.dat. Run it again.')
     expect(new FileRecords(state, root).files.size).toBe(0)
     opened.length = 0
     await push(new FileRecords(state, root))
     expect(opened.length).toBe(4)
+    expect(service.applied?.get('f0.dat')?.bytes.equals(edited)).toBe(true)
     opened.length = 0
     await push(new FileRecords(state, root))
     expect(opened).toEqual([])
   })
 
+  it('sends everything again when the service has none of it any more', async () => {
+    const files: Record<string, Buffer> = {
+      'big.bin': contentOf('big', 20_000_000),
+      'small.txt': Buffer.from('small'),
+    }
+    for (let at = 0; at < 30; at += 1) files[`f${at}.dat`] = contentOf(`h${at}`, 100_000)
+    projectOf(files)
+    await push(new FileRecords(state, root))
+    service.store.clear()
+    service.applied = undefined
+    await push(new FileRecords(state, root))
+    for (const [path, bytes] of Object.entries(files))
+      expect(service.applied?.get(path)?.bytes.equals(bytes), path).toBe(true)
+  })
+
+  it('brings a small project inside the request again for another box', async () => {
+    const files: Record<string, Buffer> = {}
+    for (let at = 0; at < 20; at += 1) files[`f${at}.dat`] = contentOf(`s${at}`, 1_000)
+    projectOf(files)
+    await push(new FileRecords(state, root))
+    service.store.clear()
+    calls.length = 0
+    await push(new FileRecords(state, root))
+    expect(calls.map(({ line }) => line.slice(line.lastIndexOf('/')))).toEqual(['/large'])
+    expect(service.applied?.size).toBe(20)
+  })
+
   it('keeps the record when a second push finds a damaged one: reads all, never an error', async () => {
     const files: Record<string, Buffer> = {}
-    for (let at = 0; at < 20; at += 1) files[`f${at}.dat`] = contentOf(`g${at}`, 1_000)
+    for (let at = 0; at < 20; at += 1) files[`f${at}.dat`] = contentOf(`g${at}`, 100_000)
     projectOf(files)
     await push(new FileRecords(state, root))
     writeFileSync(join(state, 'read-record.json'), '{ broken')

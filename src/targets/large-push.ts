@@ -410,8 +410,6 @@ export async function sendLarge({
      * Reads one group, of at most `most` pieces or 32 MiB, with its bytes; `end` at the cutter's
      * end. It stops as soon as it holds more than `enough` bytes.
      */
-    /** `only`, until a cut in full replaces a recorded cut that did not match. */
-    const filter = only
     const takeGroup = async (
       most: number,
       enough = MAX_GROUP_BYTES,
@@ -432,7 +430,7 @@ export async function sendLarge({
           head = event.head
           continue
         }
-        if (filter !== undefined && !filter.has(event.hash)) continue
+        if (only !== undefined && !only.has(event.hash)) continue
         if (claimed.has(event.hash) || done.has(event.hash)) continue
         // A piece rebuilt from the record has no bytes here: the box asks for it by hash when it
         // lacks it, and only then are its files read.
@@ -540,6 +538,8 @@ export async function sendLarge({
     let inside = firstCut.inside
     let seen: { readonly pieces: number; readonly bytes: number } | undefined
     let lastGrew = Date.now()
+    /** Pieces the service asked for, and the times it asked for nothing new. */
+    const askedFor = new Set<string>()
     let uploadRounds = 0
     /**
      * What a refusal says the box holds. All of it has to be a version this caller put there, or
@@ -605,19 +605,20 @@ export async function sendLarge({
         continue
       }
       if (answer.state === 'upload') {
-        uploadRounds += 1
-        if (uploadRounds > 3) throw new TargetError(FAILED_UPLOAD)
         const missing = new Set<string>(answer.missing ?? [])
+        // It names so many pieces at a time, so a project it no longer has takes many rounds.
+        if ([...missing].every((hash) => askedFor.has(hash))) uploadRounds += 1
+        if (uploadRounds > 3) throw new TargetError(FAILED_UPLOAD)
         for (const hash of missing) {
+          askedFor.add(hash)
           done.delete(hash)
           claimed.delete(hash)
         }
         if (missing.size > 0) {
-          // A piece the box asks for after a cut in full came without bytes in a recorded cut:
-          // the cutter reads exactly its files again, with no head and no other piece.
-          const listed = missing as ReadonlySet<string>
-          const more = await upload(listed)
+          const more = await upload(missing)
           head = more.head ?? head
+          // The box could not grow while it waited for these.
+          lastGrew = Date.now()
         }
         continue
       }

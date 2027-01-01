@@ -64,12 +64,9 @@ export interface PiecesSource {
   mode: number
   /** The whole-file sha256 the caller expects; a file read with another one stops the cut. */
   sha256?: string
-  /**
-   * True when the file was not read: the hash came from the record. A mismatch when the file is
-   * read again drops the record and cuts in full once instead of stopping the cut.
-   */
-  fromRecord?: boolean
   open: () => Promise<NodeJS.ReadableStream> | NodeJS.ReadableStream
+  /** Opens the file at a byte, for one piece in the middle of a big one. Absent: from its start. */
+  openFrom?: (start: number) => Promise<NodeJS.ReadableStream> | NodeJS.ReadableStream
 }
 /** One piece yielded by the cutter. `bytes` is what is stored, either raw or gzip. */
 export interface PiecesPieceBytes extends PiecesPiece {
@@ -103,8 +100,6 @@ export interface PiecesRecallFile {
 export interface PiecesCutRecall {
   readonly pieces: readonly PiecesPiece[]
   readonly files: ReadonlyMap<string, PiecesRecallFile>
-  /** Called when a piece read again does not match its recorded hash: the record is dropped. */
-  readonly forget?: () => void
 }
 
 export interface PiecesCutOptions {
@@ -117,7 +112,7 @@ export interface PiecesCutOptions {
   /**
    * Hashes whose stored bytes the caller asks for again. Without it a cut gives every piece and
    * the head; with it only the pieces named are read and cut again and given with their bytes,
-   * with no head. A recorded piece that does not match its recorded hash is cut in full once.
+   * with no head.
    */
   readonly only?: ReadonlySet<string>
 }
@@ -239,11 +234,6 @@ const encodePiece = async (
 const changedWhileReading = (path: string): PiecesCutError =>
   new PiecesCutError(`file changed while being read: ${path}`)
 
-/** Raised inside a recorded cut when a piece read again is not the recorded one. */
-class RecallMismatch extends Error {
-  override name = 'RecallMismatch'
-}
-
 /** A stream that closes if the signal aborts while it is being read. */
 const whileOpen = async <T>(
   stream: NodeJS.ReadableStream,
@@ -336,12 +326,6 @@ const summaryOk = (piece: PiecesPiece | undefined, raw: number): piece is Pieces
 type CutItem =
   | { readonly kind: 'raw'; readonly raw: Buffer; readonly role: PiecesPieceBytes['role'] }
   | { readonly kind: 'ready'; readonly done: PiecesPieceBytes }
-  | {
-      readonly kind: 'checked'
-      readonly raw: Buffer
-      readonly role: PiecesPieceBytes['role']
-      readonly expect: PiecesPiece
-    }
 
 /**
  * Packs the items the raw source produces, up to `PIECES_PACK_AT_ONCE` at once, yielding the
@@ -364,14 +348,8 @@ async function* runCut(
     else listPieces.push(summaryOf(done))
     return done
   }
-  const jobOf = (item: CutItem): Promise<PiecesPieceBytes> => {
-    if (item.kind === 'ready') return Promise.resolve(item.done)
-    if (item.kind === 'raw') return encodePiece(item.raw, item.role)
-    return encodePiece(item.raw, item.role).then((done) => {
-      if (!sameSummary(done, item.expect)) throw new RecallMismatch()
-      return done
-    })
-  }
+  const jobOf = (item: CutItem): Promise<PiecesPieceBytes> =>
+    item.kind === 'ready' ? Promise.resolve(item.done) : encodePiece(item.raw, item.role)
   try {
     for await (const item of source) {
       const job = jobOf(item)
@@ -510,10 +488,7 @@ async function* streamBigFile(
   if (nextIndex === undefined && chunkIndex !== entry.parts.length)
     throw changedWhileReading(source.path)
   const fileHash = hash.digest('hex')
-  if (sha !== undefined && sha !== fileHash) {
-    if (source.fromRecord === true) throw new RecallMismatch()
-    throw changedWhileReading(source.path)
-  }
+  if (sha !== undefined && sha !== fileHash) throw changedWhileReading(source.path)
   entry.sha256 = fileHash
   onBytes?.(source.size)
 }
@@ -523,15 +498,6 @@ async function* cutFull(
   ordered: readonly PiecesSource[],
   signal: AbortSignal | undefined,
   onCut?: (entries: readonly PiecesListFile[], pieces: readonly PiecesPiece[]) => void,
-): AsyncGenerator<PiecesCutEvent, void, void> {
-  yield* runCutForFull(ordered, signal, onCut)
-}
-
-/** Cuts every file in full. */
-async function* runCutForFull(
-  ordered: readonly PiecesSource[],
-  signal: AbortSignal | undefined,
-  onCut: ((entries: readonly PiecesListFile[], pieces: readonly PiecesPiece[]) => void) | undefined,
 ): AsyncGenerator<PiecesCutEvent, void, void> {
   const entries: PiecesListFile[] = []
   const total = { bytes: 0 }
@@ -800,7 +766,8 @@ function layoutRecord(ordered: readonly PiecesSource[], recall: PiecesCutRecall)
 
   for (const source of ordered) {
     const sha = source.sha256
-    if (sha === undefined || !isHash(sha)) throw new RecallMismatch()
+    if (sha === undefined || !isHash(sha))
+      throw new PiecesCutError(`file has no sha256: ${source.path}`)
     const mode = normalizeMode(source.mode)
     const entry: PiecesListFile = {
       path: source.path,
@@ -844,10 +811,7 @@ function layoutRecord(ordered: readonly PiecesSource[], recall: PiecesCutRecall)
       continue
     }
     if (source.size === 0) {
-      if (sha !== EMPTY_SHA256) {
-        if (source.fromRecord === true) throw new RecallMismatch()
-        throw changedWhileReading(source.path)
-      }
+      if (sha !== EMPTY_SHA256) throw changedWhileReading(source.path)
       continue
     }
     if (bundleBytes > 0 && bundleBytes + source.size > PIECE_RAW_BYTES) closeBundle()
@@ -860,108 +824,75 @@ function layoutRecord(ordered: readonly PiecesSource[], recall: PiecesCutRecall)
   return { entries, segments, contentCount }
 }
 
-/** Reads the small files of a bundle again, checking each declared hash when asked to. */
+/** Reads the small files of a bundle, checking the hash declared for each. */
 async function readBundleContents(
   members: readonly Member[],
   reading: AbortSignal,
-  mismatchIsError: boolean,
 ): Promise<Buffer> {
   const contents: Buffer[] = []
   for (let at = 0; at < members.length; at += PIECES_READ_AHEAD) {
     const batch = members.slice(at, at + PIECES_READ_AHEAD)
-    let read: Buffer[]
-    try {
-      read = await Promise.all(
-        batch.map((member) => readExact(member.source, member.source.size, reading)),
-      )
-    } catch (error) {
-      if (reading.aborted) throw reading.reason
-      if (error instanceof RecallMismatch) throw error
-      if (error instanceof PiecesCutError && !mismatchIsError) throw new RecallMismatch()
-      if (
-        error instanceof PiecesCutError &&
-        batch.some((member) => member.source.fromRecord === true)
-      )
-        throw new RecallMismatch()
-      throw error
-    }
-    for (let index = 0; index < batch.length; index += 1) {
-      const member = batch[index] as Member
+    const read = await Promise.all(
+      batch.map(({ source }) => readExact(source, source.size, reading)),
+    )
+    for (const [index, { source }] of batch.entries()) {
       const content = read[index] as Buffer
-      if (member.source.sha256 !== undefined && member.source.sha256 !== sha256Hex(content)) {
-        if (mismatchIsError && member.source.fromRecord !== true)
-          throw changedWhileReading(member.source.path)
-        throw new RecallMismatch()
-      }
+      if (source.sha256 !== sha256Hex(content)) throw changedWhileReading(source.path)
       contents.push(content)
     }
   }
   return contents.length === 1 ? (contents[0] as Buffer) : Buffer.concat(contents)
 }
 
-/** Reads a byte range of one big file again to check a recorded piece the caller asked for. */
-async function readChunk(
+/** Reads `count` steps of 8 MiB of a big file, starting at step `first`, and nothing before them. */
+async function* readSteps(
   source: PiecesSource,
-  start: number,
-  length: number,
+  first: number,
+  count: number,
   reading: AbortSignal,
-): Promise<Buffer> {
+): AsyncGenerator<Buffer, void, void> {
   aborted(reading)
-  let stream: NodeJS.ReadableStream
-  try {
-    stream = await source.open()
-  } catch (error) {
-    if (reading.aborted) throw reading.reason
-    throw new RecallMismatch()
+  const start = first * PIECE_RAW_BYTES
+  const end = Math.min(source.size, start + count * PIECE_RAW_BYTES)
+  const stream = await (source.openFrom === undefined ? source.open() : source.openFrom(start))
+  let position = source.openFrom === undefined ? 0 : start
+  const destroy = (): void => {
+    const closable = stream as { destroy?: () => void }
+    closable.destroy?.()
   }
+  reading.addEventListener('abort', destroy, { once: true })
+  let from = start
+  let step = Buffer.allocUnsafe(Math.min(PIECE_RAW_BYTES, end - from))
+  let filled = 0
   try {
-    return await whileOpen(stream, reading, async () => {
-      const out = Buffer.allocUnsafe(length)
-      const end = start + length
-      let position = 0
-      let filled = 0
-      try {
-        for await (const chunk of stream) {
-          aborted(reading)
-          const buffer = Buffer.isBuffer(chunk)
-            ? chunk
-            : Buffer.from(chunk as unknown as Uint8Array)
-          if (buffer.length === 0) continue
-          const from = Math.max(start, position)
-          const to = Math.min(end, position + buffer.length)
-          if (to > from) {
-            buffer.copy(out, from - start, from - position, to - position)
-            filled += to - from
-          }
-          position += buffer.length
-          if (position >= end) {
-            const closable = stream as { destroy?: () => void }
-            closable.destroy?.()
-            break
-          }
-        }
-      } catch (error) {
-        if (reading.aborted) throw reading.reason
-        void error
-        throw new RecallMismatch()
-      }
+    for await (const chunk of stream) {
       aborted(reading)
-      if (filled !== length) throw new RecallMismatch()
-      return out
-    })
+      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as unknown as Uint8Array)
+      let at = Math.max(0, start - position)
+      while (at < buffer.length && from < end) {
+        const take = Math.min(step.length - filled, buffer.length - at)
+        buffer.copy(step, filled, at, at + take)
+        filled += take
+        at += take
+        if (filled < step.length) continue
+        yield step
+        from += step.length
+        step = Buffer.allocUnsafe(Math.min(PIECE_RAW_BYTES, end - from))
+        filled = 0
+      }
+      position += buffer.length
+      if (from >= end) return
+    }
+    aborted(reading)
+    // The file is shorter than it was.
+    throw changedWhileReading(source.path)
   } catch (error) {
     if (reading.aborted) throw reading.reason
-    if (error instanceof RecallMismatch) throw error
-    throw new RecallMismatch()
+    throw error
+  } finally {
+    reading.removeEventListener('abort', destroy)
+    destroy()
   }
-}
-
-/** Reads a dirty big file again for a piece the service asked for by hash. */
-async function* dirtyBig(
-  segment: Extract<Segment, { kind: 'big-dirty' }>,
-  reading: AbortSignal,
-): AsyncGenerator<CutItem, void, void> {
-  yield* streamBigFile(segment.source, segment.sha, segment.entry, reading, undefined)
 }
 
 /** Cuts from a record: clean pieces come from the record without reading; dirty ones are read. */
@@ -983,7 +914,7 @@ async function* recordPieces(
       for (const chunk of segment.chunks)
         yield { kind: 'ready', done: { ...chunk.piece, role: 'content' } }
     } else if (segment.kind === 'bundle-dirty') {
-      const raw = await readBundleContents(segment.members, reading, true)
+      const raw = await readBundleContents(segment.members, reading)
       yield { kind: 'raw', raw, role: 'content' }
     } else {
       yield* streamBigFile(segment.source, segment.sha, segment.entry, reading, undefined)
@@ -998,57 +929,71 @@ async function* onlyPieces(
   recall: PiecesCutRecall,
   only: ReadonlySet<string>,
   reading: AbortSignal,
-): AsyncGenerator<CutItem, void, void> {
+): AsyncGenerator<PiecesPieceBytes, void, void> {
   const layout = layoutRecord(ordered, recall)
   const remaining = new Set(only)
+  /** The piece the record names, cut again: other bytes mean the file is not the recorded one. */
+  const again = async (
+    raw: Buffer,
+    piece: PiecesPiece,
+    path: string,
+  ): Promise<PiecesPieceBytes> => {
+    const done = await encodePiece(raw, 'content')
+    if (!sameSummary(done, piece)) throw changedWhileReading(path)
+    remaining.delete(piece.hash)
+    return done
+  }
 
   // Pieces rebuilt from the record: exactly their files are read again and the hash checked.
   for (const segment of layout.segments) {
     aborted(reading)
-    if (remaining.size === 0) break
+    if (remaining.size === 0) return
     if (segment.kind === 'bundle-clean') {
       if (!remaining.has(segment.piece.hash)) continue
-      const raw = await readBundleContents(segment.members, reading, false)
-      remaining.delete(segment.piece.hash)
-      yield { kind: 'checked', raw, role: 'content', expect: segment.piece }
+      const raw = await readBundleContents(segment.members, reading)
+      yield await again(raw, segment.piece, (segment.members[0] as Member).source.path)
     } else if (segment.kind === 'big-clean') {
-      let offset = 0
-      for (const chunk of segment.chunks) {
-        if (remaining.has(chunk.piece.hash)) {
-          const raw = await readChunk(segment.source, offset, chunk.length, reading)
-          remaining.delete(chunk.piece.hash)
-          yield { kind: 'checked', raw, role: 'content', expect: chunk.piece }
+      // Steps that follow each other are read in one go, and the rest of the file is not read.
+      const { chunks, source } = segment
+      for (let first = 0; first < chunks.length; first += 1) {
+        let count = 0
+        while (remaining.has(chunks[first + count]?.piece.hash ?? '')) count += 1
+        if (count === 0) continue
+        let at = first
+        for await (const raw of readSteps(source, first, count, reading)) {
+          const { piece } = chunks[at] as (typeof chunks)[number]
+          at += 1
+          // Two steps of one file can hold the same bytes: one of them is enough.
+          if (remaining.has(piece.hash)) yield await again(raw, piece, source.path)
         }
-        offset += chunk.length
+        first += count - 1
       }
     }
   }
 
+  const named = async (raw: Buffer, role: PiecesPieceBytes['role']) => {
+    const done = await encodePiece(raw, role)
+    return remaining.delete(done.hash) ? done : undefined
+  }
   // List pieces: their text comes from the metadata alone; no file is read.
   if (remaining.size > 0) {
     for await (const item of rawListPieces(layout.entries, reading)) {
-      if (item.kind !== 'raw') continue
-      const done = await encodePiece(item.raw, item.role)
-      if (remaining.delete(done.hash)) yield { kind: 'ready', done }
+      const done = item.kind === 'raw' ? await named(item.raw, item.role) : undefined
+      if (done !== undefined) yield done
     }
   }
-
   // Anything left was a piece of a bundle that changed: those bundles are read again to find it.
-  if (remaining.size > 0) {
-    for (const segment of layout.segments) {
-      aborted(reading)
-      if (remaining.size === 0) break
-      if (segment.kind !== 'bundle-dirty' && segment.kind !== 'big-dirty') continue
-      if (segment.kind === 'bundle-dirty') {
-        const raw = await readBundleContents(segment.members, reading, true)
-        const done = await encodePiece(raw, 'content')
-        if (remaining.delete(done.hash)) yield { kind: 'ready', done }
-      } else {
-        for await (const item of dirtyBig(segment, reading)) {
-          if (item.kind !== 'raw') continue
-          const done = await encodePiece(item.raw, 'content')
-          if (remaining.delete(done.hash)) yield { kind: 'ready', done }
-        }
+  for (const segment of layout.segments) {
+    aborted(reading)
+    if (remaining.size === 0) return
+    if (segment.kind === 'bundle-dirty') {
+      const done = await named(await readBundleContents(segment.members, reading), 'content')
+      if (done !== undefined) yield done
+    } else if (segment.kind === 'big-dirty') {
+      const { source, sha, entry } = segment
+      for await (const item of streamBigFile(source, sha, entry, reading, undefined)) {
+        const done = item.kind === 'raw' ? await named(item.raw, item.role) : undefined
+        if (done !== undefined) yield done
       }
     }
   }
@@ -1069,61 +1014,28 @@ async function* runRecordCut(
   yield* runCut(source, signal, entries, total, stop, options.onCut)
 }
 
-/**
- * Cuts everything in full again after a recorded piece did not match, marked as a recut. The
- * declared hashes came from the same record, so the files are hashed afresh as they are read.
- * Nothing is saved to the record: the caller forgot it, and the next push reads all again.
- */
-async function* cutFullAgain(
+/** Yields only the pieces named by `only`, with their bytes and no head. */
+async function* cutOnly(
   ordered: readonly PiecesSource[],
-  signal: AbortSignal | undefined,
-): AsyncGenerator<PiecesCutEvent, void, void> {
-  const fresh: PiecesSource[] = ordered.map((source) => ({
-    path: source.path,
-    size: source.size,
-    mode: source.mode,
-    open: () => source.open(),
-  }))
-  yield* runCutForFull(fresh, signal, undefined)
-}
-
-/** Yields only the pieces named by `only`, with their bytes; no head and no list pieces. */
-async function* runOnlyPieces(
-  ordered: readonly PiecesSource[],
-  recall: PiecesCutRecall,
+  recall: PiecesCutRecall | undefined,
   only: ReadonlySet<string>,
   signal: AbortSignal | undefined,
 ): AsyncGenerator<PiecesCutEvent, void, void> {
+  if (recall === undefined) {
+    // Without a record every file is read to find them.
+    for await (const event of cutFull(ordered, signal))
+      if (event.kind === 'piece' && only.has(event.hash)) yield event
+    return
+  }
   const stop = new AbortController()
   const reading = signal === undefined ? stop.signal : AbortSignal.any([signal, stop.signal])
-  const source = onlyPieces(ordered, recall, only, reading)
   try {
-    for await (const item of source) {
+    for await (const piece of onlyPieces(ordered, recall, only, reading)) {
       aborted(reading)
-      if (item.kind === 'raw') yield pieceEvent(await encodePiece(item.raw, item.role))
-      else if (item.kind === 'ready') yield pieceEvent(item.done)
-      else {
-        const done = await encodePiece(item.raw, item.role)
-        if (!sameSummary(done, item.expect)) throw new RecallMismatch()
-        yield pieceEvent(done)
-      }
+      yield pieceEvent(piece)
     }
   } finally {
     stop.abort()
-  }
-}
-
-/**
- * Yields only the pieces named by `only` out of a full cut. Without a record this is how the
- * pieces the service asks for are read: every file, as before.
- */
-async function* fullOnlyPieces(
-  ordered: readonly PiecesSource[],
-  only: ReadonlySet<string>,
-  signal: AbortSignal | undefined,
-): AsyncGenerator<PiecesCutEvent, void, void> {
-  for await (const event of cutFull(ordered, signal)) {
-    if (event.kind === 'piece' && event.role === 'content' && only.has(event.hash)) yield event
   }
 }
 
@@ -1143,8 +1055,9 @@ async function* fullOnlyPieces(
  * With `recall`, pieces whose files are unchanged from the recorded cut are rebuilt from the
  * record without reading them; only bundles holding a changed, new or removed file are read.
  * The pieces, list and head are byte for byte those of a full cut. With `only`, just the pieces
- * named are read and cut again and given with their bytes; a recorded piece that does not hash
- * to its recorded summary drops the record (`forget`) and cuts in full once.
+ * named are read and cut again and given with their bytes. A file that turns out to hold other
+ * bytes than its declared hash or its recorded piece stops the cut, as any changed file does;
+ * the caller then drops its record.
  *
  * Pieces are packed a few at a time beside the reading and are yielded in the order they were
  * cut, so the reading of the next piece goes on while the last ones are packed.
@@ -1179,34 +1092,8 @@ export async function* cutPieces(
       throw new PiecesCutError(`project exceeds ${PIECES_MAX_TOTAL_BYTES} bytes`)
   }
   const ordered = [...sources].sort((a, b) => byteOrder(a.path, b.path))
-  const recall = options.recall
-  const only = options.only
-  if (only !== undefined && recall !== undefined && ordered.every((s) => isHash(s.sha256))) {
-    try {
-      yield* runOnlyPieces(ordered, recall, only, signal)
-      return
-    } catch (error) {
-      if (!(error instanceof RecallMismatch)) throw error
-      recall.forget?.()
-      // The record is dropped and the project is cut in full once, as if there had been none.
-      yield* cutFullAgain(ordered, signal)
-      return
-    }
-  }
-  if (recall !== undefined && ordered.every((source) => isHash(source.sha256))) {
-    try {
-      yield* runRecordCut(ordered, recall, options, signal)
-      return
-    } catch (error) {
-      if (!(error instanceof RecallMismatch)) throw error
-      recall.forget?.()
-      yield* cutFullAgain(ordered, signal)
-      return
-    }
-  }
-  if (only !== undefined) {
-    yield* fullOnlyPieces(ordered, only, signal)
-    return
-  }
-  yield* cutFull(ordered, signal, options.onCut)
+  const recall = ordered.every((source) => isHash(source.sha256)) ? options.recall : undefined
+  if (options.only !== undefined) yield* cutOnly(ordered, recall, options.only, signal)
+  else if (recall !== undefined) yield* runRecordCut(ordered, recall, options, signal)
+  else yield* cutFull(ordered, signal, options.onCut)
 }

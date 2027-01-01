@@ -4,7 +4,6 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
-  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -14,6 +13,7 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { versions } from 'node:process'
 import { Readable } from 'node:stream'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { changesToSend } from '../../src/project/changes.js'
@@ -120,7 +120,6 @@ function sameCut(recorded: readonly PiecesCutEvent[], full: readonly PiecesCutEv
 function recallOf(cut: CutResult): {
   pieces: PiecesPiece[]
   files: Map<string, PiecesRecallFile>
-  forget: () => void
 } {
   const files = new Map<string, PiecesRecallFile>()
   for (const entry of cut.entries) {
@@ -130,11 +129,7 @@ function recallOf(cut: CutResult): {
       executable: entry.mode === PIECES_EXEC_MODE,
     })
   }
-  return {
-    pieces: cut.pieces,
-    files,
-    forget: () => undefined,
-  }
+  return { pieces: cut.pieces, files }
 }
 
 /** Deterministic pseudo-random generator for the fuzz harness. */
@@ -433,46 +428,86 @@ describe('the record cut gives the same cut as a full cut', () => {
     expect((bigGot[0] as Extract<PiecesCutEvent, { kind: 'piece' }>).hash).toBe(bigPiece.hash)
   })
 
-  it('forgets the record and cuts in full once when a requested piece does not match', async () => {
+  it('reads only the steps of a big file the service asks for, each run of them in one go', async () => {
+    const big = bytesFrom(randomOf(11), PIECE_RAW_BYTES * 3 + 100, 'steps')
+    const files = withSha([{ path: 'big.bin', bytes: big, mode: 420 }])
+    const first = await runCut(sourcesOf(files))
+    expect(first.pieces).toHaveLength(4)
+    const recall = recallOf(first)
+    const starts: number[] = []
+    const sources = sourcesOf(files).map((source) => ({
+      ...source,
+      openFrom: (start: number) => {
+        starts.push(start)
+        // In chunks that do not line up with the steps.
+        const chunks: Buffer[] = []
+        for (let at = start; at < big.length; at += 1_000_003)
+          chunks.push(big.subarray(at, at + 1_000_003))
+        return Readable.from(chunks)
+      },
+    }))
+    const ask = async (...wanted: number[]): Promise<number[]> => {
+      starts.length = 0
+      const only = new Set(wanted.map((at) => first.pieces[at]?.hash as string))
+      const got: number[] = []
+      for await (const event of cutPieces(sources, { recall, only })) {
+        if (event.kind !== 'piece') throw new Error('a head came')
+        expect(sha(event.bytes as Buffer)).toBe(event.hash)
+        got.push(first.pieces.findIndex(({ hash }) => hash === event.hash))
+      }
+      return got
+    }
+    expect(await ask(0, 1, 2, 3)).toEqual([0, 1, 2, 3])
+    expect(starts).toEqual([0])
+    expect(await ask(1, 3)).toEqual([1, 3])
+    expect(starts).toEqual([PIECE_RAW_BYTES, PIECE_RAW_BYTES * 3])
+    // Without a way to open it in the middle it is read from its start.
+    const plain: PiecesCutEvent[] = []
+    for await (const event of cutPieces(sourcesOf(files), {
+      recall,
+      only: new Set([first.pieces[2]?.hash as string]),
+    }))
+      plain.push(event)
+    expect(plain.map((event) => event.kind === 'piece' && event.hash)).toEqual([
+      first.pieces[2]?.hash,
+    ])
+  })
+
+  it('gives a piece of the list when it is asked for, with a record and without one', async () => {
+    const files = withSha([{ path: 'a.txt', bytes: Buffer.from('one'), mode: 420 }])
+    const first = await runCut(sourcesOf(files))
+    const list = (first.head as { list: PiecesPiece[] }).list[0]?.hash as string
+    for (const options of [{}, { recall: recallOf(first) }]) {
+      const got: PiecesCutEvent[] = []
+      for await (const event of cutPieces(sourcesOf(files), { ...options, only: new Set([list]) }))
+        got.push(event)
+      expect(got.map((event) => event.kind === 'piece' && event.hash)).toEqual([list])
+    }
+  })
+
+  it('stops, naming the file, when a requested piece is not what the record says', async () => {
     const files: MemFile[] = Array.from({ length: 4 }, (_, at) => ({
       path: `f${at}.txt`,
       bytes: Buffer.from(`file ${at} ${'q'.repeat(40)}`),
       mode: 420,
     }))
+    const big = bytesFrom(randomOf(3), PIECE_RAW_BYTES + 100, 'changed')
+    files.push({ path: 'g.bin', bytes: big, mode: 420 })
     const first = await runCut(sourcesOf(withSha(files)))
-    const recall = recallOf(first)
-    const target = first.pieces[0] as PiecesPiece
-    let forgotten = 0
-    // f0.txt now holds other bytes, but the caller's declared hash (as the record would give it)
-    // is still the old one: checking the requested piece must notice and recut in full.
-    const lying: MemFile[] = files.map((file, at) =>
-      at === 0
-        ? { ...file, bytes: Buffer.from(`other ${'w'.repeat(file.bytes.length - 6)}`) }
+    // Both files hold other bytes of the same length by now, under the hash of the old ones.
+    const other = (bytes: Buffer): Buffer => Buffer.from(bytes.map((byte) => byte ^ 1))
+    const lying = withSha(files).map((file) =>
+      file.path === 'f0.txt' || file.path === 'g.bin'
+        ? { ...file, bytes: other(file.bytes) }
         : file,
     )
-    // The caller declares the current size but the old hash, as a record-shaped caller would.
-    const declared: MemFile[] = withSha(lying).map((file, at) => ({
-      ...file,
-      sha256:
-        at === 0
-          ? (first.entries.find((entry) => entry.path === 'f0.txt')?.sha256 as string)
-          : (file.sha256 as string),
-    }))
-    const events: PiecesCutEvent[] = []
-    for await (const event of cutPieces(sourcesOf(declared), {
-      recall: { ...recall, forget: () => (forgotten += 1) },
-      only: new Set([target.hash]),
-    })) {
-      events.push(event)
+    const ask = async (at: number): Promise<void> => {
+      const only = new Set([first.pieces[at]?.hash as string])
+      for await (const event of cutPieces(sourcesOf(lying), { recall: recallOf(first), only }))
+        void event
     }
-    expect(forgotten).toBe(1)
-    // Dropping the record cuts the project in full once, hashing the files afresh.
-    const full = await runCut(sourcesOf(withSha(lying)))
-    const head = events.find((event) => event.kind === 'head')
-    expect(head).toBeDefined()
-    expect(events.filter((event) => event.kind === 'piece').length).toBeGreaterThanOrEqual(
-      full.events.filter((event) => event.kind === 'piece').length,
-    )
+    await expect(ask(0)).rejects.toThrow('file changed while being read: f0.txt')
+    await expect(ask(1)).rejects.toThrow('file changed while being read: g.bin')
   })
 })
 
@@ -600,17 +635,19 @@ describe('the file record', () => {
     old('a.txt')
     mkdirSync(state, { recursive: true })
     const path = join(state, 'read-record.json')
+    const { zlib } = versions
     const damaged = [
       '',
       '{',
       'null',
       '[]',
       '"text"',
-      JSON.stringify({ version: RECORD_VERSION + 1, root, files: {}, pieces: [] }),
-      JSON.stringify({ version: RECORD_VERSION, root: '/other', files: {}, pieces: [] }),
-      JSON.stringify({ version: RECORD_VERSION, root, pieces: [[1, 2]], files: {} }),
+      JSON.stringify({ version: RECORD_VERSION + 1, zlib, root, files: {}, pieces: [] }),
+      JSON.stringify({ version: RECORD_VERSION, zlib, root: '/other', files: {}, pieces: [] }),
+      JSON.stringify({ version: RECORD_VERSION, zlib, root, pieces: [[1, 2]], files: {} }),
       JSON.stringify({
         version: RECORD_VERSION,
+        zlib,
         root,
         pieces: [],
         files: { 'a.txt': [1, 33_188, '0', '0', '0', 'a'.repeat(64), 0, [[0, 0, 0]]] },
@@ -643,6 +680,19 @@ describe('the file record', () => {
     } finally {
       chmodSync(state, 0o700)
     }
+  })
+
+  it('does not use a record whose pieces another zlib packed', async () => {
+    write('a.txt', 'one')
+    pause()
+    const records = new FileRecords(state, root)
+    const scan = await scanProject(root, new Map(), { records })
+    records.rememberScan(scan.rows ?? new Map(), scan.files.keys())
+    expect(new FileRecords(state, root).files.size).toBe(1)
+    const path = join(state, 'read-record.json')
+    const saved = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>
+    writeFileSync(path, JSON.stringify({ ...saved, zlib: 'another' }))
+    expect(new FileRecords(state, root).files.size).toBe(0)
   })
 
   it('streams only the changed file on the second push of a project with a kept record', async () => {
@@ -708,5 +758,3 @@ describe('the file record', () => {
     expect(nowNs()).toBeGreaterThan(0n)
   })
 })
-
-void readdirSync

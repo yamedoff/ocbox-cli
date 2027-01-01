@@ -56,16 +56,16 @@ export async function sendWhole({
     open: () => file.open(),
   }))
   const total = files.reduce((sum, file) => sum + file.size, 0)
-  const cut = (only?: ReadonlySet<string>): AsyncIterable<PiecesCutEvent> =>
-    whole.cut !== undefined
-      ? whole.cut({ signal, ...(only === undefined ? {} : { only }) })
-      : cutPieces(sources, { signal, ...(only === undefined ? {} : { only }) })
+  const cut = (only?: ReadonlySet<string>): AsyncIterable<PiecesCutEvent> => {
+    const options = { signal, ...(only === undefined ? {} : { only }) }
+    return whole.cut?.(options) ?? cutPieces(sources, options)
+  }
   try {
     return await sendLarge({
       api,
       box,
       cut: () => cut(),
-      ...(whole.cut === undefined ? {} : { cutOnly: (hashes: ReadonlySet<string>) => cut(hashes) }),
+      cutOnly: cut,
       ...(mayReplace === undefined ? {} : { mayReplace }),
       keep: whole.keep,
       signal,
