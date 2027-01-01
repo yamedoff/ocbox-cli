@@ -816,8 +816,9 @@ async function sooner(start: Start, signal: AbortSignal): Promise<Started> {
   }
 }
 
+/** Names no lifetime: the service then gives the longest one this account may have. */
 export function sshAccess(api: Api, box: string, signal?: AbortSignal): Promise<SshAccess> {
-  return api.call('POST', `sessions/${box}/ssh-access`, { body: { ttlSeconds: 3600 }, signal })
+  return api.call('POST', `sessions/${box}/ssh-access`, { body: {}, signal })
 }
 
 /** Kept in a file only this user can read: arguments are visible to every process here. */
