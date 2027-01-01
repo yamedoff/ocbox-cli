@@ -2518,7 +2518,7 @@ components:
             properties:
               hash:
                 type: string
-                pattern: "^[a-f0-9]{64}$"
+                pattern: ^[a-f0-9]{64}$
               content:
                 type: string
                 maxLength: 2796204
