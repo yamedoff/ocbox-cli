@@ -65,3 +65,19 @@
   of ~314 MB held inside sendLarge's upload window); heap flat; RSS is Buffer/allocator
   high-water, not a heap leak. The fuzzer's ~1.5 GB is its own per-round files/expected
   buffers plus allocator retention.
+
+## Task 4 fuzz results
+- New cases added to scripts/large-push-fuzz.mjs (script branch) and run with the Limiter fix:
+  2040 rounds over 6 parallel processes (seeds 9103, 9105, 9201..9204, 340 each): 0 failures.
+  Outcomes: applied 1446, refused 69, ApiError 42, TargetError 29, abort Error 454.
+  New cases exercised: midExpiry mid-address expiry arriving 499 (403 after address end),
+  nearExpiry 325, missingTwice (2 upload rounds) 295, piecesBusy 503 215, piecesSilence 101,
+  piecesDelay 209, abortDuringBackoff 307 arm (abort while paused between tries),
+  abortDuringApiWait 233 arm, boxEdited 310. Aborted rounds 454, max end after abort 48 ms,
+  no requests after abort, no address in error/outcome, no unhandled rejection.
+- Earlier run (seeds 9101..9106, 6x340) found only stand-in/fuzzer bugs: bundle race on
+  .fuzz-bundle.mjs under parallel start, and abortAtMs placeholder 1_000_000 making the
+  abort-end measurement negative (false sent-after-abort on the in-flight /source/large call).
+  Both fixed in the script. 3 processes crashed at start due to the bundle race (counted 0).
+- Task 5 checks: vitest large-push + box-large + push: 53 passed; typecheck ok; lint ok
+  (warnings only, pre-existing); format:check ok after biome format fixed the new test.

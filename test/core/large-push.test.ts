@@ -5,7 +5,13 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { Api } from '../../src/account/api.js'
 import { closeConnections } from '../../src/account/http.js'
 import { TargetError } from '../../src/targets/contract.js'
-import { type CutEvent, INSIDE, Limiter, PATIENCE, sendLarge } from '../../src/targets/large-push.js'
+import {
+  type CutEvent,
+  INSIDE,
+  Limiter,
+  PATIENCE,
+  sendLarge,
+} from '../../src/targets/large-push.js'
 
 interface ServiceCall {
   readonly line: string
@@ -896,13 +902,10 @@ describe('the upload limiter', () => {
     )
     const stop = new AbortController()
     const reason = new Error('stopped while waiting')
-    const waiting = limiter.run(
-      () => {
-        events.push('stopped task ran')
-        return Promise.resolve()
-      },
-      stop.signal,
-    )
+    const waiting = limiter.run(() => {
+      events.push('stopped task ran')
+      return Promise.resolve()
+    }, stop.signal)
     const next = limiter.run(() => {
       events.push('next')
       return Promise.resolve()
