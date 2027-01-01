@@ -46,7 +46,8 @@ const MAX_PIECES = 16
 const MAX_GROUP_BYTES = 32 * 1024 * 1024
 /** No piece is larger, so a group stops with this much left: no piece is ever read for a full group. */
 const MAX_PIECE_BYTES = 8 * 1024 * 1024
-const MAX_GROUPS = 2
+/** Groups being sent at once. The first ones are small, so their bytes count, not only their number. */
+const MAX_GROUPS = 8
 /**
  * Pieces this small together go inside the last request: nothing is uploaded or fetched for them.
  * In base64 they and the head stay under what one request may hold. The end of a larger project
@@ -446,9 +447,13 @@ export async function sendLarge({
     }
     let inside: readonly Inside[] = []
     const tasks = new Set<Promise<void>>()
+    /** The bytes of the groups being sent. */
+    let holding = 0
     let failure: { readonly error: unknown } | undefined
     const launch = (group: Group): void => {
       let task: Promise<void> | undefined
+      const size = group.pieces.reduce((sum, { stored }) => sum + stored, 0)
+      holding += size
       task = uploadGroup(group)
         .catch((error: unknown) => {
           if (failure === undefined) {
@@ -457,6 +462,7 @@ export async function sendLarge({
           }
         })
         .finally(() => {
+          holding -= size
           if (task !== undefined) tasks.delete(task)
         })
       tasks.add(task)
@@ -467,8 +473,8 @@ export async function sendLarge({
       for (let round = 0; ; round += 1) {
         active.throwIfAborted()
         if (failure !== undefined) break
-        // At most two groups in memory: stop reading until one is done.
-        while (tasks.size >= MAX_GROUPS) await Promise.race(tasks)
+        // At most two full groups in memory: stop reading until there is room for another.
+        while (tasks.size >= MAX_GROUPS || holding > MAX_GROUP_BYTES) await Promise.race(tasks)
         if (failure !== undefined) break
         active.throwIfAborted()
         const whole = round === 0 && only === undefined

@@ -244,13 +244,13 @@ describe('a large push', () => {
     for (const call of pieceCalls()) {
       expect((call.body['pieces'] as readonly unknown[]).length).toBeLessThanOrEqual(16)
     }
-    // At most two groups were taken ahead: the whole cut of 40 is not read in a single burst.
     expect(taken).toBeGreaterThan(30)
   })
 
-  it('never reads more than two groups ahead while the upload is slow', async () => {
+  it('never holds more than two full groups while the upload is slow', async () => {
     uploadDelayMs = 20
-    const { cut, pieces } = makeCut(64)
+    const size = 4 * 1024 * 1024
+    const { cut, pieces } = makeCut(24, size)
     let read = 0
     let mostAhead = 0
     let putsDone = 0
@@ -261,8 +261,8 @@ describe('a large push', () => {
       response.end()
     }
     const timer = setInterval(() => {
-      // What is read and not yet uploaded is never more than two full groups.
-      mostAhead = Math.max(mostAhead, read - putsDone)
+      // What is read and not yet uploaded is never more than two full groups of 32 MiB.
+      mostAhead = Math.max(mostAhead, (read - putsDone) * size)
     }, 2)
     const watching = (): AsyncIterable<CutEvent> =>
       (async function* () {
@@ -277,7 +277,7 @@ describe('a large push', () => {
       clearInterval(timer)
     }
     expect(putCalls).toHaveLength(pieces.length)
-    expect(mostAhead).toBeLessThanOrEqual(32)
+    expect(mostAhead).toBeLessThanOrEqual(64 * 1024 * 1024)
   })
 
   it('sends a PUT that fails twice again after a pause', async () => {
