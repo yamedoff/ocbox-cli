@@ -43,3 +43,7 @@
 - 800 rounds across 5 seeds: 0 failures (after stand-in fixes).
 - Outcomes (seed 11, 200 rounds): applied 179, refused 9, error 8 ApiError + 4 abort.
 - Abort end <= 4 ms after abort; no requests after abort.
+
+## Session 2 (new helper, same branches)
+- Worktrees: `wt-lp-cuts` (large-push-cuts) and `wt-lp-script` (large-push-cuts-script), deps installed, build ok, baseline large-push tests 24 passed.
+- Task 1 (silent /source/pieces) measurement in progress.
