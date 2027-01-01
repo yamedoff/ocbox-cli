@@ -40,7 +40,7 @@ function wholeProject(root: string, scan: Scan, known: Known, replace: boolean):
      */
     cut(options): AsyncIterable<PiecesCutEvent> {
       const records = scan.records
-      const rows = scan.rows
+      const rows = scan.rows ?? new Map()
       const sources = [...scan.files].map(([path, file]) => ({
         path,
         size: file.size,

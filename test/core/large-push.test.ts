@@ -235,7 +235,7 @@ describe('a large push', () => {
       const expected = inStore.has(one.hash) ? undefined : one.hash
       const arrivals = putCalls.filter((call) => hashOf(call.bytes) === one.hash)
       expect(arrivals).toHaveLength(expected === undefined ? 0 : 1)
-      if (arrivals[0] !== undefined) expect(arrivals[0].bytes.equals(one.bytes)).toBe(true)
+      if (arrivals[0] !== undefined) expect(arrivals[0].bytes.equals(one.bytes as Buffer)).toBe(true)
     }
     expect(putCalls).toHaveLength(pieces.length - inStore.size)
     // The twice-listed hash was asked about once too.

@@ -107,7 +107,7 @@ async function cut(
   for await (const event of cutPieces(sources, options)) {
     if (event.kind === 'head') head = event.head
     else if (event.role === 'list')
-      listBytes.push(event.how === 'gzip' ? gunzipSync(event.bytes) : event.bytes)
+      listBytes.push(event.how === 'gzip' ? gunzipSync(event.bytes as Buffer) : (event.bytes as Buffer))
   }
   if (!head) throw new Error('no head emitted')
   const list = Buffer.concat(listBytes)
@@ -303,7 +303,7 @@ describe('pieces cutter', () => {
     for await (const event of cutPieces([source])) {
       if (event.kind !== 'piece' || event.role !== 'content') continue
       seen += 1
-      refs.push(new WeakRef(event.bytes))
+      refs.push(new WeakRef(event.bytes as Buffer))
       if (seen % 5 === 0) {
         earlier = refs.slice(0, Math.max(0, refs.length - PIECES_PACK_AT_ONCE - 1))
         gc()

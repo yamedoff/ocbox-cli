@@ -47,7 +47,7 @@ export interface Scan {
    */
   read(path: string): Promise<Buffer>
   /** Rows of the files that are settled and may be kept in the project's read record. */
-  readonly rows: ReadonlyMap<string, ScannedRow>
+  readonly rows?: ReadonlyMap<string, ScannedRow>
   /** The project's read record, when the scan was given one. */
   readonly records?: FileRecords
 }

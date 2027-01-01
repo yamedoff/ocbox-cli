@@ -5,6 +5,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -192,9 +193,12 @@ describe('ocbox push', () => {
     for (const call of serviceCalls()) expect(call.token).toBe(`Bearer ${right}`)
     expect(serviceCalls().some((call) => call.line.includes('oauth2/token'))).toBe(false)
     expect(readFileSync(signInPath(environment), 'utf8')).toBe(saved)
-    expect(existsSync(join(environment['XDG_STATE_HOME'] as string, 'ocbox', 'projects'))).toBe(
-      false,
-    )
+    // Only the read record (for not hashing unchanged files again) is kept; no sent-file record.
+    const projects = join(environment['XDG_STATE_HOME'] as string, 'ocbox', 'projects')
+    expect(existsSync(projects)).toBe(true)
+    const folders = readdirSync(projects)
+    expect(folders).toHaveLength(1)
+    expect(readdirSync(join(projects, folders[0] as string))).toEqual(['read-record.json'])
   })
 
   it('says a malformed right is not a push right, and never shows it', async () => {

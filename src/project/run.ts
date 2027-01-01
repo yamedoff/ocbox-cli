@@ -88,7 +88,7 @@ export async function runOnMachine(options: RunOptions): Promise<RunResult> {
       applied: () => {
         const newTime = [...scan.files].some(([path, file]) => record.files.get(path) !== file)
         if (push !== undefined || newTime) record.answered(push, scan.files)
-        records.rememberScan(scan.rows)
+        if (scan.rows !== undefined) records.rememberScan(scan.rows)
         const { write, remove } = changes
         options.sent?.({ written: write.length, removed: remove.length, first })
       },
