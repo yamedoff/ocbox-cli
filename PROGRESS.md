@@ -46,4 +46,10 @@
 
 ## Session 2 (new helper, same branches)
 - Worktrees: `wt-lp-cuts` (large-push-cuts) and `wt-lp-script` (large-push-cuts-script), deps installed, build ok, baseline large-push tests 24 passed.
-- Task 1 (silent /source/pieces) measurement in progress.
+- Task 1 measured (silent /source/pieces, connection open, default PATIENCE): 3 requests at
+  13 ms, 30.5 s, 61.5 s; ends at 91.5 s with TargetError UNCONFIRMED ("The box did not confirm
+  that it took the files, so the command did not run. Run it again: ocbox then finds out what
+  arrived."). Bounded, retried, useful error -> no bug. With lostMs=250 ms (fuzz): 2 requests
+  at 14 ms and 30.0 s, ends at 60.0 s with the same error (each attempt still waits the 30 s
+  client default, so lostMs is not the per-request bound). No 90 s test added.
+- Task 2: Limiter.run has no abort handling while waiting; test and fix next.
