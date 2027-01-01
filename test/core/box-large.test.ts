@@ -427,9 +427,9 @@ describe('a large push from a box', () => {
     }
     await expect(runOn(root)).rejects.toThrow()
     // A 404 makes ocbox check whether this version is still supported; that is not the box's road.
-    expect(lines().filter((line) => line !== 'GET /v1/meta')).toEqual(
-      route === PIECES ? [PIECES, SSH] : [LARGE, SSH],
-    )
+    // Two groups are asked for side by side, so a second refused request may come in between.
+    const asked = new Set(lines().filter((line) => line !== 'GET /v1/meta'))
+    expect([...asked]).toEqual(route === PIECES ? [PIECES, SSH] : [LARGE, SSH])
   })
 
   it.each([
