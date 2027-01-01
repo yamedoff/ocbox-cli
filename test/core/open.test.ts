@@ -144,7 +144,8 @@ beforeEach(async () => {
 afterEach(() => {
   server.closeAllConnections()
   server.close()
-  rmSync(base, { recursive: true, force: true })
+  // Windows keeps a folder until the program that ran in it has fully ended.
+  rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
 })
 
 describe('ocbox open', () => {
