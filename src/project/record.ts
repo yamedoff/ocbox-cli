@@ -147,6 +147,11 @@ export function trustRow(row: Stamp, stat: Stamp, windows = process.platform ===
   return stat.ctimeNs > 0n && stat.ino > 0n && !isCoarse(stat)
 }
 
+/** Waits 5 ms for another process to let go of a file. */
+function briefly(): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5)
+}
+
 /** On Windows a file that another process has open for a moment can be neither replaced nor read. */
 function patiently<Result>(action: () => Result): Result {
   for (let attempt = 1; ; attempt += 1) {
@@ -154,8 +159,9 @@ function patiently<Result>(action: () => Result): Result {
       return action()
     } catch (error) {
       const { code = '' } = error as NodeJS.ErrnoException
+      if (process.platform !== 'win32') throw error
       if (!['EPERM', 'EACCES', 'EBUSY'].includes(code) || attempt === 40) throw error
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5)
+      briefly()
     }
   }
 }
@@ -204,8 +210,8 @@ function partsFit(
  * files as `read-record`. A row is used only when every stamp matches the current lstat;
  * anything else is read as it always was. The first line is a checksum: the rows are taken at
  * their word, so one that changed on the disk must not count. A record that is missing, damaged,
- * too large, of another version, locked or not writable is ignored: the files are read and no
- * error is shown.
+ * too large, of another version or not readable is ignored: the files are read and no error is
+ * shown.
  */
 export class FileRecords {
   readonly #folder: string
@@ -377,8 +383,12 @@ export class FileRecords {
     try {
       mkdirSync(this.#folder, { recursive: true, mode: 0o700 })
       const lockPath = `${this.#path}.lock`
-      // Another run is saving: it keeps the record, and this run simply leaves it alone.
-      if (!tryLock(lockPath, LOCK_STALE_MS)) return
+      // Another run is saving, which takes a moment; on Windows a lock just given back can also
+      // linger. If it stays taken, the other run keeps the record and this one leaves it alone.
+      for (let attempt = 1; !tryLock(lockPath, LOCK_STALE_MS); attempt += 1) {
+        if (attempt === 10) return
+        briefly()
+      }
       lock = lockPath
       temp = `${this.#path}.${process.pid}`
       const text = JSON.stringify(saved)
@@ -412,12 +422,11 @@ export class FileRecords {
     const none = { files: new Map<string, FileRecord>(), pieces: [] as readonly PiecesPiece[] }
     let text: string
     try {
-      // Another run is saving: treat the record as not there and read every file this time.
-      const lock = lstatSync(`${this.#path}.lock`, { throwIfNoEntry: false })
-      if (lock !== undefined && Date.now() - lock.mtimeMs <= LOCK_STALE_MS) return none
+      // A record is put in place whole, so one that another run is replacing right now is read
+      // as it was before or after: no lock is looked at.
       const stat = lstatSync(this.#path, { throwIfNoEntry: false })
       if (stat === undefined || !stat.isFile() || stat.size > RECORD_MAX_BYTES) return none
-      const whole = readFileSync(this.#path, 'utf8')
+      const whole = patiently(() => readFileSync(this.#path, 'utf8'))
       const line = whole.indexOf('\n')
       text = whole.slice(line + 1)
       if (line === -1 || whole.slice(0, line) !== sumOf(text)) return none

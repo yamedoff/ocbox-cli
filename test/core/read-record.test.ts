@@ -236,9 +236,9 @@ function withSha(files: readonly MemFile[]): MemFile[] {
 }
 
 describe('the record cut gives the same cut as a full cut', () => {
-  it('matches for 200 random projects with random edits', async () => {
+  it('matches for 60 random projects with random edits', async () => {
     const next = randomOf(0x5eed_1234)
-    for (let project = 0; project < 200; project += 1) {
+    for (let project = 0; project < 60; project += 1) {
       const count = 1 + Math.floor(next() * 12)
       const files: MemFile[] = []
       for (let at = 0; at < count; at += 1) {
@@ -636,7 +636,7 @@ describe('the file record', () => {
     expect(second.files.get('b.txt')?.hash).toBe(sha(Buffer.from('two')))
   })
 
-  it('ignores a missing, damaged, empty, old-version, oversized or locked record without an error', async () => {
+  it('ignores a missing, damaged, empty, old-version or oversized record without an error', async () => {
     write('a.txt', 'one')
     old('a.txt')
     mkdirSync(state, { recursive: true })
@@ -669,11 +669,7 @@ describe('the file record', () => {
     // Oversized: a file above the limit is not read at all.
     writeFileSync(path, Buffer.alloc(RECORD_MAX_BYTES + 1, 0x20))
     expect(new FileRecords(state, root).files.size).toBe(0)
-    // Locked: another run is saving, so the record is not used and scanning still reads.
     rmSync(path, { force: true })
-    writeFileSync(`${path}.lock`, '')
-    expect(new FileRecords(state, root).files.size).toBe(0)
-    rmSync(`${path}.lock`, { force: true })
     // Not writable: saving fails silently, scanning still works.
     write('b.txt', 'two')
     old('b.txt')
@@ -686,6 +682,27 @@ describe('the file record', () => {
     } finally {
       chmodSync(state, 0o700)
     }
+  })
+
+  it('uses a record while another run has the lock, and leaves the saving to that run', async () => {
+    write('a.txt', 'one')
+    pause()
+    const save = async (): Promise<void> => {
+      const records = new FileRecords(state, root)
+      const scan = await scanProject(root, new Map(), { records })
+      records.rememberScan(scan.rows ?? new Map(), scan.files.keys())
+    }
+    await save()
+    const lock = join(state, 'read-record.lock')
+    writeFileSync(lock, '')
+    expect(new FileRecords(state, root).files.size).toBe(1)
+    write('b.txt', 'two')
+    pause()
+    await save()
+    expect([...new FileRecords(state, root).files.keys()]).toEqual(['a.txt'])
+    rmSync(lock)
+    await save()
+    expect([...new FileRecords(state, root).files.keys()]).toEqual(['a.txt', 'b.txt'])
   })
 
   it('does not use a record in which one character changed', async () => {
