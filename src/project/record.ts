@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { versions } from 'node:process'
@@ -37,6 +38,8 @@ export interface FileRecord extends Stamp {
   /** [piece index into the record's pieces, offset in the piece, length]. */
   readonly parts: readonly (readonly [number, number, number])[]
 }
+const sumOf = (text: string): string => createHash('sha256').update(text).digest('hex')
+
 /** What a scan found settled about one file, for the record. */
 export interface ScannedRow {
   readonly stamp: Stamp
@@ -56,7 +59,7 @@ type SavedRow = readonly [
   parts: readonly (readonly [number, number, number])[],
 ]
 type SavedPiece = readonly [hash: string, stored: number, raw: number, how: PiecesHow]
-/** The record as it is saved. */
+/** The record as it is saved, after a first line with the sha256 of all that follows it. */
 interface Saved {
   readonly version: number
   /** What packed the pieces: another zlib gives other bytes, and so other names, for the same files. */
@@ -198,9 +201,11 @@ function partsFit(
 /**
  * What this computer read of one project: each file's stamps, hash, executable bit and where
  * its bytes went in the last cut, kept in the project's state folder beside the record of sent
- * files as `read-record.json`. A row is used only when every stamp matches the current lstat;
- * anything else is read as it always was. A record that is missing, damaged, too large, of
- * another version, locked or not writable is ignored: the files are read and no error is shown.
+ * files as `read-record`. A row is used only when every stamp matches the current lstat;
+ * anything else is read as it always was. The first line is a checksum: the rows are taken at
+ * their word, so one that changed on the disk must not count. A record that is missing, damaged,
+ * too large, of another version, locked or not writable is ignored: the files are read and no
+ * error is shown.
  */
 export class FileRecords {
   readonly #folder: string
@@ -212,7 +217,7 @@ export class FileRecords {
   constructor(folder: string, root: string) {
     this.#folder = folder
     this.#root = root
-    this.#path = join(folder, 'read-record.json')
+    this.#path = join(folder, 'read-record')
     ;({ files: this.files, pieces: this.pieces } = this.#read())
   }
 
@@ -376,7 +381,8 @@ export class FileRecords {
       if (!tryLock(lockPath, LOCK_STALE_MS)) return
       lock = lockPath
       temp = `${this.#path}.${process.pid}`
-      writeFileSync(temp, JSON.stringify(saved), { mode: 0o600 })
+      const text = JSON.stringify(saved)
+      writeFileSync(temp, `${sumOf(text)}\n${text}`, { mode: 0o600 })
       const from = temp
       patiently(() => renameSync(from, this.#path))
       temp = undefined
@@ -411,7 +417,10 @@ export class FileRecords {
       if (lock !== undefined && Date.now() - lock.mtimeMs <= LOCK_STALE_MS) return none
       const stat = lstatSync(this.#path, { throwIfNoEntry: false })
       if (stat === undefined || !stat.isFile() || stat.size > RECORD_MAX_BYTES) return none
-      text = readFileSync(this.#path, 'utf8')
+      const whole = readFileSync(this.#path, 'utf8')
+      const line = whole.indexOf('\n')
+      text = whole.slice(line + 1)
+      if (line === -1 || whole.slice(0, line) !== sumOf(text)) return none
     } catch {
       return none
     }

@@ -196,7 +196,7 @@ describe('ocbox push', () => {
     const kept = (readdirSync(home, { recursive: true }) as string[])
       .map((path) => path.split(sep))
       .filter((parts) => parts.at(-3) === 'projects')
-    expect(kept.map((parts) => parts.at(-1))).toEqual(['read-record.json'])
+    expect(kept.map((parts) => parts.at(-1))).toEqual(['read-record'])
   })
 
   it('says a malformed right is not a push right, and never shows it', async () => {

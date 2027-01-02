@@ -285,7 +285,7 @@ describe('a push with a read record leaves exactly the project in the box', () =
       const dice = new Dice(seed)
       startProject(dice, seed)
       await push()
-      const record = join(state, 'read-record.json')
+      const record = join(state, 'read-record')
       const older = join(home, `older${seed}.json`)
       for (let round = 1; round <= 8; round += 1) {
         const name = `seed ${seed}, round ${round}`
@@ -332,10 +332,16 @@ describe('a push with a read record leaves exactly the project in the box', () =
         onPut = () => true
 
         // What a run that was killed, or an older one that saved last, can leave behind.
-        const left = dice.roll(6)
+        const left = dice.roll(7)
         if (left === 0 && existsSync(record)) {
           const text = readFileSync(record)
           writeFileSync(record, text.subarray(0, dice.roll(text.length)))
+        }
+        if (left === 4 && existsSync(record)) {
+          const bytes = readFileSync(record)
+          const at = dice.roll(bytes.length)
+          bytes[at] = (bytes[at] as number) ^ (1 + dice.roll(7))
+          writeFileSync(record, bytes)
         }
         if (left === 1 && existsSync(older)) copyFileSync(older, record)
         if (left === 2) writeFileSync(`${record}.${process.pid}`, '{ "version"')

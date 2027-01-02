@@ -224,6 +224,9 @@ function applyEdits(files: readonly MemFile[], edits: readonly RandomEdit[]): Me
   return next
 }
 
+/** A record's text as it is saved: a checksum on the first line, so only its content is wrong. */
+const summed = (text: string): string => `${sha(Buffer.from(text))}\n${text}`
+
 const pause = (ms = 40): void => {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
 }
@@ -550,7 +553,7 @@ describe('the file record', () => {
       ]),
       ['a.txt'],
     )
-    const path = join(state, 'read-record.json')
+    const path = join(state, 'read-record')
     // Windows has no such bits.
     if (process.platform !== 'win32') {
       expect(statSync(path).mode & 0o777).toBe(0o600)
@@ -637,7 +640,7 @@ describe('the file record', () => {
     write('a.txt', 'one')
     old('a.txt')
     mkdirSync(state, { recursive: true })
-    const path = join(state, 'read-record.json')
+    const path = join(state, 'read-record')
     const { zlib } = versions
     const damaged = [
       '',
@@ -656,7 +659,7 @@ describe('the file record', () => {
         files: { 'a.txt': [1, 33_188, '0', '0', '0', 'a'.repeat(64), 0, [[0, 0, 0]]] },
       }),
     ]
-    for (const text of damaged) {
+    for (const text of [...damaged, ...damaged.map(summed)]) {
       writeFileSync(path, text)
       const records = new FileRecords(state, root)
       expect(records.files.size, text.slice(0, 20)).toBe(0)
@@ -685,6 +688,24 @@ describe('the file record', () => {
     }
   })
 
+  it('does not use a record in which one character changed', async () => {
+    write('a.txt', 'one')
+    pause()
+    const records = new FileRecords(state, root)
+    const scan = await scanProject(root, new Map(), { records })
+    records.rememberScan(scan.rows ?? new Map(), scan.files.keys())
+    const path = join(state, 'read-record')
+    const good = readFileSync(path, 'utf8')
+    expect(new FileRecords(state, root).files.size).toBe(1)
+    // Every digit in turn: of a hash, a time, a size, the executable bit, and the checksum itself.
+    for (let at = 0; at < good.length; at += 1) {
+      const digit = good[at] as string
+      if (!/\d/u.test(digit)) continue
+      writeFileSync(path, good.slice(0, at) + (digit === '1' ? '0' : '1') + good.slice(at + 1))
+      expect(new FileRecords(state, root).files.size, `character ${at}`).toBe(0)
+    }
+  })
+
   it('does not use a record whose pieces another zlib packed', async () => {
     write('a.txt', 'one')
     pause()
@@ -692,9 +713,12 @@ describe('the file record', () => {
     const scan = await scanProject(root, new Map(), { records })
     records.rememberScan(scan.rows ?? new Map(), scan.files.keys())
     expect(new FileRecords(state, root).files.size).toBe(1)
-    const path = join(state, 'read-record.json')
-    const saved = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>
-    writeFileSync(path, JSON.stringify({ ...saved, zlib: 'another' }))
+    const path = join(state, 'read-record')
+    const text = readFileSync(path, 'utf8')
+    const saved = JSON.parse(text.slice(text.indexOf('\n') + 1)) as Record<string, unknown>
+    writeFileSync(path, summed(JSON.stringify(saved)))
+    expect(new FileRecords(state, root).files.size).toBe(1)
+    writeFileSync(path, summed(JSON.stringify({ ...saved, zlib: 'another' })))
     expect(new FileRecords(state, root).files.size).toBe(0)
   })
 

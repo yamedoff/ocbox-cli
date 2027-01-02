@@ -1,5 +1,13 @@
 import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs'
 import type { Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
@@ -276,12 +284,29 @@ describe('a second push reads only what changed', () => {
     expect(service.applied?.size).toBe(20)
   })
 
+  it('fails once at most when the record is wrong in a way no check can see', async () => {
+    const files: Record<string, Buffer> = {}
+    for (let at = 0; at < 20; at += 1) files[`f${at}.dat`] = contentOf(`w${at}`, 100_000)
+    projectOf(files)
+    await push(new FileRecords(state, root))
+    const path = join(state, 'read-record')
+    const text = readFileSync(path, 'utf8')
+    const saved = JSON.parse(text.slice(text.indexOf('\n') + 1)) as { pieces: unknown[][] }
+    ;(saved.pieces[0] as unknown[])[0] = 'a'.repeat(64)
+    const wrong = JSON.stringify(saved)
+    writeFileSync(path, `${sha(Buffer.from(wrong))}\n${wrong}`)
+    await expect(push(new FileRecords(state, root))).rejects.toThrow('Run it again.')
+    await push(new FileRecords(state, root))
+    for (const [name, bytes] of Object.entries(files))
+      expect(service.applied?.get(name)?.bytes.equals(bytes), name).toBe(true)
+  })
+
   it('keeps the record when a second push finds a damaged one: reads all, never an error', async () => {
     const files: Record<string, Buffer> = {}
     for (let at = 0; at < 20; at += 1) files[`f${at}.dat`] = contentOf(`g${at}`, 100_000)
     projectOf(files)
     await push(new FileRecords(state, root))
-    writeFileSync(join(state, 'read-record.json'), '{ broken')
+    writeFileSync(join(state, 'read-record'), '{ broken')
     opened.length = 0
     await push(new FileRecords(state, root))
     expect(opened.length).toBe(20)
