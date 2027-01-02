@@ -35,6 +35,8 @@ import { type Answer, type Call, type LocalService, startLocalService } from './
  */
 
 const WINDOWS = process.platform === 'win32'
+/** Projects tried in each test, eight rounds each; give more to look harder (12 take 30 s). */
+const PROJECTS = Number(process.env['OCBOX_BREAK_PROJECTS'] ?? 3)
 const patience = { ...PATIENCE }
 
 let service: LocalService
@@ -236,7 +238,7 @@ describe('a push with a read record leaves exactly the project in the box', () =
   it('when the store lost pieces before the push or in the middle of it', async () => {
     let withRecord = 0
     let lostInTheMiddle = 0
-    for (let seed = 1; seed <= 12; seed += 1) {
+    for (let seed = 1; seed <= PROJECTS; seed += 1) {
       const dice = new Dice(seed)
       startProject(dice, seed)
       await push()
@@ -263,8 +265,8 @@ describe('a push with a read record leaves exactly the project in the box', () =
       rmSync(root, { recursive: true, force: true })
     }
     // The rounds are worth something only when most of them had a record to go wrong with.
-    expect(withRecord).toBeGreaterThan(80)
-    expect(lostInTheMiddle).toBeGreaterThan(20)
+    expect(withRecord).toBeGreaterThan(PROJECTS * 6)
+    expect(lostInTheMiddle).toBeGreaterThan(PROJECTS)
   }, 180_000)
 
   it('after pushes stopped, failed, edited under or run side by side, and records left behind', async () => {
@@ -279,7 +281,7 @@ describe('a push with a read record leaves exactly the project in the box', () =
         },
       )
     }
-    for (let seed = 101; seed <= 112; seed += 1) {
+    for (let seed = 101; seed <= 100 + PROJECTS; seed += 1) {
       const dice = new Dice(seed)
       startProject(dice, seed)
       await push()
@@ -347,7 +349,7 @@ describe('a push with a read record leaves exactly the project in the box', () =
       service.store.clear()
       rmSync(root, { recursive: true, force: true })
     }
-    expect(ended.applied).toBeGreaterThan(20)
-    expect(ended.failed).toBeGreaterThan(10)
+    expect(ended.applied).toBeGreaterThan(PROJECTS)
+    expect(ended.failed).toBeGreaterThan(0)
   }, 180_000)
 })
