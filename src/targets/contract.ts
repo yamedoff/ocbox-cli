@@ -68,6 +68,8 @@ export interface RunRequest {
   readonly command: string
   /** Folder inside the project to run in; `''` is the project itself. */
   readonly folder: string
+  /** Longest time the command may take, in seconds. Only a box honors it. */
+  readonly timeoutSeconds?: number
   /** True when earlier runs already put this project on the machine. */
   readonly known: boolean
   readonly signal: AbortSignal
@@ -81,6 +83,13 @@ export interface RunRequest {
    */
   progress?(text: string | undefined): void
 }
+
+/** What a box prints when its time limit ended the command. */
+export const TIMEOUT_NOTE =
+  'the command was ended because it took too long; give it more time with --timeout-seconds'
+
+/** A time limit only works where a box runs the command itself. */
+export const TIMEOUT_BOX_ONLY = '--timeout-seconds works only on an OpenCloudBox box.'
 
 export type RunOutcome =
   | { readonly kind: 'finished'; readonly exitCode: number }

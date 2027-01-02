@@ -11,6 +11,8 @@ export interface RunOptions {
   readonly state: string
   readonly command: string
   readonly folder: string
+  /** Longest time the command may take, in seconds. Only a box honors it. */
+  readonly timeoutSeconds?: number
   /** Replace files that also changed on the machine. */
   readonly replace: boolean
   readonly signal: AbortSignal
@@ -84,6 +86,7 @@ export async function runOnMachine(options: RunOptions): Promise<RunResult> {
       signal: options.signal,
       stdout: options.stdout,
       stderr: options.stderr,
+      ...(options.timeoutSeconds === undefined ? {} : { timeoutSeconds: options.timeoutSeconds }),
       ...(options.progress === undefined ? {} : { progress: options.progress }),
       applied: () => {
         const newTime = [...scan.files].some(([path, file]) => {

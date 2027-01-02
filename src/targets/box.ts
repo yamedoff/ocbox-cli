@@ -24,6 +24,8 @@ import {
   type RunOutcome,
   type RunRequest,
   TargetError,
+  TIMEOUT_BOX_ONLY,
+  TIMEOUT_NOTE,
   type WholeProject,
 } from './contract.js'
 import { PIECES_MAX_FILES, PIECES_MAX_TOTAL_BYTES, piecesPath } from './pieces.js'
@@ -77,6 +79,9 @@ type Result =
       readonly stdout: string
       readonly stderr: string
       readonly truncated: boolean
+      readonly timedOut?: boolean
+      readonly endReason?: string | null
+      readonly failureKind?: string | null
     }
   | { readonly kind: 'infrastructure'; readonly error: { readonly message: string } }
   | { readonly kind: 'cancelled' }
@@ -84,6 +89,7 @@ type Result =
 interface Execution {
   readonly id: string
   readonly result?: Result
+  readonly failureKind?: string | null
 }
 
 /** What a start answers: the command, shown live where the service can. */
@@ -184,8 +190,10 @@ class Box implements Machine {
     if (together === undefined) {
       const sent =
         Buffer.byteLength(command) > MAX_COMMAND ? 'elsewhere' : await this.#push(request)
-      if (sent === 'elsewhere')
+      if (sent === 'elsewhere') {
+        if (request.timeoutSeconds !== undefined) throw new TargetError(TIMEOUT_BOX_ONLY)
         return this.#overSsh((machine) => machine.run(request), request.signal)
+      }
       if (sent !== 'applied') return sent
       request.applied()
       request.signal.throwIfAborted()
@@ -195,7 +203,11 @@ class Box implements Machine {
 
     const { write } = request.changes
     const key = randomUUID()
-    const body = { command, ...(write.length === 0 ? {} : { files: together.files }) }
+    const body = {
+      command,
+      ...(write.length === 0 ? {} : { files: together.files }),
+      ...(request.timeoutSeconds === undefined ? {} : { timeoutSeconds: request.timeoutSeconds }),
+    }
     /** Whether the service may have the command, although it gave no answer about it. */
     let sent = false
     const asked = async (ask: () => Promise<Started>, signal?: AbortSignal): Promise<Started> => {
@@ -252,7 +264,12 @@ class Box implements Machine {
       if ('answer' in started) {
         id = started.answer.id
         if (started.answer.result !== undefined)
-          return this.#finish(started.answer.result, output, false)
+          return this.#finish(
+            started.answer.result,
+            output,
+            false,
+            started.answer.failureKind === 'timeout',
+          )
       }
       return await this.#watch(started, start, output, request.signal, (named) => {
         id = named
@@ -483,7 +500,12 @@ class Box implements Machine {
             id = again.answer.id
             named(id)
             if (again.answer.result !== undefined)
-              return this.#finish(again.answer.result, output, false)
+              return this.#finish(
+                again.answer.result,
+                output,
+                false,
+                again.answer.failureKind === 'timeout',
+              )
             continue
           }
           events = again.events
@@ -545,13 +567,17 @@ class Box implements Machine {
     signal: AbortSignal,
   ): Promise<RunOutcome> {
     if (state === 'cancelled') return this.#finish({ kind: 'cancelled' }, output, true)
-    if (exitCode !== null && failureKind !== 'infrastructure') return output.finish(exitCode)
+    if (exitCode !== null && failureKind !== 'infrastructure') {
+      const outcome = output.finish(exitCode)
+      if (failureKind === 'timeout' && outcome.kind === 'finished') output.note(TIMEOUT_NOTE)
+      return outcome
+    }
     // No exit code of its own: the result says why.
     const result = await this.#persist(
       () => this.#api.call<Result>('GET', `executions/${id}/result`, { signal }),
       signal,
     )
-    return this.#finish(result, output, true)
+    return this.#finish(result, output, true, failureKind === 'timeout')
   }
 
   /** Shows the output of a command that cannot be watched live, in the steps the service keeps. */
@@ -564,6 +590,7 @@ class Box implements Machine {
       })
     let seen = -1
     let cursor: string | null = null
+    let failureKind: string | null = null
     for (;;) {
       let ended = false
       for (let more = true; more; ) {
@@ -585,14 +612,15 @@ class Box implements Machine {
       }
       if (ended) break
       // Asking for the command is also what moves its bookkeeping on.
-      await follow(() => this.#api.call('GET', `executions/${execution}`, { signal }))
+      const current = await follow(() => this.#api.call<Execution>('GET', `executions/${execution}`, { signal }))
+      failureKind = current.failureKind ?? failureKind
       await sleep(POLL_MS, undefined, { signal })
     }
     const result = await this.#persist(
       () => this.#api.call<Result>('GET', `executions/${execution}/result`, { signal }),
       signal,
     )
-    return this.#finish(result, output, true)
+    return this.#finish(result, output, true, failureKind === 'timeout')
   }
 
   async #cancel(execution: string): Promise<void> {
@@ -605,7 +633,7 @@ class Box implements Machine {
   }
 
   /** `shown`: the output was already passed on while the command ran. */
-  #finish(result: Result, output: Output, shown: boolean): RunOutcome {
+  #finish(result: Result, output: Output, shown: boolean, told = false): RunOutcome {
     if (result.kind === 'infrastructure') throw new TargetError(result.error.message)
     if (result.kind === 'cancelled') throw new TargetError('The command was cancelled.')
     if (!shown) {
@@ -615,6 +643,7 @@ class Box implements Machine {
     const outcome = output.finish(result.exitCode)
     if (result.truncated && outcome.kind === 'finished')
       output.note('the output was longer; only part of it was kept')
+    if (wasTimedOut(result, told) && outcome.kind === 'finished') output.note(TIMEOUT_NOTE)
     return outcome
   }
 
