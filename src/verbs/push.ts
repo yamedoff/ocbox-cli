@@ -2,6 +2,7 @@ import { Api, ApiError } from '../account/api.js'
 import { closeConnections } from '../account/http.js'
 import { AccountError, NotReached } from '../account/sign-in.js'
 import { changesToSend } from '../project/changes.js'
+import { FileRecords } from '../project/record.js'
 import { scanProject } from '../project/scan.js'
 import { TargetError } from '../targets/contract.js'
 import { sendWhole, wholeLimit } from '../targets/whole.js'
@@ -80,8 +81,10 @@ export async function push(args: readonly string[], signal: AbortSignal): Promis
   const { box } = parseRight(right)
   const force = switches.has('force')
   const project = currentProject()
-  // Nothing is known of what was sent before: this computer's saved record is not read.
-  const scan = await scanProject(project.root, new Map())
+  // Nothing is known of what was sent before; the read record of the project is used so files
+  // whose stamps did not move since the last push or run are not read again.
+  const records = new FileRecords(project.state, project.root)
+  const scan = await scanProject(project.root, new Map(), { records })
   for (const { path, reason } of scan.skipped) note(`left out ${path}: ${reason}`)
   const whole = changesToSend(scan, new Map(), false, project.root).whole
   if (whole === undefined) throw new TargetError('The project could not be read.')

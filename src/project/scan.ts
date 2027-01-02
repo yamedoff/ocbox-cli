@@ -1,17 +1,27 @@
 import { createHash } from 'node:crypto'
 import {
+  type BigIntStats,
   createReadStream,
   existsSync,
   lstatSync,
   readdirSync,
   realpathSync,
-  type Stats,
 } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join, parse, relative, resolve, sep } from 'node:path'
 import { type Hash, TargetError } from '../targets/contract.js'
 import { ProjectRules } from './ignore.js'
+import {
+  type FileRecords,
+  isSettled,
+  nowNs,
+  type ScannedRow,
+  type Stamp,
+  sameStamp,
+  stampOf,
+  trustRow,
+} from './record.js'
 
 /** What was last sent, and what the file looked like here at that moment. */
 export interface SentFile {
@@ -36,6 +46,18 @@ export interface Scan {
    * changed since the scan.
    */
   read(path: string): Promise<Buffer>
+  /**
+   * Rows of the files read by this scan whose stamps are settled, for the read record. Files
+   * taken from the record are not here: their row stays as it was.
+   */
+  readonly rows?: ReadonlyMap<string, ScannedRow>
+  /** The project's read record, when the scan was given one. */
+  readonly records?: FileRecords
+}
+
+export interface ScanOptions {
+  /** The project's read record; a row is used only when every stamp of its file is equal. */
+  readonly records?: FileRecords
 }
 
 export const MAX_FILE_BYTES = 10 * 1024 * 1024 * 1024
@@ -80,65 +102,142 @@ const KEEP_BYTES = 8 * 1024 * 1024
 
 interface Changed {
   readonly path: string
+  /** Where to lstat the file again: the file itself, or a link's target. */
+  readonly statPath: string
   readonly modified: number
   readonly executable: boolean | undefined
   readonly size: number
+  /** Its stamps before the read. */
+  readonly stamp: Stamp
+  /** Parts of the record before, kept when the content turns out the same. */
+  readonly parts: readonly (readonly [number, number, number])[]
+}
+
+/** Milliseconds from epoch nanoseconds, computed as Node computes `mtimeMs`. */
+function mtimeMsOf(ns: bigint): number {
+  let seconds = ns / 1_000_000_000n
+  let nanos = ns % 1_000_000_000n
+  if (nanos < 0n) {
+    seconds -= 1n
+    nanos += 1_000_000_000n
+  }
+  return Number(seconds) * 1000 + Number(nanos) / 1e6
 }
 
 /**
- * Reads the project folder. A file whose size and time match what was last sent is taken as
- * unchanged without opening it, so an ordinary edit costs one read.
+ * Reads the project folder. A file whose stamps are all equal to a row of the read record is
+ * taken with its recorded hash without opening it; without such a row, a file whose size, time
+ * and mode match what was last sent is taken as unchanged; otherwise it is read.
  */
 export async function scanProject(
   root: string,
   sent: ReadonlyMap<string, SentFile>,
+  options: ScanOptions = {},
 ): Promise<Scan> {
   const started = Date.now()
+  const records = options.records
   const rules = new ProjectRules(root)
   const files = new Map<string, LocalFile>()
+  const rows = new Map<string, ScannedRow>()
   const skipped: { path: string; reason: string }[] = []
   const changed: Changed[] = []
 
-  const file = (path: string, stats: Stats): void => {
-    if (stats.size > MAX_FILE_BYTES) {
+  const file = (path: string, stats: BigIntStats, statPath: string): void => {
+    if (stats.size > BigInt(MAX_FILE_BYTES)) {
       skipped.push({ path, reason: 'larger than 10 GB' })
       return
     }
-    const before = sent.get(path)
     // Windows has no such bit; a script says so in its first two bytes.
-    const executable = process.platform === 'win32' ? undefined : (stats.mode & 0o100) !== 0
+    const executable = process.platform === 'win32' ? undefined : (stats.mode & 0o100n) !== 0n
+    const stamp = stampOf(stats)
+    const modified = mtimeMsOf(stats.mtimeNs)
+    const size = Number(stats.size)
+    const held = records?.files.get(path)
+    if (records !== undefined && held !== undefined) {
+      if (trustRow(held, stamp)) {
+        files.set(path, {
+          hash: held.sha256,
+          executable: held.executable,
+          size,
+          modified: modified < started - 2_000 ? modified : 0,
+        })
+        // The row stays as it is in the record: nothing about it changed.
+        return
+      }
+      // The record knows this file and its stamps differ: it was edited, even if its time was put
+      // back, so it is read again. The sent map's time check must not skip it.
+      changed.push({ path, statPath, modified, executable, size, stamp, parts: held.parts })
+      return
+    }
+    const before = sent.get(path)
     if (
-      before?.modified === stats.mtimeMs &&
-      before.size === stats.size &&
+      before?.modified === modified &&
+      before.size === size &&
       before.executable === (executable ?? before.executable)
     ) {
       files.set(path, before)
       return
     }
-    changed.push({ path, modified: stats.mtimeMs, executable, size: stats.size })
+    changed.push({ path, statPath, modified, executable, size, stamp, parts: [] })
+  }
+
+  /** The row of a file read just now, if its stamps before and after the read are equal and old enough. */
+  const settledRow = async (
+    entry: Changed,
+    hash: Hash,
+    executable: boolean,
+    size: number,
+  ): Promise<ScannedRow | undefined> => {
+    // The moment of the lstat taken after the read: both times must be at least 20 ms (or 2 s
+    // on a coarse clock) older than this, so an edit in the same tick cannot hide behind them.
+    // The moment is taken just before the lstat, the stricter reading of "the moment of it".
+    const moment = nowNs()
+    const after = lstatSync(entry.statPath, { bigint: true, throwIfNoEntry: false })
+    if (after === undefined || Number(after.size) !== size) return undefined
+    const stamp = stampOf(after)
+    if (!sameStamp(stamp, entry.stamp) || !isSettled(stamp, moment)) return undefined
+    const old = records?.files.get(entry.path)
+    const keep =
+      old !== undefined &&
+      old.sha256 === hash &&
+      old.executable === executable &&
+      old.parts.every(([piece, offset, length]) => {
+        const summary = records?.pieces[piece]
+        return summary !== undefined && offset + length <= summary.raw
+      })
+    return { stamp, sha256: hash, executable, parts: keep ? (old?.parts ?? []) : [] }
   }
 
   const wholeRead = async (
     entry: Changed,
     keepBytes: boolean,
-  ): Promise<[string, LocalFile] | undefined> => {
+  ): Promise<{ path: string; file: LocalFile; row?: ScannedRow } | undefined> => {
     const content = await readFile(join(root, entry.path)).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== 'ENOENT') throw error
       return undefined
     })
     // Deleted since it was listed, as an editor's temporary files are.
     if (content === undefined) return undefined
-    const file = {
-      hash: hashOf(content),
-      executable: entry.executable ?? shebang(content),
+    const hash = hashOf(content)
+    const executable = entry.executable ?? shebang(content)
+    const file: LocalFile = {
+      hash,
+      executable,
       size: content.length,
       // An edit right after this read can leave both size and time as they are.
       modified: entry.modified < started - 2_000 ? entry.modified : 0,
     }
-    return [entry.path, keepBytes ? { ...file, content } : file]
+    const row = await settledRow(entry, hash, executable, content.length)
+    return {
+      path: entry.path,
+      file: keepBytes ? { ...file, content } : file,
+      ...(row === undefined ? {} : { row }),
+    }
   }
 
-  const streamed = async (entry: Changed): Promise<[string, LocalFile] | undefined> => {
+  const streamed = async (
+    entry: Changed,
+  ): Promise<{ path: string; file: LocalFile; row?: ScannedRow } | undefined> => {
     const digest = createHash('sha256')
     let size = 0
     let head = Buffer.alloc(0)
@@ -152,26 +251,31 @@ export async function scanProject(
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
       return undefined
     }
-    return [
-      entry.path,
-      {
-        hash: digest.digest('hex'),
-        executable: entry.executable ?? shebang(head),
-        size,
-        modified: entry.modified < started - 2_000 ? entry.modified : 0,
-      },
-    ]
+    const hash = digest.digest('hex')
+    const executable = entry.executable ?? shebang(head)
+    const file: LocalFile = {
+      hash,
+      executable,
+      size,
+      modified: entry.modified < started - 2_000 ? entry.modified : 0,
+    }
+    const row = await settledRow(entry, hash, executable, size)
+    return { path: entry.path, file, ...(row === undefined ? {} : { row }) }
   }
 
   const found = new Map<string, LocalFile>()
+  const foundRows = new Map<string, ScannedRow>()
   const readAll = async <T>(
     entries: readonly T[],
     together: number,
-    readOne: (entry: T) => Promise<[string, LocalFile] | undefined>,
+    readOne: (entry: T) => Promise<{ path: string; file: LocalFile; row?: ScannedRow } | undefined>,
   ): Promise<void> => {
     for (let at = 0; at < entries.length; at += together)
-      for (const one of await Promise.all(entries.slice(at, at + together).map(readOne)))
-        if (one !== undefined) found.set(...one)
+      for (const one of await Promise.all(entries.slice(at, at + together).map(readOne))) {
+        if (one === undefined) continue
+        found.set(one.path, one.file)
+        if (one.row !== undefined) foundRows.set(one.path, one.row)
+      }
   }
 
   const folder = (prefix: string): void => {
@@ -183,13 +287,14 @@ export async function scanProject(
       } else if (entry.isDirectory()) {
         folder(`${path}/`)
       } else if (entry.isFile()) {
-        const stats = lstatSync(join(root, path), { throwIfNoEntry: false })
-        if (stats !== undefined) file(path, stats)
+        const full = join(root, path)
+        const stats = lstatSync(full, { bigint: true, throwIfNoEntry: false })
+        if (stats !== undefined) file(path, stats, full)
       } else if (entry.isSymbolicLink()) {
-        const stats = linkedFile(root, path, rules)
-        if (stats === undefined)
+        const linked = linkedFile(root, path, rules)
+        if (linked === undefined)
           skipped.push({ path, reason: 'a link to a folder or outside the project' })
-        else file(path, stats)
+        else file(path, linked.stats, linked.target)
       }
     }
   }
@@ -215,6 +320,8 @@ export async function scanProject(
   for (const entry of changed) {
     const one = found.get(entry.path)
     if (one !== undefined) files.set(entry.path, one)
+    const row = foundRows.get(entry.path)
+    if (row !== undefined) rows.set(entry.path, row)
   }
 
   const read = async (path: string): Promise<Buffer> => {
@@ -229,7 +336,7 @@ export async function scanProject(
     if (content === undefined || hashOf(content) !== file.hash) throw fail()
     return content
   }
-  return { files, skipped, read }
+  return { files, skipped, read, rows, ...(records === undefined ? {} : { records }) }
 }
 
 function shebang(bytes: Uint8Array): boolean {
@@ -237,7 +344,11 @@ function shebang(bytes: Uint8Array): boolean {
 }
 
 /** A link to a file of the same project is sent as that file. */
-function linkedFile(root: string, path: string, rules: ProjectRules): Stats | undefined {
+function linkedFile(
+  root: string,
+  path: string,
+  rules: ProjectRules,
+): { readonly stats: BigIntStats; readonly target: string } | undefined {
   let target: string
   try {
     target = realpathSync(join(root, path))
@@ -247,6 +358,6 @@ function linkedFile(root: string, path: string, rules: ProjectRules): Stats | un
   const inside = relative(root, target).split(sep).join('/')
   if (inside === '' || inside.startsWith('../') || resolve(root, inside) !== target)
     return undefined
-  const stats = lstatSync(target)
-  return stats.isFile() && !rules.excludesAnywhere(inside) ? stats : undefined
+  const stats = lstatSync(target, { bigint: true })
+  return stats.isFile() && !rules.excludesAnywhere(inside) ? { stats, target } : undefined
 }

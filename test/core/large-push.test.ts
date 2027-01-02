@@ -235,7 +235,8 @@ describe('a large push', () => {
       const expected = inStore.has(one.hash) ? undefined : one.hash
       const arrivals = putCalls.filter((call) => hashOf(call.bytes) === one.hash)
       expect(arrivals).toHaveLength(expected === undefined ? 0 : 1)
-      if (arrivals[0] !== undefined) expect(arrivals[0].bytes.equals(one.bytes)).toBe(true)
+      if (arrivals[0] !== undefined)
+        expect(arrivals[0].bytes.equals(one.bytes as Buffer)).toBe(true)
     }
     expect(putCalls).toHaveLength(pieces.length - inStore.size)
     // The twice-listed hash was asked about once too.
@@ -537,6 +538,53 @@ describe('a large push', () => {
     for (const hash of [pieces[1]?.hash as string, pieces[3]?.hash as string]) {
       expect(putCalls.filter((call) => hashOf(call.bytes) === hash)).toHaveLength(2)
     }
+  })
+
+  it('goes on for as many rounds as the service names pieces it was not asked for before', async () => {
+    Object.assign(PATIENCE, { fetchPauseMs: 1 })
+    const { cut, pieces } = makeCut(8)
+    let large = 0
+    onService = (call, response): Answer => {
+      if (!call.line.endsWith('/source/large')) return undefined
+      const missing = pieces[large]?.hash
+      large += 1
+      if (missing === undefined) return undefined
+      response.writeHead(202, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({ state: 'upload', missing: [missing] }))
+      return 'handled'
+    }
+    expect(await push({ cut })).toEqual({ kind: 'applied' })
+    expect(largeCalls()).toHaveLength(9)
+    expect(putCalls).toHaveLength(16)
+  })
+
+  it('asks the cutter for just the pieces the service names, and sends what came without bytes only then', async () => {
+    Object.assign(PATIENCE, { fetchPauseMs: 1 })
+    const { pieces } = makeCut(4)
+    const lost = pieces[2]?.hash as string
+    const asked: string[][] = []
+    onService = (call, response): Answer => {
+      if (!call.line.endsWith('/source/large') || largeCalls().length > 1) return undefined
+      response.writeHead(202, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({ state: 'upload', missing: [lost] }))
+      return 'handled'
+    }
+    const outcome = await sendLarge({
+      api: new Api(environment),
+      box: 'ses_1',
+      cut: async function* () {
+        for (const { kind, hash, stored: size } of pieces) yield { kind, hash, stored: size }
+        yield { kind: 'head', head }
+      },
+      cutOnly: async function* (hashes) {
+        asked.push([...hashes])
+        for (const one of pieces) if (hashes.has(one.hash)) yield one
+      },
+      signal: new AbortController().signal,
+    })
+    expect(outcome).toEqual({ kind: 'applied' })
+    expect(asked).toEqual([[lost]])
+    expect(putCalls.map((call) => hashOf(call.bytes))).toEqual([lost])
   })
 
   it('ends when the upload answer comes a fourth extra round', async () => {

@@ -1,3 +1,5 @@
+import type { PiecesCutEvent } from './pieces.js'
+
 /**
  * What a place to run code must do. SSH machines, Docker containers and
  * OpenCloudBox boxes are implementations of it; `docs/targets.md` shows how to add one.
@@ -42,6 +44,15 @@ export interface WholeProject {
   readonly keep: readonly string[]
   /** Whether the machine may hold `hash` of `path` from a push of this computer. */
   sentBefore(path: string, hash: Hash | null): boolean
+  /**
+   * Cuts the project, rebuilding unchanged pieces from the read record when there is one. With
+   * `only`, just the pieces named are read and cut again and given with their bytes. Absent:
+   * the files are read and cut in full.
+   */
+  cut?(options: {
+    readonly signal?: AbortSignal
+    readonly only?: ReadonlySet<string>
+  }): AsyncIterable<PiecesCutEvent>
 }
 
 export interface Changes {

@@ -192,7 +192,16 @@ export async function startLocalService(options: LocalOptions): Promise<LocalSer
       for (const { hash, content } of inline) store.set(hash, Buffer.from(content, 'base64'))
       const said = options.answer?.(call)
       if (said === undefined && call.line.endsWith('/source/large')) {
-        service.applied = decodeHead(store, call.body['head'] as Head)
+        const head = call.body['head'] as Head
+        const missing = [...head.pieces, ...head.list]
+          .map(({ hash }) => hash)
+          .filter((hash) => !store.has(hash))
+        if (missing.length > 0) {
+          response.writeHead(202, { 'content-type': 'application/json', 'retry-after': '0' })
+          response.end(JSON.stringify({ state: 'upload', missing: missing.slice(0, 128) }))
+          return
+        }
+        service.applied = decodeHead(store, head)
         response.writeHead(200, { 'content-type': 'application/json', 'retry-after': '0' })
         response.end(JSON.stringify({ state: 'succeeded' }))
         return

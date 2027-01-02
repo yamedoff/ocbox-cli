@@ -11,7 +11,8 @@ export type CutEvent =
       readonly kind: 'piece'
       readonly hash: string
       readonly stored: number
-      readonly bytes: Buffer
+      /** Absent when the piece was rebuilt from the record; the bytes are asked for by hash. */
+      readonly bytes?: Buffer
     }
   | {
       readonly kind: 'head'
@@ -28,6 +29,10 @@ export interface LargeOptions {
   readonly box: string
   /** May be called more than once; gives the same pieces every time. */
   readonly cut: () => AsyncIterable<CutEvent>
+  /**
+   * Asks the cutter for just these pieces again, with their bytes. Absent: cut again in full.
+   */
+  readonly cutOnly?: (hashes: ReadonlySet<string>) => AsyncIterable<CutEvent>
   /**
    * Whether a version the box holds of a path is one this caller put there itself, so a push may
    * replace it instead of refusing.
@@ -178,6 +183,7 @@ export async function sendLarge({
   api,
   box,
   cut,
+  cutOnly,
   mayReplace,
   keep,
   signal,
@@ -370,7 +376,9 @@ export async function sendLarge({
     readonly inside: readonly Inside[]
   }> => {
     announce('sending')
-    const iterator = cut()[Symbol.asyncIterator]()
+    const iterator = (only !== undefined && cutOnly !== undefined ? cutOnly(only) : cut())[
+      Symbol.asyncIterator
+    ]()
     let head: { readonly fingerprint: string } | undefined
     /** Ends at once when stopped, even while the cutter is still reading a piece. */
     const withStop = <Answer>(work: Promise<Answer>): Promise<Answer> =>
@@ -424,6 +432,9 @@ export async function sendLarge({
         }
         if (only !== undefined && !only.has(event.hash)) continue
         if (claimed.has(event.hash) || done.has(event.hash)) continue
+        // A piece rebuilt from the record has no bytes here: the box asks for it by hash when it
+        // lacks it, and only then are its files read.
+        if (event.bytes === undefined) continue
         claimed.add(event.hash)
         group.pieces.push({ hash: event.hash, stored: event.stored })
         group.bytes.set(event.hash, event.bytes)
@@ -527,6 +538,8 @@ export async function sendLarge({
     let inside = firstCut.inside
     let seen: { readonly pieces: number; readonly bytes: number } | undefined
     let lastGrew = Date.now()
+    /** Pieces the service asked for, and the times it asked for nothing new. */
+    const askedFor = new Set<string>()
     let uploadRounds = 0
     /**
      * What a refusal says the box holds. All of it has to be a version this caller put there, or
@@ -592,16 +605,20 @@ export async function sendLarge({
         continue
       }
       if (answer.state === 'upload') {
-        uploadRounds += 1
-        if (uploadRounds > 3) throw new TargetError(FAILED_UPLOAD)
         const missing = new Set<string>(answer.missing ?? [])
+        // It names so many pieces at a time, so a project it no longer has takes many rounds.
+        if ([...missing].every((hash) => askedFor.has(hash))) uploadRounds += 1
+        if (uploadRounds > 3) throw new TargetError(FAILED_UPLOAD)
         for (const hash of missing) {
+          askedFor.add(hash)
           done.delete(hash)
           claimed.delete(hash)
         }
         if (missing.size > 0) {
           const more = await upload(missing)
           head = more.head ?? head
+          // The box could not grow while it waited for these.
+          lastGrew = Date.now()
         }
         continue
       }

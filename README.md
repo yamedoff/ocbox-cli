@@ -35,7 +35,7 @@ Run the same line again to update. The script checks the download against the re
 it instead:
 
 ```sh
-npm install -g https://github.com/yamedoff/ocbox-cli/releases/download/v0.6.0/ocbox-0.6.0.tgz
+npm install -g https://github.com/yamedoff/ocbox-cli/releases/download/v0.6.1/ocbox-0.6.1.tgz
 ```
 
 ## Use it
